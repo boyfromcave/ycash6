@@ -20,6 +20,7 @@
 #include "util/time.h"
 #include "vault/template.h"
 #include "yellowback/script.h"
+#include "yugen/state.h"
 
 #include <memory>
 #include <mutex>
@@ -297,6 +298,47 @@ bool ApplyBlock(const Record& parent, const CBlock& block, const CBlockUndo& blo
     Record r = parent;
     size_t nUndo = 0;
     for (const CTransaction& tx : block.vtx) {
+        if (!tx.IsCoinBase() && tx.IsYugenBundle()) {
+            // Yugen (spec 0.5.4 §15.5, §15.6 B6, B9; KY-17): a bundle has no inputs or outputs of its own. Its undo
+            // entry is the applied mask (an OP_RETURN entry), then the coins its applied deposits spent, in record
+            // order; its applied records' outputs are coins at its txid. Read as DisconnectBlock reads them.
+            if (nUndo >= blockundo.vtxundo.size() || !tx.vin.empty() || !tx.vout.empty()) {
+                err = strprintf("the undo data does not match bundle %s", tx.GetHash().ToString());
+                return false;
+            }
+            const CTxUndo& txundo = blockundo.vtxundo[nUndo];
+            const std::vector<bool> mask = yugen::UndoMask(txundo);
+            const std::vector<COutPoint> prevouts = yugen::RecordPrevouts(tx, mask);
+            if (txundo.vprevout.size() != (txundo.vprevout.empty() ? 0 : prevouts.size() + 1)) {
+                err = strprintf("the undo data does not match bundle %s", tx.GetHash().ToString());
+                return false;
+            }
+            for (size_t j = 1; j < txundo.vprevout.size(); j++) {
+                if (!MoneyRange(txundo.vprevout[j].txout.nValue)) {
+                    err = strprintf("a coin deposited by bundle %s is out of range in the undo data", tx.GetHash().ToString());
+                    return false;
+                }
+                AddOutput(r, txundo.vprevout[j].txout, -1);
+                if (!Bounded(r)) {
+                    err = strprintf("a total leaves its range at bundle %s", tx.GetHash().ToString());
+                    return false;
+                }
+            }
+            for (const CTxOut& o : yugen::RecordOutputs(tx, mask)) {
+                if (o.IsNull()) continue; // a skipped transfer's outputs are never created
+                if (!MoneyRange(o.nValue)) {
+                    err = strprintf("an output of bundle %s is out of range", tx.GetHash().ToString());
+                    return false;
+                }
+                AddOutput(r, o, +1);
+                if (!Bounded(r)) {
+                    err = strprintf("a total leaves its range at bundle %s", tx.GetHash().ToString());
+                    return false;
+                }
+            }
+            nUndo++;
+            continue;
+        }
         if (!tx.IsCoinBase()) {
             if (nUndo >= blockundo.vtxundo.size() || blockundo.vtxundo[nUndo].vprevout.size() != tx.vin.size()) {
                 err = strprintf("the undo data does not match transaction %s", tx.GetHash().ToString());

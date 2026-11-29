@@ -109,8 +109,9 @@ void AddOutput(Record& r, const CTxOut& out, int sign);
 
 /**
  * The record after `block`, from its parent's record, the block's outputs and the spent outputs in its undo
- * data (`blockundo` is unused for a block without inputs, e.g. the genesis block). False, with `err`, when the
- * undo data does not match the block or a total leaves its range.
+ * data (`blockundo` is unused for a block without inputs, e.g. the genesis block). A Yugen bundle counts the coins its
+ * applied deposits spent and its applied records' outputs, both read with its undo entry's mask (spec 0.5.4 §15.6 B9).
+ * False, with `err`, when the undo data does not match the block or a total leaves its range.
  */
 bool ApplyBlock(const Record& parent, const CBlock& block, const CBlockUndo& blockundo, Record& out, std::string& err);
 
