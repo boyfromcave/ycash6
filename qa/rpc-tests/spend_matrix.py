@@ -140,6 +140,9 @@ class SpendMatrixTest(BitcoinTestFramework):
 
     # --- chain ---
     def mine(self, n=1):
+        # node 2 mines on the tip the others have: a block still arriving (node 0's first 110) would
+        # land under the template and fail it ("block height mismatch in coinbase")
+        sync_blocks(self.nodes)
         sync_mempools(self.nodes)
         b = self.nodes[2].generate(n)
         sync_blocks(self.nodes)
