@@ -8,7 +8,8 @@ The spend matrix with RYG status: every sender type x every recipient type, with
 with Vault and Yugen active (spec 0.5.2, yugen-spec tag spec-0.5.2).
 
 Senders: ECC (P2PKH), Sapling, PQ SLH-DSA (rqs), PQ Falcon / FN-DSA-512 (rqf), Yugen (yewd-yugen, YEWD_YUGEN; the
-Yugen -> Sapling cells through yewd's one-call `yugen_send`, YEWD_BIN, node 3 = ycashd -disablewallet + yewd).
+Yugen -> Sapling cells through yewd's one-call `yugen_send`, YEWD_BIN, node 3 = ycashd -disablewallet + yewd;
+YEWD_BIN defaults to src/yewd, built from the pinned yew by `make -C src yewd-pair`).
 Recipients: the same four, the Yugen address (decisions Y-13..Y-15, `yqrf1...`) in its reusable form (static address only,
 "Yugen-static") and its one-time form (static address + payment request, "Yugen-request"). No mailbox hosts run
 here, so the static part is the full static address (the short form is covered by the m3 walk). With a memo, a
@@ -51,7 +52,10 @@ VERIFIER = '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverif
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 OUT = os.environ.get('SPEND_MATRIX_OUT', os.path.join(HERE, 'spend_matrix_status.md'))
 BUILDER = '-yugenbuilder=' + yugen_helper('YUGEN_SENDBUILD', 'yugen-sendbuild')
-YEWD_BIN = os.environ.get('YEWD_BIN', os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', '..', 'yew', 'yewd', 'target', 'release', 'yewd'))  # a sibling yew checkout
+# yewd and yewd-signer from the pinned yew (contrib/yugen-sendbuild/PINS), built beside ycashd by
+# `make -C src yewd-pair`; never a sibling checkout, whose yewd may not match the pinned yewd-yugen
+YEWD_BIN = yugen_helper('YEWD_BIN', 'yewd')
+assert os.path.isfile(YEWD_BIN), '%s is missing: run make -C src yewd-pair (or set YEWD_BIN)' % YEWD_BIN
 os.environ.pop('YEWD_BIN', None)     # only node 3 is a yewd pair (start_nodes below)
 YEWD = 3
 ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, VAULT_H), nuparams(YUGEN_BRANCH_ID, YUGEN_H),

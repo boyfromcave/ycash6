@@ -925,13 +925,43 @@ def split_yewd_args(args):
     return backend, wallet
 
 
+# yewd's signer socket (yew yewd/proto/src/client.rs socket_path): <dir>/signer.sock when that is
+# at most 100 bytes, else /tmp/yewd-<uid>/<hash>.sock. yewd-signer binds it under a temporary name,
+# <dir>/signer.tmp<pid>, and renames it into place (yewd/signer/src/server.rs bind). That name is
+# longer by the pid's digits less one, so a signer.sock of 97 to 100 bytes passes the length check
+# while its temporary name can overflow sun_path (103 bytes on macOS): the signer exits with "path
+# must be shorter than SUN_LEN" and yewd's first wallet call fails with "the signer did not start".
+YEWD_SOCKET_MAX = 100       # yewd_proto::client::MAX_SOCKET_PATH
+YEWD_SOCKET_UNSAFE = 97     # from here to YEWD_SOCKET_MAX the temporary name may not fit
+
+
+def yewd_signer_socket(datadir, network='regtest'):
+    """The signer socket yewd uses under ``datadir`` unless it is too long (then the /tmp one)."""
+    return os.path.join(datadir, network, 'signer', 'signer.sock')
+
+
+def yewd_datadir(datadir, network='regtest'):
+    """The datadir yewd is started with: ``datadir`` itself, or, when its signer socket falls in
+    the window above, a symbolic link beside it (``node<i>-xx...`` -> ``node<i>``) long enough that
+    yewd takes the short /tmp socket. The link is in the test directory and goes with it."""
+    n = len(yewd_signer_socket(datadir, network))
+    if not YEWD_SOCKET_UNSAFE <= n <= YEWD_SOCKET_MAX:
+        return datadir
+    parent, base = os.path.split(os.path.normpath(datadir))
+    alias = os.path.join(parent, base + '-' + 'x' * (YEWD_SOCKET_MAX - n))
+    if not os.path.islink(alias):
+        os.symlink(base, alias)
+    assert os.path.realpath(alias) == os.path.realpath(datadir), alias
+    return alias
+
+
 def yewd_pair_argv(yewd_bin, ycashd_bin, datadir, i, args):
     """The two command lines (backend, yewd) for node ``i`` in ``datadir`` (= node<i>)."""
     backend_dir = os.path.join(datadir, 'backend')
     b_args, w_args = split_yewd_args(args)
     backend = [ycashd_bin, '-datadir=' + backend_dir, '-disablewallet'] + \
         [a for a in b_args if not a.startswith('-datadir=')]
-    yewd = [yewd_bin, '-datadir=' + datadir, '-conf=ycash.conf', '-regtest',
+    yewd = [yewd_bin, '-datadir=' + yewd_datadir(datadir), '-conf=ycash.conf', '-regtest',
             '-backendrpcport=%d' % yewd_backend_rpc_port(i),
             '-backendrpccookiefile=' + os.path.join(backend_dir, 'regtest', '.cookie'),
             '-stopbackend'] + w_args
@@ -956,7 +986,7 @@ def start_yewd_pair(i, datadir, ycashd_bin, args, stderr=None, timeout=120):
     if os.getenv('YEWD_H8', '1') == '1' and not nowallet:
         try:
             check_mineraddress(args)
-            coinbase = yewd_coinbase_address(args, yewd_init_wallet(yewd_bin, datadir, args), bool(yewd_kogany_bin()))
+            coinbase = yewd_coinbase_address(args, yewd_init_wallet(yewd_bin, yewd_datadir(datadir), args), bool(yewd_kogany_bin()))
         except KoganyInitError as e:
             if stderr is not None:
                 stderr.write(('Error: %s\n' % e).encode('utf8'))

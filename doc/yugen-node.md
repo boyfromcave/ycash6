@@ -811,6 +811,13 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
   `YUGEN_LEAFVERIFY`, `YUGEN_SENDBUILD` and `YEWD_YUGEN` still override.
 - Spend matrix: `qa/yugen/run-spend-matrix.sh <1-4>` runs one part of `spend_matrix.py` (optionally
   under a `$HEAVY_SLOT` wrapper), output in `target/logs/matrix-part<N>.{log,md}`.
+  Its node 3 is a yewd pair: `make -C src yewd-pair` builds `yewd` and `yewd-signer` from the same
+  pinned yew checkout as `yewd-yugen` and copies them to `src/` (`YEWD_BIN` overrides). It is not
+  part of `make`: the yewd workspace takes git dependencies that depends does not vendor, so it
+  needs the network or a warm cargo cache. The harness starts yewd under a longer datadir alias
+  when its signer socket would be 97 to 100 bytes (`test_framework/kogany.py` `yewd_datadir`):
+  yewd-signer binds a temporary name a few bytes longer than the socket, which overflows macOS's
+  sun_path ("the signer did not start").
 
 ## Design decisions referenced in the code (Y-n)
 
