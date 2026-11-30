@@ -1499,11 +1499,14 @@ jobs:
           # The Yugen line (a tree with src/yugen only) adds two consensus rejections, DoS 100 like the
           # structure checks in src/yugen (doc/yugen-node.md M-3: "structure stays DoS 100"; N-TX: the
           # Yugen version group is nVersion 4): the version clause in ContextualCheckTransaction, and
-          # stock ConnectBlock's transparent-value-delta range check repeated after a bundle's VB coins.
+          # stock ConnectBlock's transparent-value-delta range check repeated after a bundle's VB coins; beta5
+          # (free movement) adds the Yugen-coinbase clause and the chain-supply-delta range check, both DoS 100.
           yugen_dos=()
           if [ -d src/yugen ]; then
             yugen_dos=(-e 'DoS(100, error("ContextualCheckTransaction(): Yugen transaction version")'
-                       -e 'DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight)')
+                       -e 'DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight)'
+                       -e 'DoS(100, error("ContextualCheckTransaction(): Yugen coinbase")'
+                       -e 'DoS(100, error("%s: chain supply delta out of range: %d at height %d", __func__, chainSupplyDelta, pindex->nHeight)')
           fi
           git diff ycash6-baseline...HEAD -- src/main.cpp | grep '^+' | awk '
             open { if ($0 !~ /dosLevel(PotentiallyRelaxing|Constricting),/) { print "split DoS( without a consensus dosLevel: " $0; bad = 1 }
