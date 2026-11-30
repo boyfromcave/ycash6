@@ -113,6 +113,13 @@ struct BlockCoins {
 bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& undo, const CBlockIndex* pindex,
                         const CChainParams& params, unsigned int flags, BlockCoins& bc, CAmount& transparentDelta,
                         CValidationState& state, const std::vector<bool>* recorded = nullptr);
+// Review M-1: a block whose bundles' coins could not be decided (the state unavailable in ConnectBundleCoins,
+// bc.undecided) is a node fault (state.Error, never a verdict), even if a later Ensure replays the state: a
+// bundle with no decision would otherwise connect without its coins. main.cpp ConnectBlock calls it after
+// each ConnectBundleCoins.
+bool CheckBlockCoinsDecided(const BlockCoins& bc, CValidationState& state);
+// TEST ONLY: the next n Ensure calls fail as a state fault does (the state cleared).
+void SetTestEnsureFaults(int n);
 // N-D12: the YED module's answer for a bundle's deposit coins in its state after `pprev`: KNOWN fills
 // `tracked` (a token, a vault, an intent, a bond: true); UNKNOWN when the module cannot say (its index is
 // stopped, unhealthy, not built yet or not at `pprev`). One call per bundle: one lock, one tip read.

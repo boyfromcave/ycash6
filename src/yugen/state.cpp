@@ -1183,8 +1183,23 @@ static bool OnChain(const PoolState& s, const CBlockIndex* pindex)
 // Brings g_state to `pindex` (the state after it): loads the saved state once, undoes blocks
 // that left the chain from their records, and replays only blocks the state lacks. Never throws;
 // on failure the state is cleared (the next call replays from activation) and `err` says why.
+static int g_testEnsureFaults = 0;
+void SetTestEnsureFaults(int n) { g_testEnsureFaults = n; }
+
+bool CheckBlockCoinsDecided(const BlockCoins& bc, CValidationState& state)
+{
+    if (bc.undecided) return state.Error("yugen-state-unavailable: a bundle's coins could not be decided");
+    return true;
+}
+
 static bool Ensure(const CBlockIndex* pindex, const CChainParams& params, std::string& err)
 {
+    if (g_testEnsureFaults > 0) {   // TEST ONLY (gtest): a state fault, as a failed replay leaves it
+        g_testEnsureFaults--;
+        g_state = PoolState();
+        err = "test fault";
+        return false;
+    }
     const int act = ActivationHeight(params);
     if (pindex == nullptr || act == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || pindex->nHeight < act) {
         g_state = PoolState();

@@ -4155,6 +4155,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                     return AbortNode(state, "Yellowback index failure: " + state.GetRejectReason());
                 return false;
             }
+            // Review M-1: coins left undecided (the state unavailable) are a node fault, never a verdict, even
+            // if a later Ensure replays the state.
+            if (!yugen::CheckBlockCoinsDecided(yugenCoins, state)) return false;
             if (!MoneyDeltaRange(transparentValueDelta))
                 return state.DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight),
                     REJECT_INVALID, "bad-transparent-value-delta-out-of-range");

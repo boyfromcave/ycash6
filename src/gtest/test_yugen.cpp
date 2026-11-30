@@ -1198,6 +1198,43 @@ struct VbBundle {
 };
 } // namespace
 
+TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
+    // Review M-1: a state fault in ConnectBundleCoins leaves the bundle undecided (no coins entry). The state
+    // can be replayed by the next Ensure (a transient fault), so main.cpp must not go on to yugen::ConnectBlock,
+    // which accepts a bundle without a coins entry when it has no deposit: CheckBlockCoinsDecided fails the
+    // block as a node fault (an error, never a verdict).
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    VbBundle vb;
+    CCoinsViewDummy base;
+    c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
+    const CTransaction bundle = vb.Tx(c.h0);
+    {
+        CCoinsViewCache view(&base);
+        CTxUndo undo; yugen::BlockCoins bc; CAmount delta = 0; CValidationState st;
+        yugen::SetTestEnsureFaults(1);
+        EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
+        EXPECT_TRUE(bc.undecided);
+        EXPECT_EQ(bc.bundles.count(bundle.GetHash()), 0u);
+        EXPECT_FALSE(yugen::CheckBlockCoinsDecided(bc, st));
+        EXPECT_TRUE(st.IsError());
+        EXPECT_FALSE(st.IsInvalid());
+        EXPECT_EQ(st.GetRejectReason().rfind("yugen-state-unavailable", 0), 0u) << st.GetRejectReason();
+    }
+    {
+        // The fault was transient: the state comes back (a node's Ensure replays it from disk; here the seed
+        // block is connected again) and the next pass decides the bundle.
+        ASSERT_TRUE(c.ConnectSeed());
+        CCoinsViewCache view(&base);
+        CTxUndo undo; yugen::BlockCoins bc; CAmount delta = 0; CValidationState st;
+        EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
+        EXPECT_FALSE(bc.undecided);
+        EXPECT_EQ(bc.bundles.count(bundle.GetHash()), 1u);
+        EXPECT_TRUE(yugen::CheckBlockCoinsDecided(bc, st));
+    }
+    yugen::SetTestEnsureFaults(0);
+}
+
 TEST(Yugen, BundleVbRecordsConnect) {
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
