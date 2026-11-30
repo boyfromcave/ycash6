@@ -1,9 +1,11 @@
-ycashd v6.23.0-beta5 — Yugen, beta 5 (DRAFT)
-============================================
+ycashd v6.23.0-beta5 — Yugen, beta 5
+====================================
 
-This is a **beta** for testing on regtest and private devnets, not for production. It is the
-second release of the **Yugen line** (6.23.x). **Yugen has no activation height on any public
-network**; on mainnet and the public testnets this build follows the rules of the 6.22 line.
+This is a **beta** for testing, not for production. It is the second release of the **Yugen line**
+(6.23.x). **Yugen activates on the fast testnet (testnet-yb-fast) at height 513,488** (the fastnet
+tip at the cut, 513,080, plus 400, rounded up to a multiple of 16). **Mainnet and the normal testnet
+have no Yugen height**; there this build follows the rules of the 6.22 line. Regtest and devnets
+activate Yugen with `-nuparams=59474e30:<h>`.
 
 Yugen, the vault upgrade and Yellowback are proposed, not adopted by the Ycash Foundation, and not
 audited.
@@ -11,15 +13,32 @@ audited.
 What you must do when upgrading
 -------------------------------
 
-1. **Nothing, on mainnet and the public testnets.** Yugen is inactive there.
-2. **Restart every Yugen regtest, devnet and fast-testnet chain from a new chain.** Yugen's
+1. **Nothing, on mainnet and the normal testnet.** Yugen is inactive there.
+2. **Every fast-testnet node must upgrade before height 513,488**: ycashd 6.23.0-beta5 and koganyd
+   beta5 both carry the height. A node without it leaves the fast testnet at the first Yugen block.
+   A fastnet ycashd needs System B's verifier (`-yugenb2verify`, `-yugenbplan`) to check bundle
+   proofs.
+3. **Restart every Yugen regtest, devnet and fast-testnet chain from a new chain.** Yugen's
    consensus rules changed since 6.23.0-beta4 (below); a beta4 node and a beta5 node do not agree
    on a chain with Yugen transactions, and a beta4 chain may hold blocks beta5 refuses. Wipe the
    data directories of such networks. A node that finds a Yugen state file written by beta4
    (`yugen/state.dat` of another format) **refuses to start**; `-reindex` validates the blocks
    again under the beta5 rules instead.
-3. **Pools:** the coinbase value past Yugen's activation is `subsidy + fees - yugenwithheld`
+4. **Pools:** the coinbase value past Yugen's activation is `subsidy + fees - yugenwithheld`
    (`getcoinbasetemplatefor`; `doc/yellowback-mining.md`, "Templates with Yugen transactions").
+
+Fixed since 6.23.0-beta4
+------------------------
+
+- **Chain split against koganyd at Yugen activation + 1.** ycashd and koganyd computed different
+  chain history tree commitments from the block after Yugen's activation (Yugen's history tree is
+  V1); the two now agree.
+- **ZIP-209 supply check abort at the first Yugen value move.** The chain supply check did not count
+  the Yugen pool and stopped the node at the first block that moved value into Yugen; it now counts
+  the pool (the supply identity, below).
+
+Because of these and the consensus changes below, **every Yugen test chain restarts** (regtest,
+devnets and the beta4 fast-testnet Yugen chains).
 
 Consensus changes since 6.23.0-beta4 (Yugen only; branch ID `0x59474e30` unchanged)
 ----------------------------------------------------------------------------------
@@ -104,7 +123,9 @@ Node and RPC changes
   node's warnings (`getinfo` `errors`, `getnetworkinfo` `warnings`); a state fault scores no peer.
 - A block refused after its Yugen transfers were applied (for example `bad-cb-amount`) leaves the
   pool state at its parent at once.
-- `rpcversion` is unchanged.
+- `rpcversion` is **13** (12 in beta4): `getcoinbasetemplatefor.fund` excludes the record run; new
+  fields `yugenrun`, `yugenwithheld` (`getcoinbasetemplatefor`), `pool_cap_zat` and
+  `pool_cap_next_zat` (`yugen_getinfo`).
 - Regtest: `-yugentestvaluecap=<zat>[,<height>:<zat>...]` (test only) replaces the cap schedule.
 
 Known limits
@@ -134,13 +155,13 @@ Known limits
    inside the bundle, its output is created at the bundle's txid, not the leaf's, and the waiting
    Sapling leg spends an output that will never exist. No funds are at risk (the value is at the
    same transparent address); the wallet must build the Sapling leg again from the new output.
-5. **`rpcversion` did not move** with the RPC additions of this release; clients detect them by
-   the fields' presence until the release step decides the constant.
-6. **A skipped bundled deposit stays pending.** A bundled deposit that was skipped stays pending
+5. **A skipped bundled deposit stays pending.** A bundled deposit that was skipped stays pending
    until its expiry height or until one of its input coins is spent; wallets must not retry with
    other coins before then. Rule B1b keeps the bundle that carried it from being mined again, but
    the same signed deposit record can be placed in another bundle, by the host or by anyone who
    holds the record, and applied until its expiry (its anchor height + 96).
-7. **The spec pin.** The helper sources and CI's vector files are pinned at yugen-spec 0.5.5; the
-   0.6.0 vectors (`pool-cap`, `bundle-once`) are read once the pin moves to the published 0.6.0.
+6. **No mainnet or normal-testnet Yugen height.** Only the fast testnet activates Yugen in this
+   release.
+7. **The spec pin.** The helper sources and CI's vector files are pinned at yugen-spec 0.6.0
+   (`4166114c6131`).
 

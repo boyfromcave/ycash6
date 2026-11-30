@@ -199,6 +199,8 @@ BOOST_AUTO_TEST_CASE(testnet_upgrade_schedule)
         BOOST_CHECK_EQUAL(u[Consensus::UPGRADE_CANOPY].nActivationHeight, CANOPY);
         // fast 510,400; slow unset until its first rc (T-15); legacy never.
         BOOST_CHECK_EQUAL(u[Consensus::UPGRADE_VAULT].nActivationHeight, pr.vaultHeight);
+        // Yugen: the fast profile only (6.23.0-beta5, qa/yugen/release-activation.py).
+        BOOST_CHECK_EQUAL(u[Consensus::UPGRADE_YUGEN].nActivationHeight, pr.name == "fast" ? 513488 : NONE);
         // init.cpp's R-A3 check: NU5 (and on the 6.20.0 line NU6..NU6.2) unset, Sapling at or below the Vault height.
         BOOST_CHECK_EQUAL(u[Consensus::UPGRADE_NU5].nActivationHeight, NONE);
         if (pr.vaultHeight != NONE) BOOST_CHECK(u[Consensus::UPGRADE_SAPLING].nActivationHeight <= pr.vaultHeight);
