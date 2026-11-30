@@ -23,9 +23,18 @@
 #include <fstream>
 #include <sstream>
 
+// The spec vector files come from the environment (YUGEN_TRANSFER_VECTORS, YUGEN_BUNDLE_VECTORS,
+// YUGEN_SAFETY_VECTORS). Without them a vector test is skipped; with YUGEN_VECTORS_REQUIRED set (CI) it
+// fails instead, so that a run cannot pass with the vectors silently unread.
+#define YUGEN_VECTORS_MISSING(msg) \
+    do { \
+        if (std::getenv("YUGEN_VECTORS_REQUIRED")) FAIL() << msg << " (YUGEN_VECTORS_REQUIRED is set)"; \
+        else GTEST_SKIP() << msg; \
+    } while (0)
+
 TEST(Yugen, TransferVectors) {
     const char* path = std::getenv("YUGEN_TRANSFER_VECTORS");   // yugen-spec d25a89c vectors/transfer.json
-    if (!path) GTEST_SKIP() << "YUGEN_TRANSFER_VECTORS not set";
+    if (!path) YUGEN_VECTORS_MISSING("YUGEN_TRANSFER_VECTORS not set");
     std::ifstream f(path);
     std::stringstream ss; ss << f.rdbuf();
     UniValue doc;
@@ -441,7 +450,7 @@ TEST(Yugen, KindMarkerIsFirstByte) {
 TEST(Yugen, KindOfSpecVectors) {
     const char* tp = std::getenv("YUGEN_TRANSFER_VECTORS");
     const char* bp = std::getenv("YUGEN_BUNDLE_VECTORS");
-    if (!tp || !bp) GTEST_SKIP() << "YUGEN_TRANSFER_VECTORS or YUGEN_BUNDLE_VECTORS not set";
+    if (!tp || !bp) YUGEN_VECTORS_MISSING("YUGEN_TRANSFER_VECTORS or YUGEN_BUNDLE_VECTORS not set");
     auto load = [](const char* path) {
         std::ifstream f(path);
         std::stringstream ss; ss << f.rdbuf();
@@ -1021,7 +1030,7 @@ static std::string NodeDecode(const std::vector<unsigned char>& b)
 // deposit sighash of each of its inputs; every envelope case; every deposit-script case.
 TEST(Yugen, BundleVectors) {
     const UniValue v = LoadVectors("YUGEN_BUNDLE_VECTORS");
-    if (v.empty()) GTEST_SKIP() << "YUGEN_BUNDLE_VECTORS not set";
+    if (v.empty()) YUGEN_VECTORS_MISSING("YUGEN_BUNDLE_VECTORS not set");
     // Refused by the helper's B1 only (the node's structural reading decodes them).
     const std::set<std::string> helperOnly{
         "anchors-descending", "anchor-slot-repeated", "anchor-span-above-five", "anchor-unused", "anchor-missing",
@@ -1202,7 +1211,7 @@ TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
     // Review M-1: a state fault in ConnectBundleCoins leaves the bundle undecided (no coins entry). The state
     // can be replayed by the next Ensure (a transient fault), so main.cpp must not go on to yugen::ConnectBlock,
     // which accepts a bundle without a coins entry when it has no deposit: CheckBlockCoinsDecided fails the
-    // block as a node fault (an error, never a verdict).
+    // block as a node fault (never a verdict), by the accounting every node fault takes (yugen::NodeFault).
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
     VbBundle vb;
@@ -1216,10 +1225,23 @@ TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
         EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
         EXPECT_TRUE(bc.undecided);
         EXPECT_EQ(bc.bundles.count(bundle.GetHash()), 0u);
-        EXPECT_FALSE(yugen::CheckBlockCoinsDecided(bc, st));
-        EXPECT_TRUE(st.IsError());
-        EXPECT_FALSE(st.IsInvalid());
-        EXPECT_EQ(st.GetRejectReason().rfind("yugen-state-unavailable", 0), 0u) << st.GetRejectReason();
+        // One fault path (review M1): the accounting of a helper fault. Never a verdict (the body is reset
+        // and fetched again, no BLOCK_FAILED_VALID), bounded by HELPER_RETRIES_MAX.
+        const CBlock blk = YugenChain::Block({bundle});
+        EXPECT_FALSE(yugen::CheckBlockCoinsDecided(bc, blk, c.i2.nHeight, st));
+        EXPECT_FALSE(st.IsError());
+        EXPECT_TRUE(st.IsInvalid());
+        EXPECT_TRUE(st.CorruptionPossible());
+        EXPECT_EQ(st.GetRejectReason(), "yugen-verifier-failed");
+        std::string last;
+        for (int i = 1; i < yugen::HELPER_RETRIES_MAX; i++) {
+            CValidationState again;
+            EXPECT_FALSE(yugen::CheckBlockCoinsDecided(bc, blk, c.i2.nHeight, again));
+            EXPECT_TRUE(again.CorruptionPossible());
+            last = again.GetRejectReason();
+        }
+        EXPECT_EQ(last, "yugen-verifier-gave-up");
+        EXPECT_TRUE(yugen::HelperGaveUp(blk.GetHash()));
     }
     {
         // The fault was transient: the state comes back (a node's Ensure replays it from disk; here the seed
@@ -1230,7 +1252,7 @@ TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
         EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
         EXPECT_FALSE(bc.undecided);
         EXPECT_EQ(bc.bundles.count(bundle.GetHash()), 1u);
-        EXPECT_TRUE(yugen::CheckBlockCoinsDecided(bc, st));
+        EXPECT_TRUE(yugen::CheckBlockCoinsDecided(bc, YugenChain::Block({bundle}), c.i2.nHeight, st));
     }
     yugen::SetTestEnsureFaults(0);
 }
@@ -1313,7 +1335,7 @@ TEST(Yugen, BundleMinedOnce) {
 // yugen-spec 0.6.0 vectors/bundle_rules.json kind bundle-once (SPEC-234): the window over the block records.
 TEST(Yugen, BundleOnceVectors) {
     const char* b = std::getenv("YUGEN_BUNDLE_VECTORS");
-    if (!b) GTEST_SKIP() << "YUGEN_BUNDLE_VECTORS not set";
+    if (!b) YUGEN_VECTORS_MISSING("YUGEN_BUNDLE_VECTORS not set");
     const std::string path = (fs::path(b).parent_path() / "bundle_rules.json").string();
     std::ifstream f(path);
     std::stringstream ss; ss << f.rdbuf();
@@ -1345,6 +1367,45 @@ TEST(Yugen, BundleOnceVectors) {
     }
     EXPECT_GE(n, 10);
     EXPECT_GE(dups, 4);
+}
+
+// Review M-3: a block refused after yugen::ConnectBlock applied it (the coinbase limit, scripts, the vault
+// rules) leaves the state at its parent: AbandonBlock undoes exactly that block, and nothing else.
+TEST(Yugen, AbandonedBlockIsUndone) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    const CBlock b = YugenChain::Block({YugenChain::Leaf(1, 2)});
+    CValidationState st;
+    ASSERT_TRUE(c.Connect(b, false, st)) << st.GetRejectReason();
+    EXPECT_EQ(*yugen::PoolBalanceAfter(&c.i2, Params()), 1000000 - (CAmount)yugen::BASE_FEE);
+    yugen::AbandonBlock(uint256S("77"));                     // another block: nothing happens
+    EXPECT_EQ(*yugen::PoolBalanceAfter(&c.i2, Params()), 1000000 - (CAmount)yugen::BASE_FEE);
+    yugen::AbandonBlock(b.GetHash());
+    EXPECT_EQ(*yugen::PoolBalanceAfter(&c.i1, Params()), 0);
+    yugen::AbandonBlock(b.GetHash());                        // once only
+    EXPECT_EQ(*yugen::PoolBalanceAfter(&c.i1, Params()), 0);
+    // Its nullifiers are free again: the same transfer connects in another block.
+    CValidationState again;
+    EXPECT_TRUE(c.Connect(YugenChain::Block({YugenChain::Leaf(1, 2), YugenChain::Leaf(3, 4)}), false, again)) << again.GetRejectReason();
+}
+
+// Policy (review M-2 and the deposit test): a deposit is a transfer with value_balance < 0, as consensus
+// tests it, and each is tested from the balance the earlier transfers left.
+TEST(Yugen, DepositsFitThePoolCap) {
+    const CAmount fee = (CAmount)yugen::BASE_FEE;
+    const CTransaction dep = YugenChain::Leaf(1, 2, -1000000);          // B += 1,000,000 - fee
+    EXPECT_TRUE(yugen::DepositsFit(dep, 0, 1000000 - fee));
+    EXPECT_FALSE(yugen::DepositsFit(dep, 0, 1000000 - fee - 1));
+    EXPECT_FALSE(yugen::DepositsFit(dep, 1, 1000000 - fee));
+    // A deposit smaller than its fee has a positive debit and is still a deposit (the cap is tested).
+    const CTransaction tiny = YugenChain::Leaf(1, 2, -1);
+    EXPECT_GT(yugen::PoolDebit(tiny), 0);
+    EXPECT_FALSE(yugen::DepositsFit(tiny, 200000, 100000));
+    EXPECT_TRUE(yugen::DepositsFit(tiny, 199999, 100000));
+    // A withdrawal is never refused by the cap.
+    EXPECT_TRUE(yugen::DepositsFit(YugenChain::Leaf(1, 2, 500), 1000, 0));
+    // The record run a bundle may add: 9 bytes and the script per payee; none for a leaf.
+    EXPECT_EQ(yugen::TxRunBytesMax(dep), 0u);
 }
 
 TEST(Yugen, BundleVbRecordsConnect) {
@@ -2322,7 +2383,7 @@ TEST(Yugen, PoolCapVectors) {
     std::string path;
     if (const char* p = std::getenv("YUGEN_SAFETY_VECTORS")) path = p;
     else if (const char* b = std::getenv("YUGEN_BUNDLE_VECTORS")) path = (fs::path(b).parent_path() / "safety.json").string();
-    if (path.empty() || !fs::exists(path)) GTEST_SKIP() << "safety.json not found";
+    if (path.empty() || !fs::exists(path)) YUGEN_VECTORS_MISSING("safety.json not found");
     std::ifstream f(path);
     std::stringstream ss; ss << f.rdbuf();
     UniValue doc;

@@ -4157,7 +4157,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
             // Review M-1: coins left undecided (the state unavailable) are a node fault, never a verdict, even
             // if a later Ensure replays the state.
-            if (!yugen::CheckBlockCoinsDecided(yugenCoins, state)) return false;
+            if (!yugen::CheckBlockCoinsDecided(yugenCoins, block, pindex->nHeight, state)) return false;
             if (!MoneyDeltaRange(transparentValueDelta))
                 return state.DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight),
                     REJECT_INVALID, "bad-transparent-value-delta-out-of-range");
@@ -4275,7 +4275,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         assert(MoneyDeltaRange(transparentValueDelta));
         pindex->nChainSupplyDelta = chainSupplyDelta;
         pindex->nTransparentValue = transparentValueDelta;
-        pindex->nBlockFee = nFees;
+        pindex->nBlockFee = nFees - yugenCoins.skippedFees;   // Yugen: a skipped transfer's fee is not a block fee
         if (pindex->pprev) {
             if (pindex->pprev->nChainTotalSupply.has_value()) {
                 CAmount chainTotalSupply = pindex->pprev->nChainTotalSupply.value();
@@ -4348,12 +4348,12 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 // Yugen: the pool balance B is a value pool too (B after the parent, less what the block's
                 // applied transfers took). Its own turnstile, B in [0, MAX_MONEY] after each transaction, is
                 // yugen::ConnectBlock's (bad-yugen-turnstile).
-                // B unknown (the state unavailable): yugen::ConnectBlock fails the block as a node fault.
+                // B unknown (the state unavailable): a node fault, never a skipped check.
                 std::optional<CAmount> yugen_supply = yugen::PoolBalanceAfter(pindex->pprev, chainparams);
-                if (yugen_supply.has_value()) *yugen_supply -= yugenCoins.debited;
-                if (!yugen_supply.has_value() || yugenCoins.undecided) {
-                    LogPrintf("%s: chain supply consistency check at height %d left to the Yugen state, unavailable\n", __func__, pindex->nHeight);
-                } else {
+                if (!yugen_supply.has_value())
+                    return yugen::NodeFault(block, pindex->nHeight, state, "yugen-state-unavailable: the pool balance for the chain supply check");
+                *yugen_supply -= yugenCoins.debited;
+                {
                 static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 8, "sum of five pool CAmounts must fit in CAmount");
                 const CAmount expected_total_supply = transparent_supply + sprout_supply + sapling_supply + orchard_supply + *yugen_supply;
                 if (expected_total_supply != total_supply) {
@@ -4494,6 +4494,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     yugen::BlockResult yugenResult;
     if (!yugen::ConnectBlock(block, pindex, chainparams, fJustCheck, state, yugenResult, yugenCoins.bundles))
         return false;
+    // Review M-3: a later check that refuses the block takes the Yugen state back to the parent.
+    struct YugenApplied {
+        const uint256 hash; bool keep;
+        ~YugenApplied() { if (!keep) yugen::AbandonBlock(hash); }
+    } yugenApplied{block.GetHash(), fJustCheck};
     nFees -= yugenResult.skippedFees;
 
     CAmount cbTotalInputValue = consensusParams.GetBlockSubsidy(pindex->nHeight) + nFees;
@@ -4627,6 +4632,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         LogPrint("mempool", "Erased %d orphan tx included or conflicted by block\n", nErased);
     }
 
+    yugenApplied.keep = true;
     return true;
 }
 
@@ -5033,7 +5039,7 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     // Yugen (review H-2): nullifiers the block spent, anchors that leave the window at the next height.
     {
         const int next = pindexNew->nHeight + 1;
-        mempool.removeYugenStale([&](const CTransaction& tx) { return yugen::StaleInPool(tx, next, -1, chainparams); });
+        mempool.removeYugenStale([&](const CTransaction& tx) { return yugen::StaleInPool(tx, next, -1, chainparams, pindexNew); });
     }
     if (yellowback::g_yellowback) yellowback::g_yellowback->RemoveInvalidVaultSpends(mempool);
 

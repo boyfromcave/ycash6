@@ -62,6 +62,9 @@ struct PoolState {
 // What a Yugen transaction takes from the pool (its transfers' vb + fee, summed; §13.3.2 rule
 // one): B changes by minus this when the transaction is applied. 0 for any other transaction.
 CAmount PoolDebit(const CTransaction& tx);
+// Policy (the mempool, templates): whether every deposit of the transaction, in order from pool balance
+// `balance`, stays within `cap` (§13.3.6: else a leaf is invalid and a bundled deposit is skipped, S3).
+bool DepositsFit(const CTransaction& tx, CAmount balance, CAmount cap);
 // SPEC-234 (§15.6 B1b): whether a block of `s` at a height in [h - BUNDLE_ONCE_WINDOW, h - 1] holds a
 // transfer of the transaction `txid` (every Yugen transaction of a connected block has one).
 bool MinedWithin(const PoolState& s, const uint256& txid, int h);
@@ -75,6 +78,10 @@ std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainP
 void DisconnectBlock(const CBlockIndex* pindex);
 void EndDisconnect();
 
+// The format number of a saved state file written under other Yugen rules (any number but this
+// release's), or nullopt (no file, not a state file, or this release's). init.cpp refuses to start on
+// one without -reindex: its chain was validated under the other rules and a replay verifies nothing.
+std::optional<uint32_t> StaleStateFile();
 // Save the state to <datadir>/yugen/state.dat (atomically). False on an I/O error.
 bool Flush();
 
@@ -116,13 +123,24 @@ struct BlockCoins {
 bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& undo, const CBlockIndex* pindex,
                         const CChainParams& params, unsigned int flags, BlockCoins& bc, CAmount& transparentDelta,
                         CValidationState& state, const std::vector<bool>* recorded = nullptr);
+// A fault of this node while a block is connected (the verifier helper, the pool state): never a verdict.
+// One path for all of them: the block is not marked invalid, its body is reset and fetched again, at most
+// HELPER_RETRIES_MAX times per block hash (then HelperGaveUp). Sets `state` and returns false.
+bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why);
 // Review M-1: a block whose bundles' coins could not be decided (the state unavailable in ConnectBundleCoins,
-// bc.undecided) is a node fault (state.Error, never a verdict), even if a later Ensure replays the state: a
+// bc.undecided) is a node fault (NodeFault, never a verdict), even if a later Ensure replays the state: a
 // bundle with no decision would otherwise connect without its coins. main.cpp ConnectBlock calls it after
 // each ConnectBundleCoins.
-bool CheckBlockCoinsDecided(const BlockCoins& bc, CValidationState& state);
+bool CheckBlockCoinsDecided(const BlockCoins& bc, const CBlock& block, int height, CValidationState& state);
+// main.cpp ConnectBlock, when a check after yugen::ConnectBlock refuses a block whose transfers were
+// applied (the coinbase limit, scripts, the vault rules, the YED module, an undo write): the state goes
+// back to the parent at once, as the next Ensure would take it (UndoTip). No-op unless the state is at `hash`.
+void AbandonBlock(const uint256& hash);
 // TEST ONLY: the next n Ensure calls fail as a state fault does (the state cleared).
 void SetTestEnsureFaults(int n);
+// TEST ONLY (regtest, -yugentestfault=coins:<n>|balance:<n>): the next n block connects find the state
+// unavailable where a bundle's coins are decided (coins), or where the chain supply check reads B (balance).
+void SetTestConnectFaults(int coins, int balance);
 // N-D12: the YED module's answer for a bundle's deposit coins in its state after `pprev`: KNOWN fills
 // `tracked` (a token, a vault, an intent, a bond: true); UNKNOWN when the module cannot say (its index is
 // stopped, unhealthy, not built yet or not at `pprev`). One call per bundle: one lock, one tip read.
@@ -228,6 +246,8 @@ void SaveSidecar(const CBlock& block, int height, const Consensus::Params& conse
 void AttachSidecar(CBlock& block);
 void DropSidecar(const uint256& block);   // a body reset (review C-2)
 uint64_t TxProofBytes(const CTransaction& tx);
+// Template policy: the most bytes a bundle's records can add to the coinbase's record run (its payee table).
+uint64_t TxRunBytesMax(const CTransaction& tx);
 // RPC (yugen_getblockdata): a bundle's root statement bstmt (hex32) in a block at h with the given
 // applied mask, through the helper (proofs not checked); nullopt if the helper cannot say.
 std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const std::vector<bool>& applied,
@@ -235,7 +255,9 @@ std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const 
 
 // Review H-2: a pooled Yugen tx that the next block (nextHeight) cannot hold: an anchor out of the
 // window, an anchor at or above a disconnected height (disconnectedHeight >= 0), or a spent nullifier.
-bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight, const CChainParams& params);
+// `tip`: the block the pool is judged after, when chainActive is not there yet (the sweep in ConnectTip).
+bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight, const CChainParams& params,
+                 const CBlockIndex* tip = nullptr);
 
 // Template policy. What a template's coinbase at height h owes for its Yugen transactions: the record
 // run (§13.3.12 CB-1) and the fees it may not claim, those of the bundled transfers the block skips
@@ -249,6 +271,7 @@ struct CoinbaseTail {
     bool ok{true};
     std::string reason;
     uint256 refused;
+    std::map<uint256, CAmount> withheldByTx;    // per bundle with a skipped transfer: those transfers' fees
     bool Empty() const { return run.empty() && withheldFees == 0; }
 };
 CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, const CChainParams& params);
