@@ -377,6 +377,7 @@ Errors a pool handles:
 | -1 | `template-stale: previousblockhash is not the tip` | fetch `getblocktemplate` again |
 | -1 | `template-stale: transaction is not in the mempool: <txid>` | fetch `getblocktemplate` again |
 | -1 | `coinbase-does-not-fit: block size <n> exceeds <limit>` (or `sigops <n> exceed <limit>`) | the named transactions leave no room for this coinbase (a Sapling coinbase is about 1,000 bytes larger than a transparent one); keep the miner on its previous job until the next template |
+| -1 | `yugen-template-trial-failed: <reason>` | past Yugen's activation: the named Yugen transactions fail as one block at the next height (`<reason>` the consensus reason of a refused transfer, e.g. `bad-yugen-bundle-none-applied`, or a helper fault or timeout, or a state error); no coinbase over them is valid. Treat the answer as refused for that template and ask again with the next one: `getblocktemplate` leaves such transactions out |
 | -5 | `Invalid address`, `Address type cannot receive a coinbase: <type>`, `Address type cannot receive a coinbase at height <height>: <type>` | refuse the miner |
 | -8 | `template must be an object with exactly the keys previousblockhash and txids`, and the other shape errors | a defect in the caller |
 | -1 | `unsupported: the header commits to the coinbase at height <height>` | NU5 rules; no Ycash network activates them |
@@ -390,6 +391,54 @@ kinds cost a mempool lookup per transaction. Each call occupies one RPC thread w
 the requests a pool has in flight and set `-rpcthreads` to that cap plus two or more, so that
 `submitblock` never waits behind proofs. The quote tag in the answer is the node's current one
 (`flags`), which is the one to mine.
+
+### Templates with Yugen transactions: what the coinbase may claim
+
+Past Yugen's activation a template can carry Yugen transfers (leaves and bundles), and not every fee
+in it is the block's to claim:
+
+- **The coinbase value is `subsidy + fees - yugenwithheld`**, with `fees` this call's field: the named
+  transactions' full mempool fees. The fees of bundled transfers the block skips (a spent nullifier, a
+  missing deposit coin, a deposit above the pool cap) are in their transaction's mempool fee, but
+  validation takes them off the coinbase limit: a coinbase that claims them is refused `bad-cb-amount`.
+- **`getblocktemplate` reports claimable fees.** A bundle's `transactions[].fee` is the fee of its
+  applied transfers only, and `coinbasetxn.fee` is minus their sum, so `subsidy` plus the template's
+  fees is the coinbase limit (the sum of the template's fees is this call's `fees - yugenwithheld`).
+  A bundle with a skipped transfer is rare in a template: the pool takes only bundles whose every
+  transfer applies at the tip and drops one whose deposit no longer fits under the cap there; a skip
+  arises only between the transactions of one template.
+- **Order.** The node tries the named Yugen transactions as one block in the order of `txids`; which
+  transfers are skipped, and so `yugenrun` and `yugenwithheld`, depend on that order. The block must
+  hold them in the same order (other transactions may stand between them, but none that spends a coin
+  one of the bundles deposits).
+- **So a pool either** serves the node's `coinbasetxn.data` as built (it claims exactly that, and its
+  last outputs are the record run, the provers' pay), changing only what this section's scriptSig rule
+  allows; **or**, for a miner paid at its own address, uses this call's answer as given:
+  `yugenwithheld` is every fee of the named transactions no output may claim, `yugenrun` the total of
+  the record run, `amount = subsidy - fund + fees - yugenrun - yugenwithheld`, and the run stays where
+  the coinbase puts it (the last outputs). `fund` is the development-fund output only.
+- **Every address type.** A Sapling, transparent or post-quantum miner address is served the same
+  way: Yugen fees are ordinary fees, with no output of their own and no lock.
+- **A failed trial.** The node tries the template's Yugen transactions as one block before building the
+  coinbase. If that fails, `getblocktemplate` leaves out a transaction the trial refused (with every
+  template transaction spending from it) and tries again; for a helper fault, a timeout or a state
+  error it leaves out the transaction the trial was at, and for a refusal of the block as a whole the
+  bundle selected last, twice at most, and only then every Yugen transaction. `getcoinbasetemplatefor` answers
+  `yugen-template-trial-failed: <reason>` for such a set (the error table above), and
+  `coinbase-amount-negative: ...` if the record run and the withheld fees exceed the named fees.
+- **Size and signature operations.** The record run is part of the coinbase and can be large (9 bytes
+  and a script per paid prover, up to 5,460), and its outputs count legacy signature operations
+  against the block's 20,000 as any coinbase output does. The node reserves both when it selects a
+  bundle (upper bounds from the bundle's payee table) and counts them, with the bundle's proofs, against
+  the size, weight and sigops of everything selected after. A pool that builds its own coinbase adds the
+  run's outputs from `getcoinbasetemplatefor` and must count their sigops too (`sigops` of that answer
+  is the coinbase's, the run included). If the finished block still fails its validity test, the
+  template is built again without the bundle selected last, then without the later half of the Yugen
+  transactions that remain, and so on, rather than refused; what was left out is not selected again
+  until the tip moves.
+
+The same contract holds on the kogany node line (the two lines expose the same fields and error string).
+
 
 ### A reward paid to a post-quantum address
 

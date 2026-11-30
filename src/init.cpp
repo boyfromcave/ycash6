@@ -557,7 +557,9 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenpeerverifyrate=<n>", strprintf("Yugen: Yugen transactions from peers, whitelisted ones included, judged per minute at most; others wait for the next request (default: %d, 0: no limit)", yugen::DEFAULT_PEER_VERIFY_RATE));
         strUsage += HelpMessageOpt("-yugenb2verify=<path>", "Yugen: System B's root verifier binary (yugen-proof-b2 b2verify), for bundles");
         strUsage += HelpMessageOpt("-yugenbplan=<dir>", "Yugen: System B's verifying plan directory (recbench vplan), for bundles");
+        strUsage += HelpMessageOpt("-yugentestvaluecap=<zat>[,<height>:<zat>...]", "Yugen, regtest only, TEST ONLY: the pool cap schedule of the deposit rules (S3, the leaf deposit): the cap from activation, then (height, cap) raises, in zatoshi");
         strUsage += HelpMessageOpt("-yugenteststubproofs", "Yugen, regtest only, TEST ONLY: bundle proofs are stubs that bind the statement and nothing else");
+        strUsage += HelpMessageOpt("-yugentestfault=<coins|balance|template>:<n>", "Yugen, regtest only, TEST ONLY: the next n block connects find the pool state unavailable (where a bundle's coins are decided, or where the chain supply check reads the pool balance); template: the next n validity tests of a block template with a Yugen transaction fail");
         strUsage += HelpMessageOpt("-acceptnonstdtxn", "Accept non-standard transactions into the mempool (regtest-only) (default: 1; 0 enforces the standardness policy)");
         strUsage += HelpMessageOpt("-pqfalcon", "Admit OP_CHECKPQSIG scheme 0x02 (FN-DSA-512) from the vault upgrade, as -pqfalconheight=0 (regtest-only) (default: 0)");
         strUsage += HelpMessageOpt("-pqfalconheight=<h>", "Admit OP_CHECKPQSIG scheme 0x02 (FN-DSA-512) from height <h> once the vault upgrade is active (regtest-only)");
@@ -1629,6 +1631,54 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (GetBoolArg("-yugenteststubproofs", false) && chainparams.NetworkIDString() != CBaseChainParams::REGTEST) {
             return InitError("-yugenteststubproofs is for regtest only");
         }
+        // The pool cap schedule (§13.3.6): a chain parameter; replaced on regtest only (chainparams read
+        // the value), and well formed on every network or the node does not start.
+        if (mapArgs.count("-yugentestvaluecap")) {
+            if (chainparams.NetworkIDString() != CBaseChainParams::REGTEST)
+                return InitError("-yugentestvaluecap is for regtest only");
+            std::vector<std::pair<int, int64_t>> schedule;
+            if (!ParseYugenPoolCap(mapArgs["-yugentestvaluecap"], schedule))
+                return InitError("-yugentestvaluecap must be <zat>[,<height>:<zat>...]: heights rising, caps never falling, each cap from 0 to MAX_MONEY");
+        }
+        if (!yugen::CapScheduleValid(chainparams.GetConsensus().vYugenPoolCap))
+            return InitError("The Yugen pool cap schedule of this network is malformed");
+        // TEST ONLY: -yugentestfault=coins:<n>, balance:<n> (yugen::SetTestConnectFaults) or template:<n>.
+        if (mapArgs.count("-yugentestfault")) {
+            if (chainparams.NetworkIDString() != CBaseChainParams::REGTEST)
+                return InitError("-yugentestfault is for regtest only");
+            const std::string arg = mapArgs["-yugentestfault"];
+            const size_t colon = arg.find(':');
+            int32_t n = 0;
+            const std::string where = arg.substr(0, colon);
+            if (colon == std::string::npos || !ParseInt32(arg.substr(colon + 1), &n) || n < 0 || (where != "coins" && where != "balance" && where != "template"))
+                return InitError("-yugentestfault must be coins:<n>, balance:<n> or template:<n>");
+            yugen::SetTestConnectFaults(where == "coins" ? n : 0, where == "balance" ? n : 0);
+            yugen::SetTestTemplateFaults(where == "template" ? n : 0);
+        }
+        // A pool state file of another format number was written under other Yugen rules (another release,
+        // older or newer, or an unpublished build): the chain beside it was validated under those rules, and
+        // a replay of the state verifies nothing. Refused, unless the blocks are validated again; then the
+        // file is set aside (state.dat.stale) once the data directory is locked and the reindex is recorded
+        // in the block database (below, after the databases open), so that a reindex interrupted and resumed
+        // without the option is not refused on a file the reindex is replacing.
+        if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+            if (const auto stale = yugen::StaleStateFile()) {
+                if (GetBoolArg("-reindex", false) || GetBoolArg("-reindex-chainstate", false)) {
+                    // set aside after the databases open
+                } else if (stale->damaged) {
+                    return InitError(strprintf("The Yugen pool state in this data directory (yugen/state.dat) is damaged: its format "
+                                               "number reads %u (this release writes %u) and its checksum does not hold, so the rules "
+                                               "its chain was validated under cannot be told. Restart with -reindex to validate every "
+                                               "block again, or start from a new data directory.", stale->version, yugen::StateFileVersion()));
+                } else {
+                    return InitError(strprintf("The Yugen pool state in this data directory (yugen/state.dat, format %u) was written under "
+                                               "other Yugen rules: by another release, older or newer, than this one (which writes "
+                                               "format %u), and its chain is not replayed under this release's. Start from a new data "
+                                               "directory (Yugen test networks restart for 6.23.0-beta5), or restart with -reindex to "
+                                               "validate every block again.", stale->version, yugen::StateFileVersion()));
+                }
+            }
+        }
     }
 
     // Yugen: the helper processes (doc/yugen-node.md, Helper build).
@@ -2204,6 +2254,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     if (fPruneMode)
                         CleanupBlockRevFiles();
                 }
+                // Yugen: a stale pool state file accepted above under -reindex or -reindex-chainstate is set
+                // aside only now, with the data directory locked, the reindex recorded and the coins wiped.
+                if ((fReindex || fReindexChainState) && yugen::StaleStateFile()) yugen::SetStaleStateFileAside();
 
                 if (!LoadBlockIndex()) {
                     strLoadError = _("Error loading block database");

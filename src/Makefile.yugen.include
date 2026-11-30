@@ -43,11 +43,25 @@ $(YUGEN_HELPER_BINS): yugen-cargo-build
 
 yugen-helpers: $(YUGEN_HELPER_BINS)
 
+# The yewd pair the tests start (qa/rpc-tests/spend_matrix.py node 3, YEWD_BIN): yewd and its
+# yewd-signer from the same pinned yew checkout as yewd-yugen, copied next to it, where yewd finds
+# both (its signer and its Yugen engine default to its own directory). Not part of `all`: the yewd
+# workspace takes git dependencies that depends does not vendor, so this target needs the network
+# or a warm cargo cache (`make -C src yewd-pair`).
+YUGEN_YEWD_WORKSPACE = $(YUGEN_CONTRIB)/yugen-sendbuild/deps/clones/yew/yewd
+YUGEN_YEWD_BINS = yewd$(EXEEXT) yewd-signer$(EXEEXT)
+
+yewd-pair-cargo-build: yugen-deps
+	$(rust_verbose)cd $(YUGEN_YEWD_WORKSPACE) && $(YUGEN_ENV) $(YUGEN_CARGO) build --release --locked --target-dir $(YUGEN_TARGET_DIR) --bin yewd --bin yewd-signer $(cargo_verbose)
+
+yewd-pair: yewd-pair-cargo-build yewd-yugen$(EXEEXT)
+	$(AM_V_at)for b in $(YUGEN_YEWD_BINS); do cp $(YUGEN_TARGET_DIR)/release/$$b $$b; done
+
 all-local: yugen-helpers
 
 clean-yugen-helpers:
-	rm -f $(YUGEN_HELPER_BINS)
+	rm -f $(YUGEN_HELPER_BINS) $(YUGEN_YEWD_BINS)
 	rm -rf $(YUGEN_TARGET_DIR)
 
-.PHONY: yugen-deps yugen-cargo-build yugen-helpers clean-yugen-helpers
+.PHONY: yugen-deps yugen-cargo-build yugen-helpers yewd-pair yewd-pair-cargo-build clean-yugen-helpers
 endif

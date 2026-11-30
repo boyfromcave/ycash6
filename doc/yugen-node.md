@@ -41,12 +41,10 @@ helper as bundler-verify's SystemA; System B through `b2verify root` at yugen-pr
 wire = `LE32(n) || n LE64 public words || proof`, rate 2, kind t/t0, digest = bstmt), B6 S1 skips,
 B7, B8 pay (yugen-ref `bundle_pay`), record run checked as the coinbase's last outputs, W1, W3, W5
 with the run term; since spec 0.5.4 the VB records (N-D10: B1's record rules, B1a, B6 S2, deposit
-coins and scripts, record outputs, sigops, B9), B6's failure of a bundle with a withdrawal above the
-window's gross cap `K` and S3 (the value cap), and for a leaf the same two rules (N-D11). Not built
-(bundles refused or not modelled): the classification of a withdrawal as immediate, maturing or queued
-(§13.3.5: `τ`, `Ks`, `G`, `I`, maturity `M`, the queue; a withdrawal's outputs are immediate, for a
-leaf and a bundle alike, see "Known issues for beta4"), the fee outflow scaling p/x of the run
-(§13.3.5), turnstile (review H-3), peer relay of bundle proofs.
+coins and scripts, record outputs, sigops, B9), S3 (the pool cap) and for a leaf the cap rule
+(N-D11). Since spec 0.6.0 nothing limits a withdrawal but the turnstile: there is no per-withdrawal
+maximum, no window, no classification, no maturity, no queue and no lock (N-D11), and the record run
+is paid unscaled (the coinbase claims all applied Yugen fees). Not built: peer relay of bundle proofs.
 Test-only: `-yugenteststubproofs` (regtest only, refused elsewhere) accepts stub proofs that bind
 `bstmt`; the helper's `testbundle` builds bundles of random transfers with them. Real bundle proofs are
 not yet run through the node in its tests: System B root verification needs a 9.6 GB memory footprint,
@@ -215,19 +213,271 @@ changes. A deposit's other fields are covered by its inputs' signatures. Test: g
   `Yugen.BundleVbRecordsConnect`; `qa/rpc-tests/yugen_bundle_vb.py` (deposit and withdrawal mined,
   outputs spent, disconnect and reconnect, replay from undo data).
 
-## Decision N-D11: the value cap and the gross cap K (spec 0.5.4 §13.3.5, §13.3.6, §15.6 B6 S3)
-`cap(h)` (`RatchetCap`, `ValueCap`) and the window's `K = floor(cap(h_w) × 125 / 1000)` (`GrossCap`,
-`h_w` the window's first height) are pure functions of the height (`src/primitives/yugen.h`; no
-frozen mode on this line, so `h' = h`). Consensus: a leaf withdrawal above `K` is
-`bad-yugen-withdrawal-above-k`; a leaf deposit after which `B > cap(h)` is `bad-yugen-value-cap`; a
-bundle with any transfer whose `vb_out > K` is `bad-yugen-bundle-withdrawal-above-k`, skipped or not
-(B6 first); a bundled deposit with `B + vb_in − fee > cap(h)` is skipped (S3), `B` as the block's
-earlier Yugen transfers left it (`BlockCoins::debited` in `ConnectBundleCoins`; `ApplyBlockInner`
-checks that the decision agrees). The pool and the miner refuse a leaf deposit the cap no longer
-admits (`StaleInPool`, `CreateNewBlock`); the pool refuses a bundle with a skip
-(`bad-yugen-bundle-skips`), S3 included. With `B` seeded at 0 (N-D6) deposits may reach `cap(h)`
-itself. Tests: gtest `Yugen.RatchetAndOutflowCapVectors` (safety.json `ratchet` without a freeze and
-`outflow-caps`), `Yugen.LeafValueCapAndGrossCap`, `Yugen.BundleVbRecordsConnect` (S3 skip, K failure).
+## Decision N-D11: the pool cap schedule and free movement out of the pool (spec 0.6.0 §13.3.6, §15.6 S3; SPEC-226 to SPEC-228)
+The lead architect's ruling of 2026-11-30: no limit, wait or lock on value leaving Yugen; the pool
+keeps a flat cap on its total value, 1,000,000 YEC, which a later release can raise up to
+21,000,000 YEC.
+- **The cap schedule.** `Consensus::Params::vYugenPoolCap` (`src/consensus/params.h`): entries
+  (height, cap in zatoshi). Well formed (`yugen::CapScheduleValid`, checked at startup: a node does
+  not start on a malformed one): not empty; the first height 0, which applies from Yugen's
+  activation whatever that height is; heights strictly rising; caps never falling; every cap in
+  `[0, MAX_MONEY]`. `cap(h)` is the cap of the last entry at or below `h` (`yugen::PoolCap`,
+  `src/primitives/yugen.h`). Every network: `{(0, 100,000,000,000,000)}`, 1,000,000 YEC.
+- **What reads it.** A leaf deposit after which `B > cap(h)` is `bad-yugen-value-cap` (DoS 100; the
+  turnstile is checked first, so with a cap of `MAX_MONEY` only `bad-yugen-turnstile` can fire). A
+  bundled deposit with `B − (vb + fee) > cap(h)` is skipped (S3), `B` as the block's earlier Yugen
+  transfers left it (`BlockCoins::debited` in `ConnectBundleCoins`; `ApplyBlockInner` checks that
+  the decision agrees). A withdrawal is never refused or skipped by the cap. Policy: the pool and
+  the miner refuse a leaf deposit the cap no longer admits at the next height (`StaleInPool`,
+  `CreateNewBlock`); the pool refuses a bundle with a skip (`bad-yugen-bundle-skips`), S3 included.
+- **A raise** is one added entry (raise height, new cap) in `chainparams.cpp`, in a later release,
+  with no new branch ID. It loosens a rule at a height: a node without the entry rejects the first
+  block in which `B` passes the old cap and leaves the chain there, so **every node must run the
+  raising release before the raise height**. A constant instead of a schedule could not be raised:
+  the cap decides S3, and a node re-validating old blocks under a larger constant would apply
+  deposits the chain skipped. A lower cap is never scheduled.
+- **The running debit (SPEC-228).** The block's running debit `D` (the sum of `vb + fee` over its
+  leaf transfers and its applied bundled transfers, in block order) stays in
+  `[−MAX_MONEY, MAX_MONEY]`; else `bad-yugen-turnstile` (DoS 100), from the coins pass
+  (`yugen::AddDebit` in `ConnectBundleCoins`). The turnstile implies it; it is checked where the
+  sum is formed because the coins pass runs before the turnstile, and it keeps `D`, `B − D` and
+  S3's `B − D − delta` inside 64 bits at any cap. `PoolDebit` (the pool, the miner) saturates one
+  past the money range the same way.
+- **Free movement.** The per-withdrawal maximum `K` of 6.23.0-beta4 (`bad-yugen-withdrawal-above-k`,
+  `bad-yugen-bundle-withdrawal-above-k`) is removed with its constants. A withdrawal of any amount
+  up to `B` is valid in the first block whose anchor grid admits the spent note (at most 16 blocks
+  after the deposit; a bundle's record needs no wait of its own), and its outputs are ordinary coins
+  at once. Nothing else limits it: the fee, the transfer's shape (two notes in, two out), block
+  space, and ordinary confirmation.
+- **Regtest.** `-yugentestvaluecap=<zat>[,<height>:<zat>...]` (TEST ONLY, refused elsewhere and when
+  malformed) replaces the schedule: the cap from activation, then raises. Regtest's supply cannot
+  reach 1,000,000 YEC.
+- **RPC.** `yugen_getinfo.pool_cap_zat`: the cap in force at the tip; `pool_cap_next_zat`: the cap a
+  deposit in the next block is tested against (they differ only when the next height is a raise).
+- **What the rules guarantee, and what they do not** (spec 0.6.0 §13.3.10, SPEC-229). The pool
+  cannot pay out more than was paid in (the turnstile). The rest of the supply is safe whatever
+  happens inside the pool (N-D14: the supply identity). The exposure is at most the cap in force
+  and never more than what users deposited. But if the proof systems or the binding hashes are
+  broken, a forger can withdraw value that belongs to honest holders, up to all of `B`, at once: in
+  one block, with no delay, no alarm and no recall. There is no pause, no freeze and no settlement;
+  the only response to a break is a new release. Canary claims stay refused
+  (`bad-yugen-canary-unsupported`, `bundle-canary`) and their flag bits reserved; hash-only exits
+  are not built.
+- Tests: gtests `Yugen.PoolCapSchedule`, `Yugen.PoolCapVectors` (safety.json kind `pool-cap`),
+  `Yugen.LeafValueCapAndFreeWithdrawal`, `Yugen.BundledDepositAtTheCapAndRunningDebit`,
+  `Yugen.BundleVbRecordsConnect` (S3 skip); `qa/rpc-tests/yugen_free_movement.py` (a raise height,
+  the whole pool withdrawn in the block after the deposit, the output shielded to Sapling, a
+  reorganisation across the raise height, a state file of another version refused and the chain
+  reindexed), `yugen_template_trial.py` (S3 in a template).
+
+## Decision N-D14: the leaf balance rules, no Yugen coinbase, the supply identity (spec 0.6.0 SPEC-219, 220, 221, 233)
+- **Leaf withdrawal shape (§7.9 rule 1b, SPEC-219).** A leaf withdrawal has no transparent input,
+  and its outputs sum to exactly `value_balance`, as a bundled one's do (rule B1):
+  `bad-yugen-leaf-withdrawal-inputs`, `bad-yugen-leaf-withdrawal-outputs` (DoS 100),
+  `CheckLeafTransferStructure`, in a block and in the pool. Its transaction fee is then exactly the
+  transfer's declared fee.
+- **Leaf deposit balance (§7.9 rule 1c, SPEC-220).** A leaf deposit's inputs equal its outputs
+  plus `vb_in`: `bad-yugen-leaf-deposit-balance` (DoS 100), `CheckLeafDepositBalance` from
+  `Consensus::CheckTxInputs`. `z_sendmany` makes any change an output; a selection whose change
+  would be dust takes the next coin or is refused.
+- **No Yugen coinbase (rule CB-2, SPEC-221).** A coinbase is never a Yugen transaction:
+  `bad-yugen-coinbase` (DoS 100), `ContextualCheckTransaction`. The record run is plain outputs of
+  an ordinary coinbase.
+- **The supply identity (ZIP 209, SPEC-233).** `ConnectBlock`'s chain supply check counts the Yugen
+  pool: total supply = transparent + Sprout + Sapling + Orchard + `B`, with `B` after the block =
+  `PoolBalanceAfter(parent)` − `BlockCoins::debited`. The fees of skipped bundled transfers are
+  added back to the block's supply delta (`BlockCoins::skippedFees`): nothing pays them, and the
+  coinbase limit excludes them (`nFees -= skippedFees`). The Yugen rpc tests run with
+  `-regtestenablezip209`.
+- **State unavailable is a node fault.** If the pool state cannot be brought to a block's parent in
+  the coins pass, or the pool balance cannot be read for the supply check, the connect ends as a
+  node fault (N-D17): retriable, never a verdict, never an applied bundle, never a skipped check.
+- **Fees.** The coinbase may claim all applied Yugen fees as ordinary fees; the record run (CB-1,
+  the provers' pay `P_s`, unscaled) is the coinbase's last outputs, paid out of them. No reserve,
+  no fee budget, no miner income output.
+- **Template policy (not consensus).** `TemplateCoinbaseTail` tries the template's Yugen
+  transactions as one block: it returns the record run and the skipped transfers' fees, which the
+  coinbase does not claim (T-1); on a failed trial `CreateNewBlock` leaves out the refused
+  transaction with its dependents and tries again (at most once per Yugen transaction); for a
+  failure that names none, twice at most the transaction the trial was at (a verifier fault) or the
+  bundle selected last (a refusal of the block as a whole), and only then every Yugen transaction
+  (T-2; N-D17, "Template policy"). `getcoinbasetemplatefor` reports `yugenrun` and `yugenwithheld`
+  (`amount = subsidy − fund + fees − yugenrun − yugenwithheld`; `fund` no longer includes the run)
+  and answers −1 `yugen-template-trial-failed: <reason>` for a set that fails
+  (`doc/yellowback-mining.md`, "Templates with Yugen transactions").
+- **The state file** is version 8 (the layout of beta4's version 1; 2 to 7 were written by
+  unpublished builds, 7 by those of this line from before rule B1b). A file of another version was
+  written under other rules: the node refuses to start on it unless the chain is validated again
+  (`-reindex`, `-reindex-chainstate`), and then sets it aside as `state.dat.stale`, N-D17.
+- **Datadirs.** A regtest or devnet chain built by 6.23.0-beta4 may hold transactions these rules
+  refuse and blocks whose supply deltas lack the Yugen term: start such networks from a new chain.
+- Tests: gtests `Yugen.LeafWithdrawalOutputsSumToValueBalance`,
+  `Yugen.LeafDepositInputsAreOutputsPlusDeposit`, `Yugen.CoinbaseIsNeverYugen`,
+  `Yugen.BundleCoinsUndecidedIsANodeFault`; rpc tests `yugen_turnstile.py`, `yugen_coinbase.py`,
+  `yugen_template_trial.py`.
+
+## Decision N-D16: a bundle transaction is mined at most once (spec 0.6.0 §15.6 rule B1b, SPEC-234)
+
+Found by an adversarial review of this line (2026-11-30), confirmed on regtest.
+
+- **The defect.** A bundle's spent nullifier is a skip (S1), not a failure. So a bundle `T` that a
+  block applied in part (a transfer skipped by S1, S2 or S3) could be mined again in a later block
+  inside its anchor window: the transfers applied the first time were skipped, and a deposit
+  skipped the first time could apply. Whether the second block was valid rested on BIP 30 (no
+  unspent output at `T`'s txid), an implicit rule that depends on what was spent since and that the
+  Rust node line does not have: a chain-split candidate, and a way for a miner to execute a deposit
+  the wallet saw skipped. The same bundle twice in one block (`[coinbase, T, T]`) made the second
+  copy overwrite the first's decision and coins; the block pass then disagreed with the coins pass
+  ("S1 differs") and the node treated an attacker-chosen block as its own fault, never a verdict.
+- **The rule.** Let `W_once = ANCHOR_WINDOW − 1 = 95`. A block at height `h` is invalid if it holds a
+  bundle transaction with txid `t` and (a) an earlier transaction of the same block has txid `t`, or
+  (b) a block of the same chain at a height `h'` with `h − 95 ≤ h' ≤ h − 1` holds a transaction with
+  txid `t`. Reject reason `bad-yugen-bundle-duplicate`, DoS 100, a verdict (the txids are in the
+  Merkle root). It reads the chain's txids only, never whether an output is spent.
+- **Where.** `yugen::ConnectBundleCoins` (the coins pass), for each bundle in block order, after the
+  state is at the parent and before anything of the bundle is decided, spent or created: clause (a)
+  from the block's earlier bundle decisions (an earlier transaction with the same txid has the same
+  bytes, so it is a bundle), clause (b) from the block records of the 95 heights below
+  (`yugen::MinedWithin`). The coins pass of the whole block runs before the block pass, so no pass
+  can reach a "differs" fault through a repeated txid. The mempool and the template trial run the
+  same function at the next height.
+- **Why 95 blocks, and no stored state.** A bundle's bytes fix its expiry height `E` (B1a:
+  `E = h_a + ANCHOR_WINDOW`, `h_a < h` the height its first anchor slot resolves to). It is valid
+  only at heights `E − 95` to `E` (B1a and B2 below, the expiry rule above): two heights at which
+  one txid can be valid differ by at most 95, so an older copy never matters (the later copy is
+  invalid by B1a or B2 whatever this rule says) and the rule equals "a bundle txid is mined at most
+  once in a chain". Every Yugen transaction of a connected block has at least one applied transfer
+  (B7 for a bundle), and the block record already lists each applied transfer with its txid
+  (`BlockRecord::transfers`), so the txids of the last 95 blocks are in the pool state as it is: no
+  new field in the state file, and undoing a block (its record erased) removes its txids exactly. A
+  replay rebuilds the records from blocks. Each record also keeps the set of its distinct txids
+  (`BlockRecord::txids`, derived when the record enters the state, never saved), so the rule costs
+  one lookup per block of the window instead of a pass over every transfer of 95 blocks; gtest
+  `Yugen.MinedWithinMatchesTheScan` holds the two to the same answer.
+- **Leaves need no such rule.** A leaf always adds its two nullifiers, and a leaf whose nullifier
+  is in the set makes the block invalid (`bad-yugen-nullifier-spent`), in one block or two: the
+  nullifier rule, which reads chain data only, already forbids a second copy.
+- **What the rule closes, and what it does not.** It closes the same-txid route only: a transfer
+  skipped in `T` is never applied later through `T` itself. It does not retire a skipped deposit.
+  The same signed deposit record can be placed in a new bundle, with a new txid, and applied
+  wherever the condition that skipped it no longer holds, at any height up to its expiry
+  `E = anchor height + 96`, by the host that built `T` or by anyone who holds the signed record.
+  Whether a holder of only `T`'s published proofs can do the same through a merge is unverified.
+  A wallet therefore treats a skipped bundled deposit as pending until `E` has passed or one of its
+  input coins is spent, and does not retry it with other coins before then (release notes, "Known
+  limits"). Whether a skip should retire the record is an open design decision; no code changes
+  for it here.
+- **Mutated transaction lists: the Merkle guard answers first.** An odd level of the Merkle tree
+  repeats its last node, so `[coinbase, X, T, T]` has the root, and the block hash, of
+  `[coinbase, X, T]`, and `[coinbase, T, T, T]` that of `[coinbase, T, T]`. `CheckBlock` refuses a
+  list whose last two nodes of an even level are equal as `bad-txns-duplicate`, DoS 100,
+  body-replaceable (`BodyCorruption::Possible`: the block is not marked failed, since another body
+  of that hash may be valid), before any Yugen rule; such a list never reaches B1b.
+  `[coinbase, T, T]` is not such a list: it reaches clause (a) and is a verdict on the block hash,
+  which is safe because the only lists with that root are itself and `[coinbase, T, T, T]`, both
+  invalid. A node that applied clause (a) to `[coinbase, X, T, T]` first and marked the hash
+  failed would then refuse the valid `[coinbase, X, T]`. Between B1b, BIP 30 (`bad-txns-BIP30`) and
+  the Merkle guard only "this body is invalid" is common; the reasons differ, and for a mutated
+  list so does the class.
+- Tests: gtests `Yugen.BundleMinedOnce`, `Yugen.BundleOnceVectors` (bundle_rules.json kind
+  `bundle-once`), `Yugen.MutatedTransactionListIsBodyReplaceable`;
+  `qa/rpc-tests/yugen_bundle_once.py` (both cases, the record undone with its block, and
+  `[coinbase, X, T, T]` refused without marking the hash that `[coinbase, X, T]` then connects
+  under).
+
+## Decision N-D17: one node-fault path, late refusals undone, a stale state refused (reviews, 2026-11-30)
+
+- **One fault path.** A fault of this node while a block connects is never a verdict and takes one
+  path, `yugen::NodeFault`: the block is not marked invalid and its body is reset and fetched again
+  (`yugen-verifier-failed`). Failures are counted **per body**: the block hash, the sidecar and the
+  leaf transfers' inline proofs, since what can make the verifier fail lies outside the block hash
+  (a count per hash let a peer use up a valid block's five tries with bodies of its own, and the
+  node then stalled until a restart). One body failing `HELPER_RETRIES_MAX` (5) times pauses
+  requests for the block for `HELPER_GIVEUP_SECONDS` (600; `yugen-verifier-gave-up`, a line in the
+  node's warnings: `getinfo` and `getmininginfo` `errors`, `getnetworkinfo` `warnings`); then the
+  block is requested again with a new count. Another body of the same block is counted on its own
+  and never pauses it. A verifier failure on the same body a second time scores its sender 10,
+  once; a state fault scores no one (it is this node's alone). A trial (`fJustCheck`: a template's
+  validity test) counts nothing. Known limit: bodies that differ each time are each checked once,
+  unscored, as any new block's body is. The faults: a verifier helper failure or timeout and a state
+  fault in `yugen::ConnectBlock` (as before); a bundle whose coins could not be decided because the
+  state was unavailable (`CheckBlockCoinsDecided`; before, a bare `state.Error` with no accounting);
+  and the pool balance unavailable to the chain supply check (before, the ZIP 209 identity was
+  skipped with a log line, and a later replay could connect the block with the identity unchecked).
+  The YED module's "unknown" answer keeps its own path (the node stops: N-D12).
+- **A block refused after its transfers were applied (review M-3).** `yugen::ConnectBlock` applies
+  the block to the pool state before the coinbase limit, the script checks, the vault rules and the
+  YED module run (its result, the skipped fees, feeds the coinbase limit). When one of those
+  refuses the block, `main.cpp` now takes the state back to the parent at once
+  (`yugen::AbandonBlock`, a guard released only on ConnectBlock's success). Before, the state stayed
+  at the refused block until the next `Ensure` undid it; that heal was correct (the record of the
+  refused block is its undo data, and every reader either goes through `Ensure` or compares the
+  block hash), and it remains as the second line.
+- **A stale state file.** `yugen/state.dat` of another format number was written under other Yugen
+  rules. Replaying it from blocks verifies nothing (a replay trusts connected blocks), so a beta4
+  chain would be accepted silently. The node refuses to start on such a file unless the blocks are
+  validated again (`-reindex` or `-reindex-chainstate`); once such a start is accepted the file is
+  renamed `state.dat.stale`, so a reindex that is interrupted and resumed without the option does
+  not meet it again. The message names the file's format number and this release's (the file may
+  be older or newer); a file whose number is off and whose checksum fails too is reported as
+  damaged, with the same remedy. The number is 8: 7 was also written by unpublished builds of
+  this line from before rule B1b, and the number is the only thing that tells such a file apart.
+  A data directory whose state file was deleted is not detected: Yugen chains restart for beta5
+  (release notes).
+- **The mempool sweep under a state fault.** When the state cannot be brought to the tip, the
+  sweep judges nothing stale (a cleared state would make every withdrawal look unfunded and evict
+  it); the candidates' decisions against the tip (`CoinsAtTip`) fail as a node fault rather than
+  use an undecided bundle. `-yugentestfault=coins:<n>|balance:<n>` is consumed by block connects
+  only, never by a mempool or template trial.
+- **Template policy (review H-2, M-2; not consensus).** The record run a bundle may add to the
+  coinbase is reserved when the bundle is selected (an upper bound from its payee table,
+  `TxRunBytesMax`), and counts with the sidecar bytes against the block size and the weight for
+  every transaction added after it, Yugen or not. The run's outputs also count legacy signature
+  operations in the block, as any coinbase output does (consensus: `GetLegacySigOpCount` over
+  every transaction against `MAX_BLOCK_SIGOPS`), so their upper bound (`TxRunSigOpsMax`) is
+  reserved the same way: without it a bundle with a sigop-heavy payee table beside 19,800 sigops
+  of cheap transactions made every template fail `bad-blk-sigops`. `TxRunBytesMax` counts the
+  outputs as serialized (a 3-byte compact size for a script of 253 bytes or more, and for 253
+  outputs or more), and W5's byte bound is tested beside its weight. If the finished block still
+  fails its validity test and holds Yugen transactions, the likely cause is left out and the block
+  built again: first the bundle selected last, then the later half of the Yugen transactions that
+  remain, until the block is valid or none is left; what was left out is not selected again until
+  the tip moves, so the next template of that tip is built once, and never is every Yugen
+  transaction dropped from every template.
+  `getblocktemplate` reports a bundle's fee and `coinbasetxn.fee` without the skipped transfers'
+  fees. A pooled bundle with a deposit the cap would skip at the tip is evicted when the tip moves
+  and is never selected (`StaleInPool`, `DepositsFit`: it was accepted only because every transfer
+  applied, as for S1 and S2); a bundle whose deposit only the template's earlier transactions crowd
+  out is still selected, its deposit skipped in the block and that fee withheld (T-1). A deposit is
+  a transfer with `value_balance < 0`, as consensus tests it.
+- Tests: gtests `Yugen.BundleCoinsUndecidedIsANodeFault`, `Yugen.AbandonedBlockIsUndone`,
+  `Yugen.DepositsFitThePoolCap`, `Yugen.NodeFaultsAreCountedPerBody`, `Yugen.StateFaultScoresNoPeer`,
+  `Yugen.SweepJudgesNothingOnAStateFault`, `Yugen.RunReserveBoundsTheCoinbase`,
+  `Yugen.StaleStateFileIsToldApart`; `qa/rpc-tests/yugen_bundle_once.py` (bad-cb-amount after the
+  transfers were applied; both state faults with `-yugentestfault`, TEST ONLY, regtest),
+  `yugen_free_movement.py` (the stale state file, set aside, and a reindex killed and resumed),
+  `yugen_template_trial.py` (the run's sigops; `-yugentestfault=template:<n>`, a failed validity
+  test).
+
+## Decision N-D18: a bundled deposit by the kind of coin it names (cross-node review, 2026-11-30)
+
+ycashd's behaviour is the rule (spec §15.6 S2, SPEC-235); nothing changed here, the tests pin it.
+The coins view never holds a provably unspendable output: `CCoins::FromTx` clears every output
+whose script begins with `OP_RETURN` or is longer than 10,000 bytes (`CScript::IsUnspendable`),
+and a bundle's record outputs are cleared the same way when they are created. A deposit naming
+such an output therefore finds no coin, exactly as for a missing or spent outpoint.
+
+| The deposit's input names | Outcome |
+|---|---|
+| no such output, a spent output | S2 skip |
+| an output whose script begins with `OP_RETURN` or is longer than 10,000 bytes (a record output of an earlier bundle included) | S2 skip |
+| a coinbase coin, mature or not (N-D13) | S2 skip |
+| a coin created in the same block | S2 skip |
+| a coin the YED module tracks after the parent (a vault, an intent, a token, a bond; N-D12) | S2 skip (module "unknown": a node fault) |
+| any other unspent coin, P2PKH or post-quantum key hash | applies if S3 lets it (then the values must balance, and the script verify) |
+| any other unspent coin of another script kind (P2SH, a script of exactly 10,000 bytes, an untracked vault shape) | the bundle is invalid: `bad-yugen-bundle-deposit-coin`, DoS 100, unless S1 or S3 skipped the transfer first |
+
+Test: gtest `Yugen.BundleDepositCoinKinds` (each row).
 
 ## Decision N-D12: a bundle's VB records never touch what the vault primitive or the YED module tracks (review, 2026-11-25; revised 2026-11-26)
 The defect: a bundle's record inputs and outputs (B1a: the bundle transaction has no `vin`/`vout`) are
@@ -409,17 +659,9 @@ deposit connects with it skipped; `verifychain 4`; invalidate and reconsider; re
 file).
 
 ## Known issues for beta4
-- **K-1, consensus, not built: withdrawal classification (§13.3.5, §15.6 B6 "applied").** A spec
-  0.5.4 node classifies each withdrawal: queued if `G + a > K`, immediate if `a ≤ τ` (100 YEC) and
-  `I + a ≤ Ks`, else maturing (outputs spendable after `M` = 1,152 or 2,304 unpaused blocks); it
-  keeps `G`, `I` and the queue per window, serves the queue, counts the fee excess to `G` and doubles
-  `M` on the trigger outflow. This line makes every withdrawal's outputs immediate. A transaction
-  spending a maturing output early, or a block whose withdrawals a spec node would queue, is valid
-  here and invalid there: the two split. The spec does not mark the rules out of scope for beta4;
-  §13.3.1 says no release may activate Yugen with the provisional safety parameters, so no public
-  network activates Yugen on this line; it runs on regtest and devnets only. Building it is a pool-state change on leaves and bundles alike
-  (window state and its undo, a locked-coin rule in `CheckInputs`, queue service in the block, the
-  fee split); it must land, on every node line, before any activation height is set.
+- **K-1: closed by the ruling of 2026-11-30** (N-D11). The withdrawal classification, maturity, the
+  queue and the fee budgets of spec 0.5.x are withdrawn (spec 0.6.0); they are not built and not
+  planned. Every withdrawal's outputs are ordinary coins at once.
 - **K-2: closed by N-D13** (lead architect, 2026-11-26): a bundled deposit of a coinbase coin is an S2
   skip, so the question of a coinbase coin with transparent change in a record no longer arises.
 - **K-3, wallet and indexes: record coins are not tracked.** A bundle's inputs and outputs are not
@@ -569,9 +811,10 @@ Tests: `qa/yugen/test_leafverify.py` (helper contract), helper unit test
   the orphan pool's 100,000-byte limit anyway; a copy with short proofs is not, and reached the
   helper when its parent arrived. Test: rpc `yugen_stale_relay` (such a copy is not stored as an
   orphan and never reaches the helper).
-- Helper retries (medium): `HELPER_RETRIES_MAX` (5) verifier failures of one block hash, then the
-  block is no longer requested (`FindNextBlocksToDownload`) until a restart, with a log line; the
-  same body (block hash and sidecar) failing a second time scores its sender 10 (`HELPER_SAME_BODY_DOS`), once
+- Helper retries (medium; revised by N-D17's second fix pass: counted per body, a pause of 600 s
+  instead of "until a restart"): `HELPER_RETRIES_MAX` (5) verifier failures of one body, then the
+  block is not requested (`FindNextBlocksToDownload`) for `HELPER_GIVEUP_SECONDS`, with a log line; the
+  same body (block hash, sidecar and leaf proofs) failing a second time scores its sender 10 (`HELPER_SAME_BODY_DOS`), once
   per body, so a broken local helper cannot get honest peers banned.
   A leaf proof check and the registry root at connect time get the mempool timeout (at least 120 s,
   at most `-yugenverifytimeout`); a bundle and the note-tree root keep the full timeout. Test:
@@ -811,13 +1054,20 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
   `YUGEN_LEAFVERIFY`, `YUGEN_SENDBUILD` and `YEWD_YUGEN` still override.
 - Spend matrix: `qa/yugen/run-spend-matrix.sh <1-4>` runs one part of `spend_matrix.py` (optionally
   under a `$HEAVY_SLOT` wrapper), output in `target/logs/matrix-part<N>.{log,md}`.
+  Its node 3 is a yewd pair: `make -C src yewd-pair` builds `yewd` and `yewd-signer` from the same
+  pinned yew checkout as `yewd-yugen` and copies them to `src/` (`YEWD_BIN` overrides). It is not
+  part of `make`: the yewd workspace takes git dependencies that depends does not vendor, so it
+  needs the network or a warm cargo cache. The harness starts yewd under a longer datadir alias
+  when its signer socket would be 97 to 100 bytes (`test_framework/kogany.py` `yewd_datadir`):
+  yewd-signer binds a temporary name a few bytes longer than the socket, which overflows macOS's
+  sun_path ("the signer did not start").
 
 ## Design decisions referenced in the code (Y-n)
 
 Numbered decisions of the Yugen node design, cited in comments as "decision Y-n":
 - Y-3: ycash-dd (the v4.5.0 line) recognises the Yugen upgrade and refuses Yugen transactions and
   blocks after activation; ycash6 is the full Yugen line.
-- Y-6: the Yugen RPCs are rpcversion 12.
+- Y-6: the Yugen RPCs are rpcversion 12; rpcversion 13 since 6.23.0-beta5 (free movement: the pool cap fields, the coinbase template's record run).
 - Y-9: Yugen is as easy to use as Sapling: (a) one "Yugen address" in every wallet interface, the
   wallet choosing static address or payment request; (b) `z_sendmany` builds a Yugen payment directly
   in one transaction from transparent (ECC, SLH-DSA, Falcon) coins, and Sapling <-> Yugen is one user

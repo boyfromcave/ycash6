@@ -9,7 +9,8 @@ Spec 0.5.2 (yugen-spec tag spec-0.5.2).
   A Yugen address is any recipient string that is no Ycash address and that the builder helper accepts.
 - From a transparent address (P2PKH, SLH-DSA `sqs`/`rqs`, FN-DSA `sqf`/`rqf`) or `ANY_TADDR`: ONE
   transaction, version group `0x59474e47` (N-TX): `vin` = the sender's coins, `vout` = change to the
-  sender's address (dust change goes to the fee), Yugen field = a deposit-shape leaf transfer (§7.1:
+  sender's address (§7.9 rule 1c, SPEC-220: inputs = change + deposit exactly, so no change goes to the fee; a
+  selection whose change would be dust takes the next coin or is refused), Yugen field = a deposit-shape leaf transfer (§7.1:
   two dummy spends, `value_balance = -(amount + 255,600)`, FLAG_LEAFFEE; output 1 pays `amount` to the
   recipient, with the memo in the note package for a static address; output 2 is a zero note). The
   inputs are signed by ycashd with their own keys (ZIP-243 + hashYugen under the Yugen branch id).

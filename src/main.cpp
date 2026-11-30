@@ -600,8 +600,6 @@ void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vector<CBl
                     state->pindexLastCommonBlock = pindex;
             } else if (mapBlocksInFlight.count(pindex->GetBlockHash()) == 0) {
                 // The block is not already downloaded, and not yet in flight.
-                // Yugen: a block the verifier failed on HELPER_RETRIES_MAX times is not asked for again.
-                if (yugen::HelperGaveUp(pindex->GetBlockHash())) return;
                 if (pindex->nHeight > nWindowEnd) {
                     // We reached the end of the window.
                     if (vBlocks.size() == 0 && waitingfor != nodeid) {
@@ -1387,6 +1385,13 @@ bool ContextualCheckTransaction(
                 dosLevelPotentiallyRelaxing,
                 error("ContextualCheckTransaction(): Yugen transaction before the Yugen upgrade"),
                 REJECT_INVALID, "bad-yugen-tx-before-activation");
+        }
+        // SPEC-221 (yugen-spec 0.6.0 rule CB-2): a coinbase is never a Yugen transaction (this
+        // group, a leaf or a bundle). CheckTxInputs skips a coinbase, so rule 1c and the pool's input checks
+        // would never see it. The record run is plain outputs of an ordinary coinbase and is not affected.
+        if (tx.IsCoinBase()) {
+            return state.DoS(100, error("ContextualCheckTransaction(): Yugen coinbase"),
+                REJECT_INVALID, "bad-yugen-coinbase");
         }
         if (tx.nVersion != SAPLING_TX_VERSION || tx.GetConsensusBranchId().has_value()) {
             return state.DoS(100, error("ContextualCheckTransaction(): Yugen transaction version"),
@@ -3062,6 +3067,10 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
 
         }
 
+        // Yugen §7.9 rule 1c (SPEC-220): a leaf deposit's inputs are its outputs plus the deposit.
+        if (tx.IsYugen() && !yugen::CheckLeafDepositBalance(tx, nValueIn, state))
+            return false;
+
         try {
             nValueIn += tx.GetShieldedValueIn();
         } catch (const std::runtime_error& e) {
@@ -3382,6 +3391,29 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
             for (size_t j = prevouts.size(); j-- > 0;)
                 if (!ApplyTxInUndo(txundo.vprevout[j + 1], view, prevouts[j]))
                     fClean = false;
+            // insightexplorer: undo the index entries ConnectBlock wrote for the applied records and deposits.
+            if (fAddressIndex && updateIndices) {
+                const std::vector<CTxOut> youts = yugen::RecordOutputs(tx, yugen::UndoMask(txundo));
+                for (unsigned int k = youts.size(); k-- > 0;) {
+                    auto [scriptType, addrHash] = youts[k].scriptPubKey.AddressIndexKey();
+                    if (youts[k].IsNull() || scriptType == CScript::UNKNOWN) continue;
+                    addressIndex.push_back(make_pair(
+                        CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, k, false), youts[k].nValue));
+                    addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, hash, k), CAddressUnspentValue()));
+                }
+            }
+            for (size_t j = prevouts.size(); j-- > 0 && updateIndices;) {
+                const CTxInUndo& undo = txundo.vprevout[j + 1];
+                auto [scriptType, addrHash] = undo.txout.scriptPubKey.AddressIndexKey();
+                if (fAddressIndex && scriptType != CScript::UNKNOWN) {
+                    addressIndex.push_back(make_pair(
+                        CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, j, true), undo.txout.nValue * -1));
+                    addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, prevouts[j].hash, prevouts[j].n),
+                        CAddressUnspentValue(undo.txout.nValue, undo.txout.scriptPubKey, undo.nHeight)));
+                }
+                if (fSpentIndex)
+                    spentIndex.push_back(make_pair(CSpentIndexKey(prevouts[j].hash, prevouts[j].n), CSpentIndexValue()));
+            }
             continue;
         }
 
@@ -4144,6 +4176,40 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                     return AbortNode(state, "Yellowback index failure: " + state.GetRejectReason());
                 return false;
             }
+            // Review M-1: coins left undecided (the state unavailable) are a node fault, never a verdict, even
+            // if a later Ensure replays the state.
+            if (!yugen::CheckBlockCoinsDecided(yugenCoins, block, pindex->nHeight, state, fJustCheck)) return false;
+            // insightexplorer: a bundle's applied deposits are its inputs and its applied records its outputs
+            // (they are not in tx.vin / tx.vout), so the address and spent indexes take them from its undo entry.
+            if (i > 0 && tx.IsYugenBundle() && (fAddressIndex || fSpentIndex)) {
+                const CTxUndo& yundo = blockundo.vtxundo.back();
+                const std::vector<bool> ymask = yugen::UndoMask(yundo);
+                const std::vector<COutPoint> yprev = yugen::RecordPrevouts(tx, ymask);
+                for (size_t j = 0; j < yprev.size() && j + 1 < yundo.vprevout.size(); j++) {
+                    const CTxOut& prevout = yundo.vprevout[j + 1].txout;
+                    auto [scriptType, addrHash] = prevout.scriptPubKey.AddressIndexKey();
+                    if (fAddressIndex && scriptType != CScript::UNKNOWN) {
+                        addressIndex.push_back(make_pair(
+                            CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, j, true), prevout.nValue * -1));
+                        addressUnspentIndex.push_back(make_pair(
+                            CAddressUnspentKey(scriptType, addrHash, yprev[j].hash, yprev[j].n), CAddressUnspentValue()));
+                    }
+                    if (fSpentIndex)
+                        spentIndex.push_back(make_pair(CSpentIndexKey(yprev[j].hash, yprev[j].n),
+                            CSpentIndexValue(hash, j, pindex->nHeight, prevout.nValue, scriptType, addrHash)));
+                }
+                if (fAddressIndex) {
+                    const std::vector<CTxOut> youts = yugen::RecordOutputs(tx, ymask);
+                    for (unsigned int k = 0; k < youts.size(); k++) {
+                        auto [scriptType, addrHash] = youts[k].scriptPubKey.AddressIndexKey();
+                        if (youts[k].IsNull() || scriptType == CScript::UNKNOWN) continue;
+                        addressIndex.push_back(make_pair(
+                            CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, k, false), youts[k].nValue));
+                        addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, hash, k),
+                            CAddressUnspentValue(youts[k].nValue, youts[k].scriptPubKey, pindex->nHeight)));
+                    }
+                }
+            }
             if (!MoneyDeltaRange(transparentValueDelta))
                 return state.DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight),
                     REJECT_INVALID, "bad-transparent-value-delta-out-of-range");
@@ -4218,6 +4284,14 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         pos.nTxOffset += ::GetSerializeSize(tx, SER_DISK, CLIENT_VERSION);
     }
 
+    // Yugen (ZIP 209): a bundle's value in counts every transfer's fee (GetShieldedValueIn), but a skipped
+    // transfer (§15.6 S1, S2, S3) pays nothing and moves nothing, so its fee never left the supply.
+    chainSupplyDelta += yugenCoins.skippedFees;
+    if (!MoneyDeltaRange(chainSupplyDelta)) {
+        return state.DoS(100, error("%s: chain supply delta out of range: %d at height %d", __func__, chainSupplyDelta, pindex->nHeight),
+            REJECT_INVALID, "bad-chain-supply-delta-out-of-range");
+    }
+
     view.PushAnchor(sprout_tree);
     view.PushAnchor(sapling_tree);
     view.PushAnchor(orchard_tree);
@@ -4253,7 +4327,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         assert(MoneyDeltaRange(transparentValueDelta));
         pindex->nChainSupplyDelta = chainSupplyDelta;
         pindex->nTransparentValue = transparentValueDelta;
-        pindex->nBlockFee = nFees;
+        pindex->nBlockFee = nFees - yugenCoins.skippedFees;   // Yugen: a skipped transfer's fee is not a block fee
         if (pindex->pprev) {
             if (pindex->pprev->nChainTotalSupply.has_value()) {
                 CAmount chainTotalSupply = pindex->pprev->nChainTotalSupply.value();
@@ -4323,15 +4397,25 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                         REJECT_INVALID, "turnstile-violation-total");
                 }
 
-                static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 4, "sum of four MoneyRange CAmounts must fit in CAmount");
-                const CAmount expected_total_supply = transparent_supply + sprout_supply + sapling_supply + orchard_supply;
+                // Yugen: the pool balance B is a value pool too (B after the parent, less what the block's
+                // applied transfers took). Its own turnstile, B in [0, MAX_MONEY] after each transaction, is
+                // yugen::ConnectBlock's (bad-yugen-turnstile).
+                // B unknown (the state unavailable): a node fault, never a skipped check.
+                std::optional<CAmount> yugen_supply = yugen::PoolBalanceAfter(pindex->pprev, chainparams, fJustCheck);
+                if (!yugen_supply.has_value())
+                    return yugen::NodeFault(block, pindex->nHeight, state, "yugen-state-unavailable: the pool balance for the chain supply check", fJustCheck);
+                *yugen_supply -= yugenCoins.debited;
+                {
+                static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 8, "sum of five pool CAmounts must fit in CAmount");
+                const CAmount expected_total_supply = transparent_supply + sprout_supply + sapling_supply + orchard_supply + *yugen_supply;
                 if (expected_total_supply != total_supply) {
                     return AbortNode(
                         state,
-                        strprintf("%s: chain total supply does not match sum of pool balances at height %d (sprout=%d, sapling=%d, orchard=%d, transparent=%d, total=%d)", __func__,
-                                  pindex->nHeight, sprout_supply, sapling_supply, orchard_supply, transparent_supply, total_supply),
+                        strprintf("%s: chain total supply does not match sum of pool balances at height %d (sprout=%d, sapling=%d, orchard=%d, yugen=%d, transparent=%d, total=%d)", __func__,
+                                  pindex->nHeight, sprout_supply, sapling_supply, orchard_supply, *yugen_supply, transparent_supply, total_supply),
                         _("The chain total supply does not match the sum of the pool balances. This indicates a fatal problem with the node's pool accounting. "
                           "Please restart ycashd with -reindex."));
+                }
                 }
             } else if (chainparams.RegTestAllowLegacyChainSupplyData()) {
                 LogPrintf("%s: skipping chain supply consistency check at height %d because chain supply tracking fields are missing (-regtestallowlegacychainsupplydata)\n", __func__,
@@ -4462,6 +4546,11 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
     yugen::BlockResult yugenResult;
     if (!yugen::ConnectBlock(block, pindex, chainparams, fJustCheck, state, yugenResult, yugenCoins.bundles))
         return false;
+    // Review M-3: a later check that refuses the block takes the Yugen state back to the parent.
+    struct YugenApplied {
+        const uint256 hash; bool keep;
+        ~YugenApplied() { if (!keep) yugen::AbandonBlock(hash); }
+    } yugenApplied{block.GetHash(), fJustCheck};
     nFees -= yugenResult.skippedFees;
 
     CAmount cbTotalInputValue = consensusParams.GetBlockSubsidy(pindex->nHeight) + nFees;
@@ -4595,6 +4684,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         LogPrint("mempool", "Erased %d orphan tx included or conflicted by block\n", nErased);
     }
 
+    yugenApplied.keep = true;
     return true;
 }
 
@@ -5001,7 +5091,7 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     // Yugen (review H-2): nullifiers the block spent, anchors that leave the window at the next height.
     {
         const int next = pindexNew->nHeight + 1;
-        mempool.removeYugenStale([&](const CTransaction& tx) { return yugen::StaleInPool(tx, next, -1, chainparams); });
+        mempool.removeYugenStale([&](const CTransaction& tx) { return yugen::StaleInPool(tx, next, -1, chainparams, pindexNew); });
     }
     if (yellowback::g_yellowback) yellowback::g_yellowback->RemoveInvalidVaultSpends(mempool);
 

@@ -193,7 +193,7 @@ env:
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
-  NIGHTLY_SCRIPTS: yellowback_attest_agent yellowback_cancel_agent yellowback_devnet_roles yellowback_devnet_upgrade yellowback_stockparity yellowback_demo_v6 vault_prune_floor yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_strip yugen_bundle_relay yugen_bundle_supersede yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
+  NIGHTLY_SCRIPTS: yellowback_attest_agent yellowback_cancel_agent yellowback_devnet_roles yellowback_devnet_upgrade yellowback_stockparity yellowback_demo_v6 vault_prune_floor yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_template_trial yugen_free_movement yugen_bundle_once yugen_strip yugen_bundle_relay yugen_bundle_supersede yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
   # Audit 07/F-11: the files whose change runs the PR legs lockorder-pr and sanitizers-pr (an extended
   # regex over `git diff --name-only` of the PR), and the functional subset lockorder-pr runs (each also
   # in YELLOWBACK_SCRIPTS; the full suite stays in the nightly lockorder job).
@@ -1335,6 +1335,10 @@ jobs:
           bridge = False
           if os.path.exists(os.path.join(os.environ["GITHUB_WORKSPACE"], "src", "yugen", "state.h")):
               line, ver = ("yugen", 12)
+              # 13 since 6.23.0-beta5 (free movement: yugen_getinfo's pool cap fields, getcoinbasetemplatefor.fund
+              # without the record run); the yed_* title stays at the beta4 line's 11, as at 12.
+              if "YELLOWBACK_RPC_VERSION = 13;" in open(os.path.join(os.environ["GITHUB_WORKSPACE"], "src", "rpc", "yellowback.cpp")).read():
+                  ver = 13
               bridge = x.doc_line(doc) == "beta4"
           if x.doc_line(doc) != line and not bridge:
               sys.exit("doc/yellowback-rpc.md is rpcversion %s; the %s line is rpcversion %d" % (x.rpcdoc_version(doc), line, ver))
@@ -1344,7 +1348,7 @@ jobs:
               if want.count(field % 11) != 2:
                   sys.exit("the Yugen bridge expects the beta4 generator's two rpcversion fields at 11")
               want = want.replace(field % 11, field % ver)
-              print("Yugen line: the pinned workspace generator has no Yugen mode; compared with its beta4 output at rpcversion 12 (decision Y-6)")
+              print("Yugen line: the pinned workspace generator has no Yugen mode; compared with its beta4 output at rpcversion %d (decision Y-6)" % ver)
           have = open("doc/yellowback-rpc-contract.json", encoding="utf-8", newline="").read()
           if json.loads(have).get("rpcversion") != ver:
               sys.exit("contract rpcversion is not %d" % ver)
@@ -1442,13 +1446,15 @@ jobs:
           # rpcversion 9 on the prefix line (D-9, quantum spec §4.1: the PQ address versions per scheme).
           if [ "$want" = 8 ] && grep -q 'PQAddressVersionsJSON' src/rpc/yellowback.cpp; then want=9; fi
           # rpcversion 10 on the beta3 line (B3-D5: the beta3 additions to stock calls, no yed_* shape change).
-          if [ "$want" = 9 ] && grep -q 'YELLOWBACK_RPC_VERSION = 1[0-2];' src/rpc/yellowback.cpp; then want=10; fi
+          if [ "$want" = 9 ] && grep -q 'YELLOWBACK_RPC_VERSION = 1[0-3];' src/rpc/yellowback.cpp; then want=10; fi
           # rpcversion 11 on the beta4 line (tag v2: yed_gettag.version and payoutScheme, post-quantum fee payees).
-          if [ "$want" = 10 ] && grep -q 'YELLOWBACK_RPC_VERSION = 1[12];' src/rpc/yellowback.cpp; then want=11; fi
+          if [ "$want" = 10 ] && grep -q 'YELLOWBACK_RPC_VERSION = 1[1-3];' src/rpc/yellowback.cpp; then want=11; fi
           # rpcversion 12 on the Yugen line only (a tree with src/yugen; doc/yugen-node.md decision Y-6: the
           # Yugen RPCs), which states it in doc/yugen-node.md; the contract JSON check below stays exact.
           rpcdoc=doc/yellowback-rpc.md
           if [ "$want" = 11 ] && [ -d src/yugen ] && grep -q 'YELLOWBACK_RPC_VERSION = 12;' src/rpc/yellowback.cpp; then want=12; rpcdoc=doc/yugen-node.md; fi
+          # 13 on the Yugen line since 6.23.0-beta5 (free movement), stated in doc/yugen-node.md as well.
+          if [ "$want" = 11 ] && [ -d src/yugen ] && grep -q 'YELLOWBACK_RPC_VERSION = 13;' src/rpc/yellowback.cpp; then want=13; rpcdoc=doc/yugen-node.md; fi
           export want
           test -f "$rpcdoc" && grep -q "rpcversion $want" "$rpcdoc"
           # rpcversion 5 (the vault upgrade, upgrade plan §15.10): yed_getinfo carries the upgrade object
@@ -1493,11 +1499,14 @@ jobs:
           # The Yugen line (a tree with src/yugen only) adds two consensus rejections, DoS 100 like the
           # structure checks in src/yugen (doc/yugen-node.md M-3: "structure stays DoS 100"; N-TX: the
           # Yugen version group is nVersion 4): the version clause in ContextualCheckTransaction, and
-          # stock ConnectBlock's transparent-value-delta range check repeated after a bundle's VB coins.
+          # stock ConnectBlock's transparent-value-delta range check repeated after a bundle's VB coins; beta5
+          # (free movement) adds the Yugen-coinbase clause and the chain-supply-delta range check, both DoS 100.
           yugen_dos=()
           if [ -d src/yugen ]; then
             yugen_dos=(-e 'DoS(100, error("ContextualCheckTransaction(): Yugen transaction version")'
-                       -e 'DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight)')
+                       -e 'DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight)'
+                       -e 'DoS(100, error("ContextualCheckTransaction(): Yugen coinbase")'
+                       -e 'DoS(100, error("%s: chain supply delta out of range: %d at height %d", __func__, chainSupplyDelta, pindex->nHeight)')
           fi
           git diff ycash6-baseline...HEAD -- src/main.cpp | grep '^+' | awk '
             open { if ($0 !~ /dosLevel(PotentiallyRelaxing|Constricting),/) { print "split DoS( without a consensus dosLevel: " $0; bad = 1 }
@@ -1922,6 +1931,14 @@ jobs:
         # s1... (chainparams.cpp PUBKEY_ADDRESS 0x1C,0x28). Both files are frozen at the pin, so
         # the step runs the other three parts by hand. Recorded in doc/yellowback.md (baseline).
         # On a failure the test-driver logs are printed: they are the only record of which test failed.
+        # The Yugen vector tests read the pinned yugen-spec checkout the helper build made
+        # (contrib/yugen-leafverify/PINS); YUGEN_VECTORS_REQUIRED turns a missing file or kind into a failure
+        # (a skipped vector test passes silently).
+        env:
+          YUGEN_TRANSFER_VECTORS: ${{ github.workspace }}/contrib/yugen-leafverify/deps/yugen-spec/vectors/transfer.json
+          YUGEN_BUNDLE_VECTORS: ${{ github.workspace }}/contrib/yugen-leafverify/deps/yugen-spec/vectors/bundle.json
+          YUGEN_SAFETY_VECTORS: ${{ github.workspace }}/contrib/yugen-leafverify/deps/yugen-spec/vectors/safety.json
+          YUGEN_VECTORS_REQUIRED: "1"
         run: |
           make -C src check-TESTS || { tail -n 150 src/ycash-gtest.log src/test/test_bitcoin.log 2>/dev/null; exit 1; }
           make -C src/secp256k1 check
@@ -2030,7 +2047,7 @@ jobs:
           done
           python3 qa/yugen/test_leafverify.py   # the verifier helper's result contract (exit 0 / 10 / failure)
           qa/pull-tester/rpc-tests.py --fail-on-skip -j1 --nozmq --nocleanup \
-            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_bundle_relay yugen_bundle_supersede \
+            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_template_trial yugen_free_movement yugen_bundle_once yugen_bundle_relay yugen_bundle_supersede \
             yugen_strip yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
       - name: The plan section 4 demonstration (extended)
         # ycash6 plan section 4 / Phase 6: the checklist walked on one eight-node chain with a transcript

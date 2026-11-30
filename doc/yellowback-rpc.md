@@ -15,7 +15,7 @@ example value is `null` is one the text marks *null when …* — the checker ac
 documented type for it. A field the text marks **optional** may be absent, and the checker asserts
 it only in the state the text names. Nothing else may be absent.
 
-**`rpcversion` rule.** `yed_getinfo.rpcversion` is `11` (tag v2, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
+**`rpcversion` rule.** `yed_getinfo.rpcversion` is `13` (the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
 never bump it; a removal or a shape change does. Phase 8's additions (`yed_estimatesend`,
 `yed_unlockcoin`, `yed_getinfo.lockedOutputs`/`protectedByIndex`, H3/H5/H10) therefore landed
 under `rpcversion = 2`. **v3 bumps to `3` by decision (v3 plan W14), not by the letter of the
@@ -79,6 +79,27 @@ claim); `yed_listpositions` rows gain `earlyRedeemFeeZat`; `yed_estimateredeem` 
 wallet shows before the owner confirms a redeem); `vault-locked` no longer refuses an ACTIVE redeem
 in term and `claim-not-yet` no longer refuses a claim in term (the threshold decides:
 `claim-not-underwater`). Clients go to `6` with the in-term plan's T4.
+
+**The Yugen line's changes to stock and `yugen_*` calls (`rpcversion` 13; 6.23.0-beta5).** The constant the Yugen
+line reports (`yugen_getinfo.rpcversion`, and `yed_getinfo.rpcversion` with it) moves from 12 to 13 for these (clients accept 12 and 13;
+`fund` no longer includes the record run). Additions: `yugen_getinfo.pool_cap_zat` (integer zatoshi, always present: the pool
+cap in force at the tip, `cap(max(tip, 0))`) and `yugen_getinfo.pool_cap_next_zat` (integer zatoshi, always present:
+`cap(tip + 1)`, what a deposit in the next block is tested against; the room is `pool_cap_next_zat - pool_balance_zat`);
+`getcoinbasetemplatefor.yugenrun` (integer zatoshi: the total of the Yugen record run, the coinbase's last outputs; 0
+before Yugen) and `getcoinbasetemplatefor.yugenwithheld` (integer zatoshi: the fees of the bundled transfers the block
+skips, which no coinbase output may claim; 0 before Yugen), with `amount = subsidy - fund + fees - yugenrun -
+yugenwithheld`. **Changed meaning:** `getcoinbasetemplatefor.fund` is the development-fund output only (on 6.23.0-beta4
+it counted the record run's outputs too, and could label them `optional` or `mandated`); `getblocktemplate`'s
+`transactions[].fee` of a Yugen bundle is the fee of its applied transfers, and `coinbasetxn.fee` minus the sum of those
+(before, both counted the skipped transfers' fees, which the coinbase may not claim); `getblock`'s `blockfee` likewise
+leaves out skipped transfers' fees. New errors: `getcoinbasetemplatefor` code -1 `yugen-template-trial-failed: <reason>`
+(the named Yugen transactions fail as one block: `<reason>` is the reject reason or `yugen-state: <detail>`) and code -1
+`coinbase-amount-negative: ...` (the record run and the withheld fees exceed the named fees); block and transaction
+reject reason `bad-yugen-bundle-duplicate` (`submitblock`, `submitbundle`, `sendrawtransaction`: a bundle transaction
+already mined in the same block or in the 95 blocks before, yugen-spec 0.6.0 SPEC-234). Removed with 6.23.0-beta4's
+rules: reject reasons `bad-yugen-withdrawal-above-k` and `bad-yugen-bundle-withdrawal-above-k`. `doc/yellowback-rpc-contract.json`
+holds the `yed_*` commands only and is unchanged; `doc/yellowback-mining.md` ("Templates with Yugen transactions") and
+`doc/yugen-node.md` (N-D11, N-D16, N-D17) have the detail.
 
 **Tag v2: a post-quantum payout key (`rpcversion` 11; workspace docs/plans/beta4/price-feed.md §4.3, D-8, D-10,
 docs/plans/beta4/rpc-contract-delta.md).** A pool whose payout key is post-quantum emits a 49-byte v2 coinbase tag
@@ -745,7 +766,7 @@ Result of `yed_getinfo`:
 
 ```json
 {
-  "rpcversion": 12,
+  "rpcversion": 13,
   "enabled": true,
   "network": "regtest",
   "height": 331,

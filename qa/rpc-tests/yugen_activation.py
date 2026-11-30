@@ -7,7 +7,7 @@
 Yugen activation on regtest (doc/yugen-node.md: activation).
 
 - -nuparams=59474e30:<h> without a Vault height at or below h is refused at startup.
-- With Vault at 16 and Yugen at 32: yugen_getinfo reports rpcversion 12, branch id 0x59474e30 and
+- With Vault at 16 and Yugen at 32: yugen_getinfo reports rpcversion 13, branch id 0x59474e30 and
   "active" for the next block from height 31; getblockchaininfo shows Yugen pending, then active,
   and the chain tip's consensus branch is 59474e30 from height 32.
 - The chain history tree stays V1 (ZIP 221, no Orchard fields) in the Vault and Yugen epochs, since
@@ -48,7 +48,7 @@ class YugenActivationTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def setup_network(self, split=False):
-        self.args = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, VAULT_H), nuparams(YUGEN_BRANCH_ID, YUGEN_H), VERIFIER]
+        self.args = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, VAULT_H), nuparams(YUGEN_BRANCH_ID, YUGEN_H), VERIFIER]
         self.nodes = start_nodes(1, self.options.tmpdir, [self.args])
         self.is_network_split = False
 

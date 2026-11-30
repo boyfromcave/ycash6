@@ -338,7 +338,10 @@ void BlockAssembler::resetBlock(const MinerAddress& minerAddress)
     nBlockTx = 0;
     nFees = 0;
     nYugenProofBytes = 0;
+    nYugenRunBytes = 0;
     nYugenW5 = 0;
+    nYugenW5Bytes = 0;
+    nYugenRunSigOps = 0;
     nYugenPoolDebit = 0;
 
     sproutValue = 0;
@@ -437,13 +440,39 @@ CBlockTemplate* BlockAssembler::CreateNewBlock(
     last_block_size = nBlockSize;
     LogPrintf("%s: total size %u (excluding coinbase) txs: %u fees: %ld sigops %d", __func__, nBlockSize, nBlockTx, nFees, nBlockSigOps);
 
+    // Review H-2, second fix pass: when the finished block fails its validity test and holds Yugen
+    // transactions, the likely cause is left out (with what spends from it) and the block built again,
+    // rather than no template at all, and rather than no Yugen transaction in any template: first the
+    // bundle selected last (else the last Yugen transaction), then the later half of those that remain,
+    // and so on until the block is valid or none is left (1 + log2 rounds at most). What is left out is not
+    // selected again until the tip moves (yugen::TemplateRefuse), so the next template is built once.
+    const SaplingMerkleTree sapling_tree_before = sapling_tree;
+    std::map<uint256, CAmount> yugenWithheld;   // what the last round took off the fees, per transaction
+    for (int round = 0;; round++) {
+    sapling_tree = sapling_tree_before;
+    for (size_t i = 1; i < pblock->vtx.size(); i++) {
+        const auto it = yugenWithheld.find(pblock->vtx[i].GetHash());
+        if (it == yugenWithheld.end()) continue;
+        pblocktemplate->vTxFees[i] += it->second;
+        nFees += it->second;
+    }
+    yugenWithheld.clear();
     // Create coinbase tx
-    std::vector<std::pair<CAmount, CScript>> yugenRun =
-        yugen::TemplateRecordRun(std::vector<CTransaction>(pblock->vtx.begin() + 1, pblock->vtx.end()), nHeight, chainparams);
-    if (next_cb_mtx && yugenRun.empty()) {
+    // Yugen: the fees of bundled transfers the block skips are not the block's (the coinbase never claims
+    // them): they come off the bundle's fee and the total, so that a pool that builds its own coinbase
+    // from the template's fees stays within the limit.
+    const yugen::CoinbaseTail yugenTail = YugenTemplateTail();
+    for (size_t i = 1; i < pblock->vtx.size(); i++) {
+        const auto it = yugenTail.withheldByTx.find(pblock->vtx[i].GetHash());
+        if (it == yugenTail.withheldByTx.end()) continue;
+        pblocktemplate->vTxFees[i] -= it->second;
+        nFees -= it->second;
+        yugenWithheld[it->first] = it->second;
+    }
+    if (next_cb_mtx && yugenTail.Empty()) {
         pblock->vtx[0] = *next_cb_mtx;
     } else {
-        pblock->vtx[0] = CreateCoinbaseTransaction(chainparams, nFees, minerAddress, nHeight, COINBASE_FLAGS, yugenRun);
+        pblock->vtx[0] = CreateCoinbaseTransaction(chainparams, nFees, minerAddress, nHeight, COINBASE_FLAGS, yugenTail.run);
     }
     pblocktemplate->vTxFees[0] = -nFees;
 
@@ -507,8 +536,30 @@ CBlockTemplate* BlockAssembler::CreateNewBlock(
     pblocktemplate->vTxSigOps[0] = GetLegacySigOpCount(pblock->vtx[0]);
 
     CValidationState state;
-    if (!TestNewBlockAtTipValidity(state, chainparams, *pblock, true)) {
+    // TEST ONLY (regtest, -yugentestfault=template:<n>): the validity test of a block with a Yugen transaction fails.
+    bool yugenTestFault = false;
+    for (size_t i = 1; i < pblock->vtx.size() && !yugenTestFault; i++)
+        if (pblock->vtx[i].IsYugen()) yugenTestFault = yugen::TestTemplateFault();
+    if (yugenTestFault) state.DoS(0, false, REJECT_INVALID, "yugen-test-template-fault");
+    else if (TestNewBlockAtTipValidity(state, chainparams, *pblock, true)) break;
+    std::vector<uint256> yugenTxs;   // in selection order
+    uint256 lastBundle;
+    for (size_t i = 1; i < pblock->vtx.size(); i++) {
+        if (!pblock->vtx[i].IsYugen()) continue;
+        yugenTxs.push_back(pblock->vtx[i].GetHash());
+        if (pblock->vtx[i].IsYugenBundle()) lastBundle = yugenTxs.back();
+    }
+    if (yugenTxs.empty()) {
         throw std::runtime_error(strprintf("%s: TestNewBlockAtTipValidity failed: %s", __func__, FormatStateMessage(state)));
+    }
+    std::set<uint256> drop;
+    if (round == 0) drop.insert(lastBundle.IsNull() ? yugenTxs.back() : lastBundle);
+    else drop.insert(yugenTxs.begin() + yugenTxs.size() / 2, yugenTxs.end());
+    for (const uint256& txid : drop) yugen::TemplateRefuse(txid);
+    LogPrintf("%s: TestNewBlockAtTipValidity failed (%s): building again without %u of the %u Yugen transactions (%s%s)\n", __func__,
+              FormatStateMessage(state), (unsigned)drop.size(), (unsigned)yugenTxs.size(), drop.begin()->ToString(),
+              drop.size() > 1 ? ", ..." : "");
+    RemoveFromTemplate(drop);
     }
 
     return pblocktemplate.release();
@@ -577,18 +628,38 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
 
     // Yugen (spec 0.5.1 §16.2 W3, W5; review H-2): anchors in the window and nullifiers unspent at
     // nHeight, and room in the weight. 50,000 bytes stay free for the coinbase record run.
+    // Review H-2: the record run the template's bundles may add to the coinbase (nYugenRunBytes, an upper
+    // bound from their payee tables) and their sidecar bytes count against the block size (W2) and the
+    // weight (W3) for every transaction added after them, Yugen or not.
+    // Second fix pass: a Yugen transaction a template of this tip left out as the likely cause of a failure
+    // is not tried again; the run's outputs count legacy sigops in the block (the coinbase's), so their
+    // upper bound is reserved as the bytes are, for every transaction added after the bundle; and W5's byte
+    // bound (bundle bytes and the run within BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE) is tested as its weight is.
+    if (iter->GetTx().IsYugen() && yugen::TemplateRefused(iter->GetTx().GetHash())) return false;
+    const unsigned int yugenRunSigOps = yugen::TxRunSigOpsMax(iter->GetTx());
+    if (nYugenRunSigOps + yugenRunSigOps > 0 &&
+        nBlockSigOps + iter->GetSigOpCount() + nYugenRunSigOps + yugenRunSigOps >= MAX_BLOCK_SIGOPS) return false;
+    const uint64_t yugenRun = yugen::TxRunBytesMax(iter->GetTx());
+    if (nYugenRunBytes + yugenRun > 0 && nBlockSize + iter->GetTxSize() + nYugenRunBytes + yugenRun >= nBlockMaxSize) return false;
+    if (nYugenProofBytes > 0 && !iter->GetTx().IsYugen() &&
+        nBlockSize + iter->GetTxSize() + nYugenProofBytes + nYugenRunBytes + 50000 > yugen::BLOCK_WEIGHT_MAX) return false;
     if (iter->GetTx().IsYugen()) {
         if (yugen::StaleInPool(iter->GetTx(), nHeight, -1, chainparams)) return false;
         const uint64_t pb = yugen::TxProofBytes(iter->GetTx());
-        if (nBlockSize + iter->GetTxSize() + nYugenProofBytes + pb + 50000 > yugen::BLOCK_WEIGHT_MAX) return false;
+        if (nBlockSize + iter->GetTxSize() + nYugenProofBytes + pb + nYugenRunBytes + yugenRun + 50000 > yugen::BLOCK_WEIGHT_MAX) return false;
         if (iter->GetTx().IsYugenBundle() &&
-            nYugenW5 + iter->GetTxSize() + pb + 50000 > yugen::BLOCK_WEIGHT_MAX - yugen::LEAF_RESERVE) return false;
+            nYugenW5 + iter->GetTxSize() + pb + nYugenRunBytes + yugenRun + 50000 > yugen::BLOCK_WEIGHT_MAX - yugen::LEAF_RESERVE) return false;
+        if (iter->GetTx().IsYugenBundle() &&
+            nYugenW5Bytes + iter->GetTxSize() + nYugenRunBytes + yugenRun > yugen::BLOCK_BYTES_MAX - yugen::LEAF_BYTES_RESERVE) return false;
         // §13.3.2 turnstile: the pool must hold what the template's transactions take, in order.
         const CAmount nb = yugen::Current(chainparams).balance - nYugenPoolDebit - yugen::PoolDebit(iter->GetTx());
         if (nb < 0 || nb > MAX_MONEY) return false;
-        // §13.3.6: a leaf deposit may not take B above cap(h) (a bundle's would be skipped, S3).
-        if (!iter->GetTx().IsYugenBundle() && yugen::PoolDebit(iter->GetTx()) < 0 &&
-            nb > (CAmount)yugen::ValueCap(nHeight, chainparams.GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight))
+        // §13.3.6: a leaf deposit may not take B above cap(h), after the template's earlier transactions (the
+        // block would be invalid). A bundle's deposit that the earlier transactions crowd out is skipped (S3)
+        // and its fee withheld; one that no longer fits at the tip is stale (StaleInPool above, review M-2).
+        if (!iter->GetTx().IsYugenBundle() &&
+            !yugen::DepositsFit(iter->GetTx(), yugen::Current(chainparams).balance - nYugenPoolDebit,
+                                yugen::PoolCap(chainparams.GetConsensus().vYugenPoolCap, nHeight)))
             return false;
     }
 
@@ -650,6 +721,87 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     return true;
 }
 
+// Template policy: the Yugen coinbase tail of the selected transactions. When their trial as one
+// block fails, no coinbase over them is valid, so the cause leaves the template: a transaction the trial
+// refused (at most once per Yugen transaction selected); else, twice at most, the transaction the trial was
+// at when it failed without a verdict (a verifier fault, a timeout) or, for a refusal of the block as a
+// whole (its weight, the record run), the bundle selected last; only then every Yugen transaction. Each time
+// with every template transaction that spends from a removed one (transitively, by an input or a bundled
+// deposit's input) and its fee, size and sigops; the other selection is kept. Nothing is remembered here:
+// a fault is this node's and may pass, and the trial costs the same at the next template.
+yugen::CoinbaseTail BlockAssembler::YugenTemplateTail()
+{
+    size_t nYugen = 0;
+    for (size_t i = 1; i < pblock->vtx.size(); i++) nYugen += pblock->vtx[i].IsYugen();
+    int unnamed = 0;
+    for (size_t tries = 0;; tries++) {
+        yugen::CoinbaseTail tail =
+            yugen::TemplateCoinbaseTail(std::vector<CTransaction>(pblock->vtx.begin() + 1, pblock->vtx.end()), nHeight, chainparams);
+        if (tail.ok) return tail;
+        std::set<uint256> drop;
+        if (!tail.refused.IsNull() && tries < nYugen) {
+            drop.insert(tail.refused);
+        } else if (unnamed < 2) {
+            unnamed++;
+            uint256 culprit = tail.suspect, lastYugen;
+            for (size_t i = 1; i < pblock->vtx.size(); i++) {
+                if (!pblock->vtx[i].IsYugen()) continue;
+                lastYugen = pblock->vtx[i].GetHash();
+                if (tail.suspect.IsNull() && pblock->vtx[i].IsYugenBundle()) culprit = lastYugen;
+            }
+            if (culprit.IsNull()) culprit = lastYugen;
+            if (!culprit.IsNull()) drop.insert(culprit);
+        }
+        const bool one = !drop.empty();
+        if (!one) {
+            for (size_t i = 1; i < pblock->vtx.size(); i++)
+                if (pblock->vtx[i].IsYugen()) drop.insert(pblock->vtx[i].GetHash());
+        }
+        LogPrintf("%s: Yugen template trial failed (%s): leaving out %s\n", __func__, tail.reason,
+                  one ? drop.begin()->ToString() : "every Yugen transaction");
+        RemoveFromTemplate(drop);
+    }
+}
+
+void BlockAssembler::RemoveFromTemplate(std::set<uint256> drop)
+{
+    std::vector<CTransaction> vtx{pblock->vtx[0]};
+    std::vector<CAmount> fees{pblocktemplate->vTxFees[0]};
+    std::vector<int64_t> sigops{pblocktemplate->vTxSigOps[0]};
+    for (size_t i = 1; i < pblock->vtx.size(); i++) {
+        const CTransaction& tx = pblock->vtx[i];
+        bool out = drop.count(tx.GetHash()) > 0;
+        for (const CTxIn& in : tx.vin) out = out || drop.count(in.prevout.hash);
+        if (tx.IsYugenBundle())
+            for (const COutPoint& p : yugen::RecordPrevouts(tx, std::vector<bool>(tx.GetYugenTransfers().size(), true)))
+                out = out || drop.count(p.hash);
+        if (!out) {
+            vtx.push_back(tx);
+            fees.push_back(pblocktemplate->vTxFees[i]);
+            sigops.push_back(pblocktemplate->vTxSigOps[i]);
+            continue;
+        }
+        drop.insert(tx.GetHash());
+        CTxMemPool::txiter it = mempool.mapTx.find(tx.GetHash());
+        if (it != mempool.mapTx.end()) {
+            nBlockSize -= it->GetTxSize();
+            inBlock.erase(it);
+        }
+        nYugenProofBytes -= yugen::TxProofBytes(tx);
+        nYugenRunBytes -= yugen::TxRunBytesMax(tx);
+        if (tx.IsYugenBundle() && it != mempool.mapTx.end()) nYugenW5 -= it->GetTxSize() + yugen::TxProofBytes(tx);
+        if (tx.IsYugenBundle() && it != mempool.mapTx.end()) nYugenW5Bytes -= it->GetTxSize();
+        nYugenRunSigOps -= yugen::TxRunSigOpsMax(tx);
+        nYugenPoolDebit -= yugen::PoolDebit(tx);
+        --nBlockTx;
+        nBlockSigOps -= pblocktemplate->vTxSigOps[i];
+        nFees -= pblocktemplate->vTxFees[i];
+    }
+    pblock->vtx = std::move(vtx);
+    pblocktemplate->vTxFees = std::move(fees);
+    pblocktemplate->vTxSigOps = std::move(sigops);
+}
+
 void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
 {
     pblock->vtx.push_back(iter->GetTx());
@@ -657,7 +809,10 @@ void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)
     pblocktemplate->vTxSigOps.push_back(iter->GetSigOpCount());
     nBlockSize += iter->GetTxSize();
     nYugenProofBytes += yugen::TxProofBytes(iter->GetTx());
+    nYugenRunBytes += yugen::TxRunBytesMax(iter->GetTx());
     if (iter->GetTx().IsYugenBundle()) nYugenW5 += iter->GetTxSize() + yugen::TxProofBytes(iter->GetTx());
+    if (iter->GetTx().IsYugenBundle()) nYugenW5Bytes += iter->GetTxSize();
+    nYugenRunSigOps += yugen::TxRunSigOpsMax(iter->GetTx());
     nYugenPoolDebit += yugen::PoolDebit(iter->GetTx());
     ++nBlockTx;
     nBlockSigOps += iter->GetSigOpCount();

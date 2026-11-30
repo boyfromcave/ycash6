@@ -252,6 +252,14 @@ void SelectParams(const std::string& chain);
  */
 void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivationHeight);
 
+/**
+ * Yugen's pool cap schedule (Consensus::Params::vYugenPoolCap) from -yugentestvaluecap's form
+ * <zat>[,<height>:<zat>...]; false if malformed or not a well-formed schedule (yugen::CapScheduleValid).
+ */
+bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule);
+/** Regtest only, for tests: replaces the schedule (the caller passes a well-formed one). */
+void UpdateRegtestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule);
+
 void UpdateRegtestPow(
     int64_t nPowMaxAdjustDown,
     int64_t nPowMaxAdjustUp,

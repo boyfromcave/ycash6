@@ -18,6 +18,16 @@ bool fLargeWorkForkFound = false;
 bool fLargeWorkInvalidChainFound = false;
 bool fWalletRestorePending = false;
 
+static std::string strYugenFaultWarning;
+static int64_t nYugenFaultWarningUntil = 0;
+
+void SetYugenFaultWarning(const std::string& strWarning, int64_t until)
+{
+    LOCK(cs_warnings);
+    strYugenFaultWarning = strWarning;
+    nYugenFaultWarningUntil = until;
+}
+
 void SetMiscWarning(const std::string& strWarning, int64_t timestamp)
 {
     LOCK(cs_warnings);
@@ -87,6 +97,14 @@ std::pair<std::string, int64_t> GetWarnings(const std::string& strFor)
         nPriority = 1000;
         statusbar.first = strMiscWarning;
         statusbar.second = timestampWarning;
+    }
+
+    // Yugen: a block this node could not check (a verifier or pool state fault, never a verdict) and has
+    // stopped requesting for a while.
+    if (!strYugenFaultWarning.empty() && GetTime() < nYugenFaultWarningUntil)
+    {
+        nPriority = 1500;
+        statusbar.first = rpc.first = strYugenFaultWarning;
     }
 
     if (fLargeWorkForkFound)

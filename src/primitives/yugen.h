@@ -27,6 +27,10 @@ static constexpr size_t LEAF_BYTES_RESERVE = 18480;       // §2
 static constexpr size_t LEAF_RESERVE = 1556000;           // §2
 static constexpr int ANCHOR_GRID = 16;
 static constexpr int ANCHOR_WINDOW = 96;
+// SPEC-234 (§15.6 B1b): the blocks before a block in which a bundle of it may not have been mined. A
+// bundle's expiry height E is fixed by its bytes (B1a) and it is valid only at heights E - 95 to E, so
+// no copy further back can be valid.
+static constexpr int BUNDLE_ONCE_WINDOW = ANCHOR_WINDOW - 1;
 static constexpr size_t FIXED_LEN = 232;
 static constexpr size_t PKG_SHORT = 1674, PKG_LONG = 2186;
 // §15.1 (spec 0.5.3): a bundle's first byte, and the kind marker of the Yugen field: a field whose
@@ -117,33 +121,38 @@ static constexpr size_t PROOF_BYTES_MAX = 1835008;        // §16.2 W1
 static constexpr size_t BLOCK_BYTES_MAX = 2000000;        // §16.2 W2
 static constexpr size_t BLOCK_WEIGHT_MAX = 4000000;       // §16.2 W3 (W)
 
-// §13.3.1 (provisional, plan step 1.7): the value-cap ratchet (§13.3.6) and the outflow window's gross
-// cap K (§13.3.5). Amounts in zatoshi.
-static constexpr uint64_t RATCHET_C0 = 2100000000000ULL;   // 21,000 YEC
-static constexpr uint32_t RATCHET_P = 103680;
-static constexpr uint64_t RATCHET_CMAX = 64 * RATCHET_C0;
-static constexpr uint32_t OUTFLOW_WINDOW = 1152;
-static constexpr uint64_t OUTFLOW_CAP_PERMILLE = 125;
-
-// §13.3.6: cap(h) from c0 at h0, doubling every p blocks, linear in between, never above cmax (no
-// frozen mode on this line, so h' = h). yugen-ref safety::ratchet_cap.
-inline uint64_t RatchetCap(int64_t h, int64_t h0, uint64_t c0, uint32_t p, uint64_t cmax)
+// §13.3.6 (spec 0.6.0, SPEC-227): the pool cap schedule, a consensus parameter of each network
+// (Consensus::Params::vYugenPoolCap): entries (height, cap in zatoshi). Well formed: not empty, the
+// first height 0 (it applies from Yugen's activation, whatever that height is), heights strictly
+// rising, caps never falling, every cap in [0, MAX_MONEY]. A later release raises the cap by adding
+// one entry; every node must run it before that height.
+typedef std::vector<std::pair<int, int64_t>> CapSchedule;
+static constexpr int64_t POOL_CAP_ACTIVATION = 100000000000000LL;   // 1,000,000 YEC
+inline bool CapScheduleValid(const CapSchedule& s)
 {
-    if (h <= h0) return c0;
-    const uint64_t q = (uint64_t)(h - h0) / p, r = (uint64_t)(h - h0) % p;
-    if (q >= 64) return cmax;
-    const unsigned __int128 x = (unsigned __int128)c0 << q;
-    if (x >= cmax) return cmax;
-    const unsigned __int128 cap = x + x * r / p;
-    return cap < cmax ? (uint64_t)cap : cmax;
+    if (s.empty() || s[0].first != 0) return false;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i].second < 0 || s[i].second > MAX_MONEY_ZAT) return false;
+        if (i > 0 && (s[i].first <= s[i - 1].first || s[i].second < s[i - 1].second)) return false;
+    }
+    return true;
 }
-inline uint64_t ValueCap(int h, int act) { return RatchetCap(h, act, RATCHET_C0, RATCHET_P, RATCHET_CMAX); }
-// §13.3.5: K = floor(cap(h_w) * OUTFLOW_CAP_PERMILLE / 1000), h_w the first height of h's window.
-inline uint64_t OutflowK(uint64_t capAtWindowStart) { return (uint64_t)((unsigned __int128)capAtWindowStart * OUTFLOW_CAP_PERMILLE / 1000); }
-inline uint64_t GrossCap(int h, int act)
+// cap(h): the cap of the last entry whose height is at or below h (a well-formed schedule; h >= 0).
+inline int64_t PoolCap(const CapSchedule& s, int h)
 {
-    const int hw = h <= act ? act : act + (h - act) / (int)OUTFLOW_WINDOW * (int)OUTFLOW_WINDOW;
-    return OutflowK(ValueCap(hw, act));
+    int64_t cap = s.empty() ? 0 : s[0].second;
+    for (const auto& e : s) if (e.first <= h) cap = e.second;
+    return cap;
+}
+// SPEC-228 (rule DR): a block's running debit, the sum of vb + fee over its leaf transfers and its
+// applied bundled transfers so far, stays in [-MAX_MONEY, MAX_MONEY]. The turnstile implies it (B
+// stays in [0, MAX_MONEY]); checked where the sum is formed, so that it, B - D and S3's
+// B - D - delta stay inside 64 bits whatever the cap, without relying on the order of evaluation.
+// `d` is one transfer's vb + fee (|vb| <= MAX_MONEY, a fee below 2^20). False: out of range.
+inline bool AddDebit(int64_t& debited, int64_t d)
+{
+    debited += d;
+    return debited >= -MAX_MONEY_ZAT && debited <= MAX_MONEY_ZAT;
 }
 
 // §15.1 (spec 0.5.4): Ycash's compact size in its shortest form only. 0: read; 1: the field ends

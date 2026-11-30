@@ -12,6 +12,7 @@
 #include <amount.h>
 #include "uint256.h"
 #include "key_constants.h"
+#include "primitives/yugen.h"
 #include <zcash/address/sapling.hpp>
 
 #include <optional>
@@ -241,6 +242,18 @@ struct Params {
      * -pqfalconheight=<h>, or -pqfalcon=1 for height 0.
      */
     int pqFalconHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
+     * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,
+     * PoolCap): entries (height, cap in zatoshi); the cap at a height is that of the last entry at or
+     * below it, and the first entry (height 0) applies from Yugen's activation. A leaf deposit that
+     * takes the pool balance above the cap is invalid and a bundled one is skipped (S3); a
+     * withdrawal is never refused by it. Every network: 1,000,000 YEC (this default). A later
+     * release raises the cap by one added entry (raise height, new cap, at most MAX_MONEY) in
+     * chainparams.cpp, with no new branch ID: every node must run that release before the raise
+     * height. Regtest: -yugentestvaluecap replaces the schedule. Checked at startup (init.cpp).
+     */
+    std::vector<std::pair<int, int64_t>> vYugenPoolCap{{0, yugen::POOL_CAP_ACTIVATION}};
 
     /**
      * D-Q-31 (owner, 2026-10-11): the least maturity a vault signer set may be created with -- every set's members

@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 #include <memory>
+#include <set>
 #include <variant>
 
 #include <boost/shared_ptr.hpp>
@@ -109,6 +110,8 @@ CMutableTransaction CreateCoinbaseTransaction(const CChainParams& chainparams, C
 CMutableTransaction CreateCoinbaseTransaction(const CChainParams& chainparams, CAmount nFees, const MinerAddress& minerAddress, int nHeight, const CScript& coinbaseFlags, const std::vector<std::pair<CAmount, CScript>>& yugenRun);
 
 /** Generate a new block, without valid proof-of-work */
+namespace yugen { struct CoinbaseTail; }
+
 class BlockAssembler
 {
 private:
@@ -124,7 +127,10 @@ private:
     // Information on the current status of the block
     uint64_t nBlockSize;
     uint64_t nYugenProofBytes{0};   // sidecar proof bytes (spec 0.5.1 §16.2 W3)
+    uint64_t nYugenRunBytes{0};     // reserve for the coinbase record run of the selected bundles (review H-2)
     uint64_t nYugenW5{0};           // bundle bytes and proofs (W5)
+    uint64_t nYugenW5Bytes{0};      // bundle bytes without proofs (W5's byte bound)
+    unsigned int nYugenRunSigOps{0}; // legacy sigops the record run of the selected bundles may add to the coinbase
     CAmount nYugenPoolDebit{0};     // what the template's Yugen transactions take from the pool (§13.3.2)
     uint64_t nBlockTx;
     unsigned int nBlockSigOps;
@@ -169,6 +175,10 @@ private:
     void resetBlock(const MinerAddress& minerAddress);
     /** Add a tx to the block */
     void AddToBlock(CTxMemPool::txiter iter);
+    /** Yugen: the coinbase tail, leaving out the Yugen transactions whose trial fails */
+    yugen::CoinbaseTail YugenTemplateTail();
+    /** Remove these transactions and every template transaction spending from them (transitively) */
+    void RemoveFromTemplate(std::set<uint256> drop);
 
     // Methods for how to add transactions to a block.
     /** Add transactions based on modified feerate */

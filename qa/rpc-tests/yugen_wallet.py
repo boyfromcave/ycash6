@@ -49,7 +49,7 @@ LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 HOSTD = os.environ.get('HOSTD', CLONES + '/lightwalletd-dd/yugen/target/release/yugen-hostd')
 HOST_PORTS = [33400, 33401]
 HOSTS = ','.join('127.0.0.1:%d' % p for p in HOST_PORTS)
-ARGS = list(YCASH_UPGRADE_ARGS) + [
+ARGS = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209',
     nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32), '-yugenverifier=' + LEAFVERIFY,
     '-yugenbuilder=' + SENDBUILD, '-yugenprover=' + WALLET, '-yugenhosts=' + HOSTS, '-yugensyncdelay=0',
     '-experimentalfeatures', '-debug=yugen']

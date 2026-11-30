@@ -12,6 +12,9 @@
 #include <string>
 
 void SetMiscWarning(const std::string& strWarning, int64_t timestamp);
+/** Yugen: a block this node could not check (a node fault, never a verdict) and does not request until
+ *  `until` (yugen::NodeFault); shown by GetWarnings until then. An empty string clears it. */
+void SetYugenFaultWarning(const std::string& strWarning, int64_t until);
 std::pair<std::string, int64_t> GetMiscWarning();
 //! A wallet restore from a recovery phrase waits for a restart after the sync (getinfo errors).
 void SetWalletRestorePending(bool flag);

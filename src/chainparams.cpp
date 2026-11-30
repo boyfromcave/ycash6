@@ -10,6 +10,7 @@
 #include "key_io.h"
 #include "main.h"
 #include "crypto/equihash.h"
+#include "primitives/yugen.h"
 
 #include "tinyformat.h"
 #include "util/system.h"
@@ -19,6 +20,7 @@
 #include <optional>
 #include <variant>
 
+#include <boost/algorithm/string.hpp>
 #include <boost/assign/list_of.hpp>
 
 #include "chainparamsseeds.h"
@@ -1059,6 +1061,10 @@ public:
         consensus.pqFalconHeight = height;
     }
 
+    void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
+        consensus.vYugenPoolCap = schedule;
+    }
+
     void SetRegTestRequireStandard(bool requireStandard) {
         fRequireStandard = requireStandard;
     }
@@ -1123,6 +1129,13 @@ void SelectParams(const std::string& network)
     if (network == CBaseChainParams::REGTEST) {
         int height = GetBoolArg("-pqfalcon", false) ? 0 : Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         regTestParams.SetRegTestPqFalconHeight(GetArg("-pqfalconheight", height));
+    }
+
+    // Yugen's pool cap schedule on regtest only, TEST ONLY (regtest's supply cannot reach 1,000,000 YEC):
+    // -yugentestvaluecap=<zat>[,<height>:<zat>...]; init.cpp refuses it elsewhere and when malformed.
+    if (network == CBaseChainParams::REGTEST && mapArgs.count("-yugentestvaluecap")) {
+        std::vector<std::pair<int, int64_t>> schedule;
+        if (ParseYugenPoolCap(mapArgs["-yugentestvaluecap"], schedule)) regTestParams.SetRegTestYugenPoolCap(schedule);
     }
 
     // Relay policy on regtest (default off, as ever): -acceptnonstdtxn=0 enforces IsStandardTx / AreInputsStandard
@@ -1259,6 +1272,29 @@ unsigned int CChainParams::EquihashK(int nHeight) const {
 void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivationHeight)
 {
     regTestParams.UpdateNetworkUpgradeParameters(idx, nActivationHeight);
+}
+
+bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)
+{
+    schedule.clear();
+    std::vector<std::string> parts;
+    boost::split(parts, arg, boost::is_any_of(","));
+    for (size_t i = 0; i < parts.size(); i++) {
+        int32_t h = 0;
+        int64_t cap = 0;
+        const size_t colon = parts[i].find(':');
+        // The first entry is the cap from activation (height 0), written bare; the others <height>:<zat>.
+        if ((i == 0) != (colon == std::string::npos)) return false;
+        if (i > 0 && !ParseInt32(parts[i].substr(0, colon), &h)) return false;
+        if (!ParseInt64(i == 0 ? parts[i] : parts[i].substr(colon + 1), &cap)) return false;
+        schedule.emplace_back(h, cap);
+    }
+    return yugen::CapScheduleValid(schedule);
+}
+
+void UpdateRegtestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule)
+{
+    regTestParams.SetRegTestYugenPoolCap(schedule);
 }
 
 void UpdateRegtestPow(

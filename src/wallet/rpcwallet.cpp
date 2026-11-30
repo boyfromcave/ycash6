@@ -6226,7 +6226,9 @@ private:
     }
 
     // Transparent source: the coins of the from address (or any, for ANY_TADDR), largest first, covering need.
-    std::vector<Coin> SelectTransparent(CAmount need, CAmount& sum) {
+    // §7.9 rule 1c (SPEC-220): the inputs are exactly the change output plus the deposit, so the change is
+    // either 0 or an output; a selection whose change would be dust takes the next coin, else is refused.
+    std::vector<Coin> SelectTransparent(CAmount need, CAmount& sum, const CScript& changeScript) {
         AssertLockHeld(cs_main);
         AssertLockHeld(pwalletMain->cs_wallet);
         std::vector<COutput> coins;
@@ -6240,12 +6242,18 @@ private:
         });
         std::vector<Coin> picked;
         sum = 0;
+        auto dustChange = [&]() { return sum > need && CTxOut(sum - need, changeScript).IsDust(); };
         for (const COutput& c : coins) {
-            if (sum >= need) break;
+            if (sum >= need && !dustChange()) break;
             if (pwalletMain->IsLockedCoin(c.tx->GetHash(), c.i)) continue;
             picked.push_back(Coin{COutPoint(c.tx->GetHash(), c.i), c.tx->vout[c.i]});
             sum += c.tx->vout[c.i].nValue;
         }
+        if (sum >= need && dustChange())
+            throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS,
+                               strprintf("The change %s would be dust: a Yugen deposit's inputs are exactly its change and the "
+                                         "deposit (amount + the Yugen transfer fee %s); send an amount that leaves no change or more",
+                                         FormatMoney(sum - need), FormatMoney(YUGEN_LEAF_TRANSFER_FEE)));
         if (sum < need) {
             std::string m = strprintf("Insufficient funds: have %s, need %s (amount + the Yugen transfer fee %s)",
                                       FormatMoney(sum), FormatMoney(need), FormatMoney(YUGEN_LEAF_TRANSFER_FEE));
@@ -6285,12 +6293,12 @@ private:
                 throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: no anchor yet (anchor height %d has no pool state)", ha));
             uint256 bh = chainActive[ha]->GetBlockHash();
             if (!src_.sapling.has_value()) {
-                ins = SelectTransparent(need, sum);
                 if (src_.taddr.has_value()) {
                     changeScript = GetScriptForDestination(src_.taddr.value());
                 } else {
                     changeScript = GetScriptForDestination(pwalletMain->GenerateNewKey(false).GetID());
                 }
+                ins = SelectTransparent(need, sum, changeScript.value());
             }
             for (auto& c : ins) pwalletMain->LockCoin(c.op);
             mtx.fOverwintered = true;
@@ -6299,10 +6307,14 @@ private:
             mtx.nLockTime = 0;
             mtx.nExpiryHeight = ha + YUGEN_ANCHOR_WINDOW;
             for (auto& c : ins) mtx.vin.push_back(CTxIn(c.op, CScript(), CTxIn::SEQUENCE_FINAL));
+            // §7.9 rule 1c (SPEC-220): any change is an output (never left to the miner); the Sapling hop pays
+            // exactly need, so it has none.
             const CAmount change = sum - need;
-            // Change below the dust threshold is left to the miner (the transaction fee) rather than made an output.
-            if (change > 0 && changeScript.has_value() && !CTxOut(change, changeScript.value()).IsDust())
+            if (change > 0) {
+                if (!changeScript.has_value())
+                    throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the deposit coin has change but no change address");
                 mtx.vout.push_back(CTxOut(change, changeScript.value()));
+            }
             CDataStream vs(SER_NETWORK, PROTOCOL_VERSION);
             vs << mtx.vout;
             input.pushKV("prover", GetArg("-yugenprover", ""));
@@ -6329,6 +6341,11 @@ private:
             if (find_value(b, "fee").get_int64() != YUGEN_LEAF_TRANSFER_FEE ||
                 find_value(b, "expiry").get_int64() != (int64_t)mtx.nExpiryHeight)
                 throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the transfer builder returned another fee or expiry");
+            // §7.9 rule 1c (SPEC-220): the inputs pay the change and exactly the deposit, so the transfer must
+            // deposit need (value_balance = -(amount + fee)); refuse any other value balance before signing.
+            const auto built = CTransaction(mtx).GetYugenTransfer();
+            if (!built.has_value() || built->valueBalance != -need)
+                throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the transfer builder returned another value balance");
             // Sign every transparent input with its own key (ECC, SLH-DSA, FN-DSA), ZIP-243 + hashYugen under the
             // Yugen branch id and the vault script flags of the next block.
             std::vector<CTxOut> spent;

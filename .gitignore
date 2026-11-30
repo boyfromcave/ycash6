@@ -138,4 +138,6 @@ semgrep-out/
 src/yugen-leafverify
 src/yugen-sendbuild
 src/yewd-yugen
+src/yewd
+src/yewd-signer
 contrib/yugen-*/deps

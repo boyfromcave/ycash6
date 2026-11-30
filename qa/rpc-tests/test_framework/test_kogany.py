@@ -580,6 +580,29 @@ class YewdPairTest(unittest.TestCase):
         self.assertNotIn(kg.yewd_backend_rpc_port(2), cxx)
         self.assertNotIn(kg.yewd_backend_rpc_port(2), {kg.kogany_rpc_port(k) for k in range(9)})
 
+    def test_signer_socket_window(self):
+        """A datadir whose signer.sock is 97..100 bytes gets a longer alias (the /tmp socket)."""
+        import tempfile
+        import shutil
+        tmp = tempfile.mkdtemp(prefix='yd', dir='/tmp')      # short enough for the 96-byte case
+        try:
+            tail = len('/node3/regtest/signer/signer.sock')
+            for n in (96, 97, 100, 101):
+                t = os.path.join(tmp, str(n), 'p' * (n - tail - len(os.path.join(tmp, str(n), ''))))
+                d = os.path.join(t, 'node3')
+                os.makedirs(d)
+                self.assertEqual(len(kg.yewd_signer_socket(d)), n)
+                got = kg.yewd_datadir(d)
+                if n in (97, 100):
+                    self.assertNotEqual(got, d)
+                    self.assertGreater(len(kg.yewd_signer_socket(got)), kg.YEWD_SOCKET_MAX)
+                    self.assertEqual(os.path.realpath(got), os.path.realpath(d))
+                    self.assertEqual(kg.yewd_datadir(d), got)       # the link is reused
+                else:
+                    self.assertEqual(got, d)
+        finally:
+            shutil.rmtree(tmp)
+
 
 class FakeConn:
     """A ycashd connection whose fullyNotified stays False (a pair backend, or a lagging wallet)."""

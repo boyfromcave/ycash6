@@ -21,6 +21,8 @@ transfer hash the helper reports, and signed with the key of a P2PKH coin of nod
   (bad-yugen-bundle-deposit-in-mempool);
 - disconnecting the bundle's block (invalidateblock) restores the coin and removes the outputs;
   reconsiderblock connects it again;
+- node 1 runs -insightexplorer: its address index debits the deposited coin's address and credits the
+  record outputs' addresses (getaddressbalance), and a disconnect undoes both;
 - node 1, restarted without its Yugen state file, replays the chain (the applied masks come from
   the block undo data) to the same pool state.
 """
@@ -81,12 +83,23 @@ class YugenBundleVbTest(YugenBundleTest):
         b, pa, pb, hashes = self.helper('testbundle', path).split()
         return bytes.fromhex(b), pa, pb, [bytes.fromhex(x) for x in hashes.split(',')]
 
+    @property
+    def args1(self):
+        """Node 1 runs the insight explorer indexes in this test only (subclasses restart it with ARGS)."""
+        return ARGS + ['-experimentalfeatures', '-insightexplorer', '-txindex'] if type(self) is YugenBundleVbTest else ARGS
+
+    @staticmethod
+    def balance(node, addr):
+        b = node.getaddressbalance({'addresses': [addr]})
+        return b['balance'], b['received']
+
     def coin(self, node, amount):
         """A P2PKH coin of `amount` YEC at a fresh wallet address, mined: (txid, n, script, secret)."""
         addr = node.getnewaddress()
         secret = base58check_decode(node.dumpprivkey(addr))[1:33]
         script = bytes.fromhex(node.validateaddress(addr)['scriptPubKey'])
         txid = node.sendtoaddress(addr, amount)
+        self.coin_addr = addr
         node.generate(1)
         tx = node.getrawtransaction(txid, 1)
         n = [o['n'] for o in tx['vout'] if o['scriptPubKey']['hex'] == script.hex()][0]
@@ -122,9 +135,11 @@ class YugenBundleVbTest(YugenBundleTest):
         self.fund_pool(n0, n1, 5)
 
         coin = self.coin(n0, 3)
-        change = bytes.fromhex(n0.validateaddress(n0.getnewaddress())['scriptPubKey'])
-        payee = bytes.fromhex(n0.validateaddress(n0.getnewaddress())['scriptPubKey'])
+        change_addr, payee_addr = n0.getnewaddress(), n0.getnewaddress()
+        change = bytes.fromhex(n0.validateaddress(change_addr)['scriptPubKey'])
+        payee = bytes.fromhex(n0.validateaddress(payee_addr)['scriptPubKey'])
         sync_blocks([n0, n1])
+        assert_equal(self.balance(n1, self.coin_addr), (3 * COIN, 3 * COIN))
 
         bad, pa, pb = self.vb_bundle(n0, coin, change, payee, 41, break_sig=True)
         self.refused(n0, bundle_tx(bad), [pa, pb], 'bad-yugen-bundle-deposit-script')
@@ -164,6 +179,15 @@ class YugenBundleVbTest(YugenBundleTest):
         assert_equal(n1.yugen_getinfo()['pool_balance_zat'], after)
         assert_equal(n1.yugen_getinfo()['root'], n0.yugen_getinfo()['root'])
         self.check('deposit and withdrawal applied: coin spent, outputs 0 and 1 created on both nodes', True)
+        # The address index (node 1, -insightexplorer) sees the bundle's coin movements.
+        got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr), self.balance(n1, payee_addr))
+        self.check('address index: the deposit debited, the record outputs credited',
+                   got == ((0, 3 * COIN), (50000000, 50000000), (100000000, 100000000)), str(got))
+        spent = n1.getspentinfo({'txid': coin[0], 'index': coin[1]})
+        self.check('spent index: the deposited coin spent by the bundle', spent['txid'] == txid, str(spent))
+        utx = n1.getaddressutxos({'addresses': [payee_addr]})
+        self.check('address index: the withdrawal is an unspent output of the bundle',
+                   [(u['txid'], u['outputIndex']) for u in utx] == [(txid, 1)], str(utx))
 
         # The withdrawal output is an ordinary coin.
         raw = n0.createrawtransaction([{'txid': txid, 'vout': 1}], {n0.getnewaddress(): 0.9999})
@@ -188,11 +212,21 @@ class YugenBundleVbTest(YugenBundleTest):
         self.check('reconnect: the outputs are back', n0.gettxout(txid, 0) is not None and n0.gettxout(coin[0], coin[1]) is None)
         assert_equal(n0.yugen_getinfo()['pool_balance_zat'], n1.yugen_getinfo()['pool_balance_zat'])
 
+        # Node 1's address index: a disconnect of the bundle's block undoes the bundle's entries.
+        n1.invalidateblock(tip)
+        got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr), self.balance(n1, payee_addr))
+        self.check('address index after a disconnect: the deposit back, the record outputs gone',
+                   got == ((3 * COIN, 3 * COIN), (0, 0), (0, 0)), str(got))
+        n1.reconsiderblock(tip)
+        sync_blocks([n0, n1])
+        got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr))
+        self.check('address index after a reconnect', got == ((0, 3 * COIN), (50000000, 50000000)), str(got))
+
         # A replay from blocks (no state file) takes each bundle's applied mask from the undo data.
         info = n1.yugen_getinfo()
         stop_node(n1, 1)
         os.remove(os.path.join(self.options.tmpdir, 'node1', 'regtest', 'yugen', 'state.dat'))
-        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, ARGS)
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, self.args1)
         connect_nodes_bi(self.nodes, 0, 1)
         again = n1.yugen_getinfo()
         self.check('replay without the state file: the same pool state',
