@@ -557,6 +557,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenpeerverifyrate=<n>", strprintf("Yugen: Yugen transactions from peers, whitelisted ones included, judged per minute at most; others wait for the next request (default: %d, 0: no limit)", yugen::DEFAULT_PEER_VERIFY_RATE));
         strUsage += HelpMessageOpt("-yugenb2verify=<path>", "Yugen: System B's root verifier binary (yugen-proof-b2 b2verify), for bundles");
         strUsage += HelpMessageOpt("-yugenbplan=<dir>", "Yugen: System B's verifying plan directory (recbench vplan), for bundles");
+        strUsage += HelpMessageOpt("-yugentestvaluecap=<zat>[,<height>:<zat>...]", "Yugen, regtest only, TEST ONLY: the pool cap schedule of the deposit rules (S3, the leaf deposit): the cap from activation, then (height, cap) raises, in zatoshi");
         strUsage += HelpMessageOpt("-yugenteststubproofs", "Yugen, regtest only, TEST ONLY: bundle proofs are stubs that bind the statement and nothing else");
         strUsage += HelpMessageOpt("-acceptnonstdtxn", "Accept non-standard transactions into the mempool (regtest-only) (default: 1; 0 enforces the standardness policy)");
         strUsage += HelpMessageOpt("-pqfalcon", "Admit OP_CHECKPQSIG scheme 0x02 (FN-DSA-512) from the vault upgrade, as -pqfalconheight=0 (regtest-only) (default: 0)");
@@ -1629,6 +1630,17 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (GetBoolArg("-yugenteststubproofs", false) && chainparams.NetworkIDString() != CBaseChainParams::REGTEST) {
             return InitError("-yugenteststubproofs is for regtest only");
         }
+        // The pool cap schedule (§13.3.6): a chain parameter; replaced on regtest only (chainparams read
+        // the value), and well formed on every network or the node does not start.
+        if (mapArgs.count("-yugentestvaluecap")) {
+            if (chainparams.NetworkIDString() != CBaseChainParams::REGTEST)
+                return InitError("-yugentestvaluecap is for regtest only");
+            std::vector<std::pair<int, int64_t>> schedule;
+            if (!ParseYugenPoolCap(mapArgs["-yugentestvaluecap"], schedule))
+                return InitError("-yugentestvaluecap must be <zat>[,<height>:<zat>...]: heights rising, caps never falling, each cap from 0 to MAX_MONEY");
+        }
+        if (!yugen::CapScheduleValid(chainparams.GetConsensus().vYugenPoolCap))
+            return InitError("The Yugen pool cap schedule of this network is malformed");
     }
 
     // Yugen: the helper processes (doc/yugen-node.md, Helper build).

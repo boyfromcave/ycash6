@@ -588,7 +588,7 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
         if (nb < 0 || nb > MAX_MONEY) return false;
         // §13.3.6: a leaf deposit may not take B above cap(h) (a bundle's would be skipped, S3).
         if (!iter->GetTx().IsYugenBundle() && yugen::PoolDebit(iter->GetTx()) < 0 &&
-            nb > (CAmount)yugen::ValueCap(nHeight, chainparams.GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight))
+            nb > yugen::PoolCap(chainparams.GetConsensus().vYugenPoolCap, nHeight))
             return false;
     }
 

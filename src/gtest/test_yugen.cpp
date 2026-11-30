@@ -641,8 +641,11 @@ struct YugenChain {
         boost::system::error_code ec;
         fs::remove_all(dir, ec);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+        UpdateRegtestYugenPoolCap({{0, yugen::POOL_CAP_ACTIVATION}});
         SelectParams(CBaseChainParams::MAIN);
     }
+    // The pool cap in force in the test's block (33).
+    static CAmount Cap() { return yugen::PoolCap(Params().GetConsensus().vYugenPoolCap, ACT + 1); }
     static CBlock Block(const std::vector<CTransaction>& txs)
     {
         CMutableTransaction cb;
@@ -1219,7 +1222,7 @@ TEST(Yugen, BundleVbRecordsConnect) {
         // S3 (§13.3.6): a deposit that would take B above cap(h) is skipped: its coin stays unspent, its
         // change is never created; the withdrawal after it applies.
         VbBundle big;
-        big.coinValue = (CAmount)yugen::ValueCap(YugenChain::ACT + 1, YugenChain::ACT) + 1000000;
+        big.coinValue = YugenChain::Cap() + 1000000;
         big.deposit = big.coinValue - big.change;
         const CTransaction bundle = big.Tx(c.h0);
         CCoinsViewCache view(&base);
@@ -1784,7 +1787,7 @@ Outcome AskEveryCoin(const std::vector<GenTransfer>& ts, const std::vector<GenCo
                      CAmount debited, const std::vector<bool>* recorded, const CScript& shaped)
 {
     const int h = YugenChain::ACT + 1;
-    const CAmount cap = (CAmount)yugen::ValueCap(h, YugenChain::ACT);
+    const CAmount cap = yugen::PoolCap(Params().GetConsensus().vYugenPoolCap, h);
     std::map<COutPoint, GenCoin> byP;
     for (const auto& k : coins) byP[k.p] = k;
     Outcome o;
@@ -1838,7 +1841,7 @@ TEST(Yugen, BundleDecisionsMatchAskEveryCoin) {
     // one with a recorded mask (full, short or none), compared outcome for outcome.
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
-    const CAmount cap = (CAmount)yugen::ValueCap(YugenChain::ACT + 1, YugenChain::ACT);
+    const CAmount cap = YugenChain::Cap();
     const CScript shaped = Shaped();
     std::mt19937_64 rng(0x59756765ULL);
     auto u = [&](uint64_t lo, uint64_t hi) { return std::uniform_int_distribution<uint64_t>(lo, hi)(rng); };
@@ -1907,30 +1910,102 @@ TEST(Yugen, LeafValueCapAndFreeWithdrawal) {
     // maximum of its own: the turnstile alone bounds it (§13.3.2).
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
-    const int64_t cap = (int64_t)yugen::ValueCap(YugenChain::ACT + 1, YugenChain::ACT);
-    EXPECT_EQ(yugen::ValueCap(YugenChain::ACT, YugenChain::ACT), yugen::RATCHET_C0);
-    EXPECT_EQ(cap, (int64_t)(yugen::RATCHET_C0 + yugen::RATCHET_C0 / yugen::RATCHET_P));   // one block on: linear
-    auto reason = [&](const CTransaction& leaf) {
+    const int64_t cap = YugenChain::Cap(), fee = (int64_t)yugen::BASE_FEE;
+    EXPECT_EQ(cap, 1000000 * COIN);   // every network's schedule at activation
+    auto reason = [&](const std::vector<CTransaction>& leaves) {
         CValidationState st;
-        const bool ok = c.Connect(YugenChain::Block({leaf}), true, st);
+        const bool ok = c.Connect(YugenChain::Block(leaves), true, st);
         return ok ? std::string("ok") : st.GetRejectReason();
     };
-    EXPECT_EQ(reason(YugenChain::Leaf(1, 2, -(cap + 1000000))), "bad-yugen-value-cap");
-    EXPECT_EQ(reason(YugenChain::Leaf(1, 2, -1000000)), "ok");
-    // The whole pool leaves in one leaf withdrawal: a deposit of 20,000 YEC, then all of it less the two fees.
-    const int64_t d = 20000 * COIN, fee = (int64_t)yugen::BASE_FEE;
-    auto both = [&](int64_t w) {
-        CValidationState st;
-        const bool ok = c.Connect(YugenChain::Block({YugenChain::Leaf(1, 2, -d), YugenChain::Leaf(3, 4, w)}), true, st);
-        return ok ? std::string("ok") : st.GetRejectReason();
-    };
-    EXPECT_EQ(both(d - 2 * fee), "ok");
-    EXPECT_EQ(both(d - 2 * fee + 1), "bad-yugen-turnstile");
-    EXPECT_EQ(reason(YugenChain::Leaf(1, 2, 1)), "bad-yugen-turnstile");   // an empty pool pays nothing
+    // B after a deposit of vb is |vb| - fee: below, at and one zatoshi above the cap.
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -1000000)}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -(cap + fee))}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -(cap + fee + 1))}), "bad-yugen-value-cap");
+    // With B at the cap a withdrawal is valid (the cap reads deposits only), and makes room.
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -(cap + fee)), YugenChain::Leaf(3, 4, 5 * COIN)}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -(cap + fee)), YugenChain::Leaf(3, 4, 5 * COIN), YugenChain::Leaf(5, 6, -5 * COIN)}), "ok");
+    // The whole pool leaves in one leaf withdrawal: 100,000 YEC in, then all of it less the two fees.
+    const int64_t d = 100000 * COIN;
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -d), YugenChain::Leaf(3, 4, d - 2 * fee)}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -d), YugenChain::Leaf(3, 4, d - 2 * fee + 1)}), "bad-yugen-turnstile");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, 1)}), "bad-yugen-turnstile");   // an empty pool pays nothing
+    // A raise: the same deposit is invalid one block before the raise height and valid at it.
+    const int h = YugenChain::ACT + 1;
+    UpdateRegtestYugenPoolCap({{0, 10 * COIN}, {h + 1, 20 * COIN}});
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -15 * COIN)}), "bad-yugen-value-cap");
+    UpdateRegtestYugenPoolCap({{0, 10 * COIN}, {h, 20 * COIN}});
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -15 * COIN)}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -(20 * COIN + fee + 1))}), "bad-yugen-value-cap");
+    // A cap of 21,000,000 YEC is no cap: B reaches exactly MAX_MONEY, and one zatoshi more is the
+    // turnstile's, never the value cap's.
+    UpdateRegtestYugenPoolCap({{0, MAX_MONEY}});
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -MAX_MONEY), YugenChain::Leaf(3, 4, -2 * fee)}), "ok");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -MAX_MONEY), YugenChain::Leaf(3, 4, -2 * fee - 1)}), "bad-yugen-turnstile");
+    EXPECT_EQ(reason({YugenChain::Leaf(1, 2, -MAX_MONEY), YugenChain::Leaf(3, 4, MAX_MONEY - 2 * fee)}), "ok");
 }
 
-TEST(Yugen, RatchetVectors) {
-    // safety.json (spec 0.5.4): YUGEN_SAFETY_VECTORS, else next to YUGEN_BUNDLE_VECTORS.
+TEST(Yugen, BundledDepositAtTheCapAndRunningDebit) {
+    // S3 reads the schedule at the block's height; SPEC-228: the block's running debit stays in the money range.
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    const int h = YugenChain::ACT + 1;
+    const CAmount fee = (CAmount)yugen::BASE_FEE;
+    const GenCoin a{COutPoint(uint256S("a1"), 0), CoinState::P2PKH, 2000000};
+    const GenTransfer dep{-1500000, 1, 2, {{500000, PayTo(1)}}, {a.p}};       // B rises by 1,500,000 - fee
+    const GenTransfer out{700000, 3, 4, {{700000, PayTo(2)}}, {}};
+    const CAmount rise = 1500000 - fee;
+    auto applied = [&](CAmount balance) { return RunConnect(c, GenBundle(c.h0, {dep, out}), {a}, {}, -balance, nullptr).applied; };
+    const CAmount cap = YugenChain::Cap();
+    EXPECT_EQ(applied(cap - rise), std::vector<bool>({true, true}));        // to exactly the cap
+    EXPECT_EQ(applied(cap - rise + 1), std::vector<bool>({false, true}));   // one zatoshi above: skipped; the withdrawal applies
+    EXPECT_EQ(applied(cap), std::vector<bool>({false, true}));
+    UpdateRegtestYugenPoolCap({{0, 10 * COIN}, {h + 1, 21000000 * COIN}});
+    EXPECT_EQ(applied(10 * COIN), std::vector<bool>({false, true}));        // one block before the raise
+    UpdateRegtestYugenPoolCap({{0, 10 * COIN}, {h, 21000000 * COIN}});
+    EXPECT_EQ(applied(10 * COIN), std::vector<bool>({true, true}));         // at the raise height
+    EXPECT_EQ(applied(MAX_MONEY - rise), std::vector<bool>({true, true}));  // B to exactly MAX_MONEY
+    EXPECT_EQ(applied(MAX_MONEY - rise + 1), std::vector<bool>({false, true}));   // S3 before the turnstile: skipped
+    // The running debit: a bundle of withdrawals whose sum passes MAX_MONEY is the turnstile's failure in
+    // the coins pass itself (before 64 bits could overflow); so is a leaf's.
+    const GenTransfer w1{MAX_MONEY, 1, 2, {{(uint64_t)MAX_MONEY, PayTo(2)}}, {}}, w2{MAX_MONEY, 3, 4, {{(uint64_t)MAX_MONEY, PayTo(2)}}, {}};
+    EXPECT_EQ(RunConnect(c, GenBundle(c.h0, {w1, w2}), {}, {}, 0, nullptr).fail, "bad-yugen-turnstile");
+    EXPECT_EQ(RunConnect(c, GenBundle(c.h0, {out}), {}, {}, MAX_MONEY - 700000 - fee, nullptr).fail, "");
+    EXPECT_EQ(RunConnect(c, GenBundle(c.h0, {out}), {}, {}, MAX_MONEY - 700000 - fee + 1, nullptr).fail, "bad-yugen-turnstile");
+    EXPECT_EQ(RunConnect(c, YugenChain::Leaf(1, 2, -MAX_MONEY), {}, {}, -MAX_MONEY, nullptr).fail, "bad-yugen-turnstile");
+    EXPECT_EQ(yugen::PoolDebit(GenBundle(c.h0, {w1, w2})), MAX_MONEY + 1);   // saturates
+}
+
+TEST(Yugen, PoolCapSchedule) {
+    using yugen::CapSchedule;
+    const int64_t M = 1000000 * COIN;
+    EXPECT_TRUE(yugen::CapScheduleValid(CapSchedule{{0, M}}));
+    EXPECT_TRUE(yugen::CapScheduleValid(CapSchedule{{0, M}, {100, M}, {200, MAX_MONEY}}));
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{}));
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{{1, M}}));                    // the first height is 0
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{{0, M}, {100, 2 * M}, {100, 3 * M}}));   // a repeated height
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{{0, M}, {100, M - 1}}));      // a falling cap
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{{0, MAX_MONEY + 1}}));
+    EXPECT_FALSE(yugen::CapScheduleValid(CapSchedule{{0, -1}}));
+    const CapSchedule s{{0, M}, {600000, MAX_MONEY}};
+    EXPECT_EQ(yugen::PoolCap(s, 0), M);
+    EXPECT_EQ(yugen::PoolCap(s, 599999), M);
+    EXPECT_EQ(yugen::PoolCap(s, 600000), MAX_MONEY);
+    EXPECT_EQ(yugen::PoolCap(s, std::numeric_limits<int>::max()), MAX_MONEY);
+    // Every network's parameters: 1,000,000 YEC from activation.
+    for (const auto& net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST})
+        EXPECT_EQ(Params(net).GetConsensus().vYugenPoolCap, (CapSchedule{{0, M}})) << net;
+    // -yugentestvaluecap's form.
+    CapSchedule p;
+    EXPECT_TRUE(ParseYugenPoolCap("500000000", p));
+    EXPECT_EQ(p, (CapSchedule{{0, 500000000}}));
+    EXPECT_TRUE(ParseYugenPoolCap("500000000,150:2100000000000000", p));
+    EXPECT_EQ(p, (CapSchedule{{0, 500000000}, {150, MAX_MONEY}}));
+    for (const char* bad : {"", "abc", "0:5", "5,10", "5,10:4", "5,0:6", "5,10:6,10:7", "2100000000000001", "-1", "5,10:6,", "5,-1:6"})
+        EXPECT_FALSE(ParseYugenPoolCap(bad, p)) << bad;
+}
+
+TEST(Yugen, PoolCapVectors) {
+    // safety.json (spec 0.6.0, kind pool-cap): YUGEN_SAFETY_VECTORS, else next to YUGEN_BUNDLE_VECTORS.
     std::string path;
     if (const char* p = std::getenv("YUGEN_SAFETY_VECTORS")) path = p;
     else if (const char* b = std::getenv("YUGEN_BUNDLE_VECTORS")) path = (fs::path(b).parent_path() / "safety.json").string();
@@ -1940,19 +2015,61 @@ TEST(Yugen, RatchetVectors) {
     UniValue doc;
     ASSERT_TRUE(doc.read(ss.str())) << path;
     const UniValue& v = doc["vectors"];
-    auto u64 = [](const UniValue& x) { return (uint64_t)std::stoull(x.get_str()); };
-    int ratchet = 0;
+    auto i64 = [](const UniValue& x) { return (int64_t)std::stoll(x.get_str()); };
+    auto schedule = [&](const UniValue& x) {
+        yugen::CapSchedule s;
+        for (size_t k = 0; k < x.size(); k++) s.emplace_back(x[k][0].get_int(), i64(x[k][1]));
+        return s;
+    };
+    int schedules = 0, blocks = 0;
     for (size_t i = 0; i < v.size(); i++) {
         const UniValue& x = v[i];
-        const std::string kind = x["kind"].get_str();
-        if (kind == "ratchet" && x["frozen_at"].isNull()) {
-            EXPECT_EQ(yugen::RatchetCap(x["h"].get_int64(), x["h0"].get_int64(), u64(x["c0"]), (uint32_t)x["p"].get_int64(), u64(x["cmax"])),
-                      u64(x["cap"])) << i;
-            ratchet++;
+        if (x["kind"].get_str() != "pool-cap") continue;
+        const std::string name = x["name"].get_str();
+        bool fits = true;   // an entry beyond the node's types (a height above 2^31 - 1, a cap above 2^63 - 1) is malformed
+        for (size_t k = 0; k < x["schedule"].size(); k++) {
+            const auto& e = x["schedule"][k];
+            if (e[0].get_int64() > std::numeric_limits<int>::max() || e[1].get_str().size() > 18) fits = false;
         }
+        if (x["case"].get_str() == "schedule") {
+            schedules++;
+            if (!fits) { EXPECT_FALSE(x["well_formed"].get_bool()) << name; continue; }
+            const auto s = schedule(x["schedule"]);
+            EXPECT_EQ(yugen::CapScheduleValid(s), x["well_formed"].get_bool()) << name;
+            if (!x["well_formed"].get_bool()) continue;
+            for (size_t k = 0; k < x["lookups"].size(); k++) {
+                const int64_t h = x["lookups"][k][0].get_int64();
+                if (h > std::numeric_limits<int>::max()) continue;   // a block height is an int here
+                EXPECT_EQ(yugen::PoolCap(s, (int)h), i64(x["lookups"][k][1])) << name << " at " << h;
+            }
+            continue;
+        }
+        // A block: the leaf and bundle deposit rules written with the node's primitives.
+        blocks++;
+        const auto s = schedule(x["schedule"]);
+        ASSERT_TRUE(yugen::CapScheduleValid(s)) << name;
+        const int64_t cap = yugen::PoolCap(s, x["h"].get_int());
+        EXPECT_EQ(cap, i64(x["cap"])) << name;
+        int64_t B = i64(x["balance_before"]), D = 0;
+        std::string result = "valid";
+        for (size_t k = 0; k < x["transfers"].size() && result == "valid"; k++) {
+            const UniValue& t = x["transfers"][k];
+            const int64_t vb = i64(t["vb_out"]) - i64(t["vb_in"]), d = vb + i64(t["fee"]);
+            std::string step = "applied";
+            if (!t["leaf"].get_bool() && vb < 0 && B - d > cap) step = "skipped";                  // S3
+            else if (!yugen::AddDebit(D, d) || B - d < 0 || B - d > MAX_MONEY) step = "bad-yugen-turnstile";
+            else if (t["leaf"].get_bool() && vb < 0 && B - d > cap) step = "bad-yugen-value-cap";
+            else B -= d;
+            ASSERT_LT(k, x["steps"].size()) << name;
+            EXPECT_EQ(step, x["steps"][k]["result"].get_str()) << name << " step " << k;
+            if (step != "applied" && step != "skipped") result = step;
+        }
+        EXPECT_EQ(result, x["result"].get_str()) << name;
+        if (result == "valid") { EXPECT_EQ(B, i64(x["balance_after"])) << name; EXPECT_EQ(D, i64(x["running_debit"])) << name; }
     }
-    EXPECT_GT(ratchet, 0);
-    std::cout << "ratchet " << ratchet << std::endl;
+    EXPECT_GT(schedules, 0);
+    EXPECT_GT(blocks, 0);
+    std::cout << "pool-cap: " << schedules << " schedules, " << blocks << " blocks" << std::endl;
 }
 
 TEST(Yugen, DecodeRecordManyInputsIsFast) {

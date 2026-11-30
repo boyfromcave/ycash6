@@ -568,15 +568,18 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     if (!tx.IsYugen()) return true;
     const auto ts = tx.GetYugenTransfers();
     if (!tx.IsYugenBundle()) {
-        for (const auto& t : ts) { for (const auto& nf : t.nf) bc.nfs.insert(nf); bc.debited += t.TransparentDelta(); }
+        for (const auto& t : ts) {
+            for (const auto& nf : t.nf) bc.nfs.insert(nf);
+            // SPEC-228: the running debit in range (the turnstile's necessary condition; the block is invalid).
+            if (!AddDebit(bc.debited, t.TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");
+        }
         return true;
     }
     std::string err;
     // A refused field (CheckLeafTransferStructure) or a state fault: ConnectBlock reports it.
     if (ts.empty() || !Ensure(pindex->pprev, params, err)) return true;
     const int h = pindex->nHeight;
-    const int act = ActivationHeight(params);
-    const uint64_t cap = ValueCap(h, act);
+    const CAmount cap = PoolCap(params.GetConsensus().vYugenPoolCap, h);   // §13.3.6
     BundleCoins& out = bc.bundles[tx.GetHash()];
     out = BundleCoins();
     out.flags = flags;
@@ -642,11 +645,11 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
             }
         }
         // S3: a deposit that would take B above cap(h) (§13.3.6), B as the earlier transfers left it.
-        if (!skip && t.valueBalance < 0 && g_state.balance - bc.debited - t.TransparentDelta() > (CAmount)cap) skip = true;
+        if (!skip && t.valueBalance < 0 && g_state.balance - bc.debited - t.TransparentDelta() > cap) skip = true;
         out.applied.push_back(!skip);
         out.spent.emplace_back();
         if (skip) continue;
-        bc.debited += t.TransparentDelta();
+        if (!AddDebit(bc.debited, t.TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");   // SPEC-228
         for (const auto& nf : t.nf) bc.nfs.insert(nf);
         if (t.valueBalance >= 0) continue;
         // B6, a deposit: each coin P2PKH or TX_PQPKH (§15.5), the values balancing exactly; then spent.
@@ -824,7 +827,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
                             const BundleCoinsMap& coins)
 {
     const int act = ActivationHeight(params);
-    const uint64_t cap = ValueCap(h, act);   // §13.3.6
+    const CAmount cap = PoolCap(params.GetConsensus().vYugenPoolCap, h);   // §13.3.6
     rec.treeSizeBefore = (h == act ? 0 : 1) + s.cms.size();
     rec.hash = block.GetHash();
     rec.balanceBefore = s.balance;
@@ -887,7 +890,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
                 for (const auto& nf : t.nf) { blockNfs.insert(nf); s.nullifiers.insert(nf); s.nfHeight[nf] = h; rec.nfsAdded.push_back(nf); }
                 for (const auto& cm : t.cm) s.cms.push_back(cm);
                 if (!debit(t.TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");
-                if (t.valueBalance < 0 && s.balance > (CAmount)cap) return state.Error("yugen-bundle-coins: S3 differs");
+                if (t.valueBalance < 0 && s.balance > cap) return state.Error("yugen-bundle-coins: S3 differs");
             }
             if (std::find(applied.begin(), applied.end(), true) == applied.end())
                 return state.DoS(100, false, REJECT_INVALID, "bad-yugen-bundle-none-applied");
@@ -964,7 +967,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
         }
         if (!debit(t->TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");
         // §13.3.6: a deposit that takes B above cap(h) makes the block invalid.
-        if (t->valueBalance < 0 && s.balance > (CAmount)cap) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-value-cap");
+        if (t->valueBalance < 0 && s.balance > cap) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-value-cap");
         if (verify) {
             const CBlockIndex* anchorIndex = pprev->GetAncestor(ha);
             if (!anchorIndex) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-anchor");
@@ -1256,8 +1259,11 @@ void EndDisconnect() { g_tipOverride = nullptr; }
 
 CAmount PoolDebit(const CTransaction& tx)
 {
+    // Saturates one past the money range (a bundle's transfers may sum beyond 64 bits): every caller
+    // tests B - d against [0, MAX_MONEY], which such a sum fails either way.
     CAmount d = 0;
-    for (const auto& t : tx.GetYugenTransfers()) d += t.TransparentDelta();
+    for (const auto& t : tx.GetYugenTransfers())
+        if (!AddDebit(d, t.TransparentDelta())) return d > 0 ? MAX_MONEY + 1 : -MAX_MONEY - 1;
     return d;
 }
 
@@ -1569,7 +1575,7 @@ bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight,
         }
     // §13.3.2: after a reorganisation the pool may no longer hold what the transaction takes.
     CAmount nb = st.balance - PoolDebit(tx);
-    if (!tx.IsYugenBundle() && PoolDebit(tx) < 0 && nb > (CAmount)ValueCap(nextHeight, act)) return true;   // §13.3.6
+    if (!tx.IsYugenBundle() && PoolDebit(tx) < 0 && nb > PoolCap(params.GetConsensus().vYugenPoolCap, nextHeight)) return true;   // §13.3.6
     return nb < 0 || nb > MAX_MONEY;
 }
 
