@@ -127,6 +127,7 @@ private:
     // Information on the current status of the block
     uint64_t nBlockSize;
     uint64_t nYugenProofBytes{0};   // sidecar proof bytes (spec 0.5.1 §16.2 W3)
+    uint64_t nYugenRunBytes{0};     // reserve for the coinbase record run of the selected bundles (review H-2)
     uint64_t nYugenW5{0};           // bundle bytes and proofs (W5)
     CAmount nYugenPoolDebit{0};     // what the template's Yugen transactions take from the pool (§13.3.2)
     uint64_t nBlockTx;

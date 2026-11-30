@@ -1067,7 +1067,11 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "of the named transactions has no room for this coinbase. \"yugen-template-trial-failed: <reason>\" (past Yugen's\n"
             "activation) means the named Yugen transactions fail as one block at height (a refused transfer, a helper fault or\n"
             "timeout, a state error): no coinbase over them is valid; getblocktemplate leaves them out, so ask with the next template.\n"
-            "The coinbase's value is subsidy + fees - yugenwithheld, not subsidy plus getblocktemplate's coinbasetxn fee.\n"
+            "\"fees\" is the named transactions' full mempool fees; the coinbase's value is subsidy + fees - yugenwithheld.\n"
+            "getblocktemplate reports each bundle's fee and its coinbasetxn fee without the skipped transfers' fees, so the\n"
+            "sum of its transaction fees is fees - yugenwithheld. The Yugen transactions are tried in the order of \"txids\"\n"
+            "and their skips (so yugenrun and yugenwithheld) depend on it: the block must keep that order.\n"
+            "\"coinbase-amount-negative: ...\" means the record run and the withheld fees exceed the named transactions' fees.\n"
 
             "\nExamples:\n"
             + HelpExampleCli("getcoinbasetemplatefor", "\"address\" '{\"previousblockhash\":\"hash\",\"txids\":[\"txid\"]}'")
@@ -1195,6 +1199,13 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     }
 
     // ---- 4. No lock held: build the coinbase with the node's own builder (for a Sapling address, the proof). ----
+    // A coinbase never pays a negative amount: refused before the builder is asked for one.
+    {
+        CAmount nOwed = yugenTail.withheldFees;
+        for (const auto& r : yugenTail.run) nOwed += r.first;
+        if (yugenTail.withheldFees < 0 || nOwed < 0 || nOwed > nFees)
+            throw JSONRPCError(RPC_MISC_ERROR, "coinbase-amount-negative: the Yugen record run and withheld fees exceed the fees");
+    }
     CMutableTransaction mtx;
     try {
         mtx = CreateCoinbaseTransaction(chainparams, nFees - yugenTail.withheldFees, minerAddress.value(), nHeight, coinbaseFlags, yugenTail.run);
@@ -1219,6 +1230,8 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     CAmount nFund = 0;
     for (size_t i = fSapling ? 0 : 1; i + nTail < txCoinbase.vout.size(); i++)
         nFund += txCoinbase.vout[i].nValue;
+    if (nAmount < 0)
+        throw JSONRPCError(RPC_MISC_ERROR, "coinbase-amount-negative: the Yugen record run and withheld fees exceed the subsidy and the fees");
     if (nAmount != nSubsidy - nFund + nFees - yugenTail.withheldFees - nRun || nFund < 0 || nFund > nSubsidy)
         throw JSONRPCError(RPC_INTERNAL_ERROR, "coinbase construction failed: outputs do not add up to subsidy plus fees");
 

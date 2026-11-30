@@ -33,7 +33,10 @@ UniValue yugen_getinfo(const UniValue& params, bool fHelp)
             "\nYugen upgrade state: rpcversion, activation height, branch id, whether the next block is under Yugen.\n"
             "\nResult:\n"
             "{ \"rpcversion\": 12, \"active\": bool, \"activation_height\": n (-1 if none), \"branch_id\": n,\n"
-            "  \"network\": n, \"tip_height\": n, \"anchor_window\": 96, \"anchor_grid\": 16, \"pool_cap_zat\": n }\n");
+            "  \"network\": n, \"tip_height\": n, \"anchor_window\": 96, \"anchor_grid\": 16, \"pool_cap_zat\": n,\n"
+            "  \"pool_cap_next_zat\": n }\n"
+            "pool_cap_zat is the pool cap in force at the tip, pool_cap_next_zat the cap for the next block (they differ\n"
+            "only when the next height raises the cap): a deposit in the next block has room pool_cap_next_zat - pool_balance_zat.\n");
     const CChainParams& chainparams = Params();
     const auto& consensus = chainparams.GetConsensus();
     LOCK(cs_main);
@@ -49,6 +52,7 @@ UniValue yugen_getinfo(const UniValue& params, bool fHelp)
     o.pushKV("anchor_grid", 16);
     // §13.3.6: the pool cap in force at the tip (the room left for deposits is pool_cap_zat - pool_balance_zat).
     o.pushKV("pool_cap_zat", yugen::PoolCap(consensus.vYugenPoolCap, std::max(tip, 0)));
+    o.pushKV("pool_cap_next_zat", yugen::PoolCap(consensus.vYugenPoolCap, tip + 1));   // what a deposit in the next block is tested against
     const auto& st = yugen::Current(chainparams);
     if (st.tipHeight >= 0) {
         o.pushKV("tree_size", (int64_t)(1 + st.cms.size()));
