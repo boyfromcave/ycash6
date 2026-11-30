@@ -1352,11 +1352,13 @@ TEST(Yugen, BundleOnceVectors) {
         for (const UniValue& blk : v[i]["chain"].getValues())
             for (const UniValue& t : blk["txids"].getValues())
                 s.blocks[blk["height"].get_int()].transfers.emplace_back(uint256S(t.get_str()), std::vector<unsigned char>());
+        for (auto& rec : s.blocks) yugen::IndexRecord(rec.second);   // as every record of the node's state is
         std::set<uint256> earlier;
         int index = -1;
         const auto& txs = v[i]["block"].getValues();
         for (size_t k = 0; k < txs.size() && index < 0; k++) {
             const uint256 txid = uint256S(txs[k]["txid"].get_str());
+            EXPECT_EQ(yugen::MinedWithin(s, txid, h), yugen::MinedWithinScan(s, txid, h));
             if (txs[k]["bundle"].get_bool() && (earlier.count(txid) || yugen::MinedWithin(s, txid, h))) index = (int)k;
             earlier.insert(txid);
         }
@@ -2480,4 +2482,394 @@ TEST(Yugen, DecodeRecordManyInputsIsFast) {
     b[b.size() - 5] = 1;
     yugen::Transfer e;
     EXPECT_TRUE(decode(b, e, why)) << why;
+}
+
+// ---------------------------------------------------------------- second fix pass (2026-11-30)
+#include "arith_uint256.h"
+#include "crypto/common.h"
+#include "warnings.h"
+
+namespace {
+// The same leaf (same txid, same block hash) with other inline proof bytes: another body.
+CTransaction LeafWithProofs(uint8_t a, uint8_t b, uint8_t fill)
+{
+    CMutableTransaction m(YugenChain::Leaf(a, b));
+    std::fill(m.yugen.proofA.begin(), m.yugen.proofA.end(), fill);
+    std::fill(m.yugen.proofB.begin(), m.yugen.proofB.end(), fill);
+    return CTransaction(m);
+}
+struct Fault { std::string reason; int dos; };
+Fault ConnectFault(YugenChain& c, const CBlock& b, bool justCheck = false)
+{
+    CValidationState st;
+    EXPECT_FALSE(c.Connect(b, justCheck, st));
+    EXPECT_TRUE(st.CorruptionPossible());   // never a verdict
+    Fault f{st.GetRejectReason(), -1};
+    st.IsInvalid(f.dos);
+    return f;
+}
+} // namespace
+
+// A node fault is counted per body: what can make the verifier fail (a leaf's inline proofs, the sidecar) is
+// outside the block hash, so bodies of a peer's making must not use up the tries of the block. Only one body
+// failing HELPER_RETRIES_MAX times pauses requests for the block, for HELPER_GIVEUP_SECONDS.
+TEST(Yugen, NodeFaultsAreCountedPerBody) {
+    YugenChain c("fail");
+    ASSERT_TRUE(c.ConnectSeed());
+    const int64_t t0 = 2000000000;
+    FixedClock::SetGlobal();
+    FixedClock::Instance()->Set(std::chrono::seconds(t0));
+    const CBlock good = YugenChain::Block({LeafWithProofs(40, 41, 0x00)});
+    const uint256 hash = good.GetHash();
+    // Six other bodies of the same block (same hash), each failing once and one of them four times: no pause.
+    for (uint8_t fill = 1; fill <= 6; fill++) {
+        const CBlock bad = YugenChain::Block({LeafWithProofs(40, 41, fill)});
+        ASSERT_EQ(bad.GetHash(), hash);
+        const Fault f = ConnectFault(c, bad);
+        EXPECT_EQ(f.reason, "yugen-verifier-failed");
+        EXPECT_EQ(f.dos, 0);
+    }
+    const CBlock bad1 = YugenChain::Block({LeafWithProofs(40, 41, 1)});
+    EXPECT_EQ(ConnectFault(c, bad1).dos, yugen::HELPER_SAME_BODY_DOS);   // the same body a second time: its sender, once
+    EXPECT_EQ(ConnectFault(c, bad1).dos, 0);
+    EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-failed");    // its fourth failure
+    EXPECT_FALSE(yugen::HelperGaveUp(hash));                             // ten failures of the hash, none a pause
+    EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
+    // A trial (fJustCheck: a template's validity test) counts nothing.
+    for (int i = 0; i < 2 * yugen::HELPER_RETRIES_MAX; i++) {
+        const Fault f = ConnectFault(c, good, true);
+        EXPECT_EQ(f.reason, "yugen-verifier-failed");
+        EXPECT_EQ(f.dos, 0);
+        ConnectFault(c, bad1, true);
+    }
+    EXPECT_FALSE(yugen::HelperGaveUp(hash));
+    EXPECT_EQ(ConnectFault(c, good).dos, 0);                             // this body's first counted failure
+    // The fifth failure of one body pauses the block, and the node's warnings say so.
+    EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-gave-up");
+    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    EXPECT_NE(GetWarnings("rpc").first.find("could not be checked by this node"), std::string::npos);
+    EXPECT_NE(GetWarnings("statusbar").first.find(hash.ToString()), std::string::npos);
+    // The pause ends: the block is requested again, with a new count for that body.
+    FixedClock::Instance()->Set(std::chrono::seconds(t0 + yugen::HELPER_GIVEUP_SECONDS - 1));
+    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    FixedClock::Instance()->Set(std::chrono::seconds(t0 + yugen::HELPER_GIVEUP_SECONDS));
+    EXPECT_FALSE(yugen::HelperGaveUp(hash));
+    EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
+    EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-failed");
+    EXPECT_EQ(ConnectFault(c, bad1).dos, yugen::HELPER_SAME_BODY_DOS);
+    // A pause is lifted, and its warning cleared, when the block connects.
+    for (int i = 0; i < yugen::HELPER_RETRIES_MAX - 2; i++) ConnectFault(c, bad1);
+    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    EXPECT_NE(GetWarnings("rpc").first.find("could not be checked"), std::string::npos);
+    setenv("YUGEN_FAKE_VERIFY", "accept", 1);
+    CValidationState ok;
+    EXPECT_TRUE(c.Connect(good, false, ok)) << ok.GetRejectReason();
+    EXPECT_FALSE(yugen::HelperGaveUp(hash));
+    EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
+    SystemClock::SetGlobal();
+}
+
+// A state fault (the pool state unavailable) takes the same path and scores no one, however often the same
+// body meets it.
+TEST(Yugen, StateFaultScoresNoPeer) {
+    YugenChain c("accept");
+    const CBlock b = YugenChain::Block({YugenChain::Leaf(42, 43)});
+    for (int i = 0; i < 3; i++) {
+        ASSERT_TRUE(c.ConnectSeed());
+        yugen::SetTestEnsureFaults(1);
+        const Fault f = ConnectFault(c, b);
+        EXPECT_EQ(f.reason, "yugen-verifier-failed");
+        EXPECT_EQ(f.dos, 0);
+    }
+    // The supply check's balance read: the TEST-ONLY fault is not consumed by a trial.
+    ASSERT_TRUE(c.ConnectSeed());
+    yugen::SetTestConnectFaults(0, 1);
+    EXPECT_TRUE(yugen::PoolBalanceAfter(&c.i1, Params(), true).has_value());
+    EXPECT_FALSE(yugen::PoolBalanceAfter(&c.i1, Params()).has_value());
+    EXPECT_TRUE(yugen::PoolBalanceAfter(&c.i1, Params()).has_value());
+    yugen::SetTestConnectFaults(0, 0);
+    yugen::SetTestEnsureFaults(0);
+}
+
+// A mempool sweep that meets a state fault judges nothing stale: the cleared state would make every
+// withdrawal look unfunded.
+TEST(Yugen, SweepJudgesNothingOnAStateFault) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    CCoinsViewDummy base;
+    CCoinsViewCache view(&base);
+    CCoinsViewCache* const saved = pcoinsTip;
+    pcoinsTip = &view;
+    const CTransaction w = YugenChain::Leaf(44, 45, 500000);   // a withdrawal: the pool holds nothing
+    EXPECT_TRUE(yugen::StaleInPool(w, YugenChain::ACT + 1, -1, Params(), &c.i1));
+    yugen::SetTestEnsureFaults(1);
+    EXPECT_FALSE(yugen::StaleInPool(w, YugenChain::ACT + 1, -1, Params(), &c.i1));
+    yugen::SetTestEnsureFaults(0);
+    pcoinsTip = saved;
+}
+
+// MinedWithin (rule B1b's lookup) reads each record's txid set; the scan over the transfers it replaced
+// gives the same answer for every txid and height.
+TEST(Yugen, MinedWithinMatchesTheScan) {
+    std::mt19937 rng(234);
+    for (int round = 0; round < 50; round++) {
+        yugen::PoolState s;
+        std::vector<uint256> ids;
+        for (int i = 0; i < 40; i++) ids.push_back(ArithToUint256(arith_uint256(1000 + i)));
+        const int base = 32 + (int)(rng() % 50);
+        for (int h = base; h < base + 260; h++) {
+            if (rng() % 3 == 0) continue;                       // a block without a Yugen transaction has no record
+            yugen::BlockRecord& rec = s.blocks[h];
+            const int n = rng() % 4;
+            for (int k = 0; k < n; k++) {
+                const uint256& id = ids[rng() % ids.size()];
+                for (unsigned r = 0; r <= rng() % 3; r++) rec.transfers.emplace_back(id, std::vector<unsigned char>{(unsigned char)r});
+            }
+            yugen::IndexRecord(rec);
+        }
+        for (int q = 0; q < 2000; q++) {
+            const uint256& id = ids[rng() % ids.size()];
+            const int h = base - 5 + (int)(rng() % 280);
+            ASSERT_EQ(yugen::MinedWithin(s, id, h), yugen::MinedWithinScan(s, id, h)) << round << " " << h;
+        }
+    }
+    // The node's own records are indexed where they enter the state (a block applied, the file loaded):
+    // Yugen.BundleMinedOnce refuses the copy of a connected block's bundle through them.
+}
+
+// Template policy: what a bundle's payee table can add to the coinbase, in bytes as serialized and in
+// legacy signature operations, is bounded by TxRunBytesMax and TxRunSigOpsMax.
+TEST(Yugen, RunReserveBoundsTheCoinbase) {
+    SelectParams(CBaseChainParams::REGTEST);
+    std::vector<CScript> scripts;
+    scripts.push_back(PayTo(1));                                             // P2PKH: one
+    scripts.push_back(CScript() << OP_1 << OP_1 << OP_CHECKMULTISIG);        // bare multisig: twenty (legacy count)
+    CScript many;
+    for (int i = 0; i < 255; i++) many << OP_CHECKSIG;                       // the longest payee script: 255
+    scripts.push_back(many);
+    CScript plain;
+    for (int i = 0; i < 253; i++) plain << OP_NOP;                           // 253 bytes: a 3-byte compact size
+    scripts.push_back(plain);
+    for (int i = 0; i < 300; i++) scripts.push_back(PayTo((uint8_t)(10 + i % 200)) << OP_NOP << CScriptNum(i));   // 304 outputs
+    std::vector<unsigned char> b{yugen::BUNDLE_VERSION, 0x01, 0x02};
+    b.insert(b.end(), 128, 0xaa);
+    b.push_back(scripts.size() & 0xff);
+    b.push_back(scripts.size() >> 8);
+    for (const CScript& s : scripts) { ASSERT_LE(s.size(), 255u); b.push_back((uint8_t)s.size()); b.insert(b.end(), s.begin(), s.end()); }
+    b.insert(b.end(), 40, 0x00);
+    const CTransaction tx(YugenTx(b, 0, 0));
+    ASSERT_TRUE(tx.IsYugenBundle());
+    CMutableTransaction cb;
+    cb.vin.resize(1);
+    cb.vout.push_back(CTxOut(1, PayTo(2)));
+    const size_t before = ::GetSerializeSize(CTransaction(cb), SER_NETWORK, PROTOCOL_VERSION);
+    const unsigned int sigopsBefore = GetLegacySigOpCount(CTransaction(cb));
+    for (const CScript& s : scripts) cb.vout.push_back(CTxOut(1, s));
+    const size_t added = ::GetSerializeSize(CTransaction(cb), SER_NETWORK, PROTOCOL_VERSION) - before;
+    EXPECT_EQ(yugen::TxRunBytesMax(tx), added);                              // exact when every payee is paid
+    EXPECT_EQ(yugen::TxRunSigOpsMax(tx), GetLegacySigOpCount(CTransaction(cb)) - sigopsBefore);
+    EXPECT_EQ(yugen::TxRunSigOpsMax(tx), 1u + 20u + 255u + 300u);
+    EXPECT_EQ(yugen::TxRunBytesMax(YugenChain::Leaf(1, 2)), 0u);
+    EXPECT_EQ(yugen::TxRunSigOpsMax(YugenChain::Leaf(1, 2)), 0u);
+    SelectParams(CBaseChainParams::MAIN);
+}
+
+// §15.6 B1b clause (a) and mutated transaction lists. [cb, X, T, T] has the Merkle root of [cb, X, T]
+// and [cb, T, T, T] that of [cb, T, T]: the block check refuses both as bad-txns-duplicate, body-replaceable
+// (the block hash is not marked failed: [cb, X, T] may be valid), before any Yugen rule. [cb, T, T] is not a
+// mutated list: it reaches B1b, a verdict on the hash (Yugen.BundleMinedOnce).
+TEST(Yugen, MutatedTransactionListIsBodyReplaceable) {
+    YugenChain c("accept");
+    const CTransaction X = YugenChain::Leaf(50, 51);
+    const CTransaction T = AnchoredBundle(c.h0);
+    auto check = [&](const std::vector<CTransaction>& txs) {
+        const CBlock b = YugenChain::Block(txs);
+        CValidationState st;
+        auto verifier = ProofVerifier::Disabled();
+        const bool ok = CheckBlock(b, st, Params(), verifier, false, true, false);
+        return std::make_tuple(ok ? std::string("ok") : st.GetRejectReason(), st.CorruptionPossible(), b.hashMerkleRoot);
+    };
+    const auto xt = check({X, T}), xtt = check({X, T, T}), tt = check({T, T}), ttt = check({T, T, T});
+    EXPECT_EQ(std::get<2>(xtt), std::get<2>(xt));
+    EXPECT_EQ(std::get<2>(ttt), std::get<2>(tt));
+    EXPECT_EQ(std::get<0>(xtt), "bad-txns-duplicate");
+    EXPECT_TRUE(std::get<1>(xtt));
+    EXPECT_EQ(std::get<0>(ttt), "bad-txns-duplicate");
+    EXPECT_TRUE(std::get<1>(ttt));
+    EXPECT_NE(std::get<0>(xt), "bad-txns-duplicate");
+    EXPECT_NE(std::get<0>(tt), "bad-txns-duplicate");     // not flagged: left to B1b
+    bool mutated = true;
+    BlockMerkleRoot(YugenChain::Block({T, T}), &mutated);
+    EXPECT_FALSE(mutated);
+    BlockMerkleRoot(YugenChain::Block({T, X, T}), &mutated);
+    EXPECT_FALSE(mutated);
+}
+
+// §15.6 S2 and B6 by the kind of coin a bundled deposit names (ycashd's behaviour is the rule). Skipped,
+// never a failure of the bundle: an outpoint that is missing, spent or provably unspendable (the coins view
+// never holds an output whose script begins with OP_RETURN or is longer than 10,000 bytes: CCoins::FromTx,
+// and the same for a bundle's record outputs), a coinbase coin of any age, a coin of this block, a coin the
+// YED module tracks. A verdict on the block: any other unspent coin whose script is not P2PKH or the
+// post-quantum key-hash form (bad-yugen-bundle-deposit-coin), tested only once S1, S2 and S3 let the
+// transfer through.
+TEST(Yugen, BundleDepositCoinKinds) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    const GenTransfer w{400000, 3, 4, {{400000, PayTo(3)}}, {}};
+    // A funding transaction as the chain holds it: outputs 0..5 by kind.
+    const std::vector<unsigned char> nops(MAX_SCRIPT_SIZE + 1, OP_NOP);
+    const CScript longest(nops.begin(), nops.end() - 1);   // 10,000 bytes: spendable as far as the view knows
+    const CScript tooLong(nops.begin(), nops.end());       // 10,001 bytes: never enters the view
+    CMutableTransaction fund;
+    fund.vin.resize(1);
+    fund.vin[0].prevout = COutPoint(uint256S("f0"), 0);
+    fund.vout.push_back(CTxOut(2000000, PayTo(1)));                                       // 0 P2PKH
+    fund.vout.push_back(CTxOut(2000000, CScript() << OP_RETURN << std::vector<unsigned char>(20, 1)));   // 1 OP_RETURN
+    fund.vout.push_back(CTxOut(2000000, tooLong));                                        // 2
+    fund.vout.push_back(CTxOut(2000000, longest));                                        // 3
+    fund.vout.push_back(CTxOut(2000000, GetScriptForDestination(CScriptID(PayTo(1)))));   // 4 P2SH
+    fund.vout.push_back(CTxOut(2000000, Shaped()));                                       // 5 a vault-shaped script
+    const CTransaction fundTx(fund);
+    struct Row { const char* what; uint32_t n; bool tracked; const char* fail; bool applied; };
+    const std::vector<Row> rows = {
+        {"P2PKH", 0, false, "", true},
+        {"OP_RETURN output", 1, false, "", false},
+        {"script of 10,001 bytes", 2, false, "", false},
+        {"script of 10,000 bytes", 3, false, "bad-yugen-bundle-deposit-coin", false},
+        {"P2SH", 4, false, "bad-yugen-bundle-deposit-coin", false},
+        {"vault-shaped, tracked by the module", 5, true, "", false},
+        {"vault-shaped, not tracked", 5, false, "bad-yugen-bundle-deposit-coin", false},
+        {"P2PKH, tracked by the module (a token)", 0, true, "", false},
+        {"no such output index", 9, false, "", false},
+    };
+    c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
+    for (const Row& r : rows) {
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        view.ModifyCoins(fundTx.GetHash())->FromTx(fundTx, 1);
+        const COutPoint p(fundTx.GetHash(), r.n);
+        const CCoins* e = view.AccessCoins(p.hash);
+        ASSERT_TRUE(e != nullptr);
+        EXPECT_EQ(e->IsAvailable(1), false) << "the view holds no OP_RETURN output";
+        EXPECT_EQ(e->IsAvailable(2), false) << "nor one with a script longer than 10,000 bytes";
+        EXPECT_EQ(e->IsAvailable(3), true);
+        ModuleHook hook;
+        if (r.tracked) g_tracked.insert(p);
+        const GenTransfer dep{-2000000, 1, 2, {}, {p}};
+        const CTransaction tx = GenBundle(c.h0, {dep, w});
+        yugen::BlockCoins bc;
+        CTxUndo undo; CAmount delta = 0; CValidationState st;
+        st.SetMerkleRootChecked(); st.SetBlockCommitmentsChecked();
+        const bool ok = yugen::ConnectBundleCoins(tx, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st);
+        EXPECT_EQ(ok ? std::string() : st.GetRejectReason(), r.fail) << r.what;
+        if (!ok) {
+            int dos = 0;
+            EXPECT_TRUE(st.IsInvalid(dos)) << r.what;
+            EXPECT_EQ(dos, 100) << r.what;
+            EXPECT_FALSE(st.CorruptionPossible()) << r.what;   // a verdict on the block
+            continue;
+        }
+        EXPECT_EQ(bc.bundles[tx.GetHash()].applied, std::vector<bool>({r.applied, true})) << r.what;
+        EXPECT_EQ(bc.skippedFees > 0, !r.applied) << r.what;
+    }
+    // S3 before B6's script test: a P2SH deposit that the cap skips is a skip, not a verdict.
+    {
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        view.ModifyCoins(fundTx.GetHash())->FromTx(fundTx, 1);
+        UpdateRegtestYugenPoolCap({{0, 1000000}});
+        const GenTransfer dep{-2000000, 1, 2, {}, {COutPoint(fundTx.GetHash(), 4)}};
+        const CTransaction tx = GenBundle(c.h0, {dep, w});
+        yugen::BlockCoins bc;
+        CTxUndo undo; CAmount delta = 0; CValidationState st;
+        EXPECT_TRUE(yugen::ConnectBundleCoins(tx, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st)) << st.GetRejectReason();
+        EXPECT_EQ(bc.bundles[tx.GetHash()].applied, std::vector<bool>({false, true}));
+        UpdateRegtestYugenPoolCap({{0, yugen::POOL_CAP_ACTIVATION}});
+    }
+    // A coinbase coin, immature or mature: skipped (Yugen.BundleImmatureCoinbaseDeposit, .BundleCoinbaseDepositSkipped).
+    for (int height : {YugenChain::ACT, 1}) {
+        const GenCoin cb{COutPoint(uint256S("cb1"), 0), CoinState::COINBASE, 2000000};
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        PutCoin(view, cb);
+        view.ModifyCoins(cb.p.hash)->nHeight = height;
+        const CTransaction tx = GenBundle(c.h0, {GenTransfer{-2000000, 1, 2, {}, {cb.p}}, w});
+        yugen::BlockCoins bc;
+        CTxUndo undo; CAmount delta = 0; CValidationState st;
+        ASSERT_TRUE(yugen::ConnectBundleCoins(tx, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st)) << st.GetRejectReason();
+        EXPECT_EQ(bc.bundles[tx.GetHash()].applied, std::vector<bool>({false, true})) << height;
+    }
+    // A record output of an earlier bundle: an OP_RETURN one never enters the view, so a later deposit that
+    // names it is skipped; the P2PKH one beside it deposits.
+    {
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        const CScript data = CScript() << OP_RETURN << std::vector<unsigned char>(8, 7);
+        const GenTransfer w2{900000, 5, 6, {{400000, data}, {500000, PayTo(1)}}, {}};
+        const CTransaction first = GenBundle(c.h0, {w2});
+        {
+            yugen::BlockCoins bc;
+            CTxUndo undo; CAmount delta = 0; CValidationState st;
+            ASSERT_TRUE(yugen::ConnectBundleCoins(first, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st)) << st.GetRejectReason();
+            EXPECT_EQ(delta, 900000);                              // counted as transparent value, as any OP_RETURN output's is
+        }
+        const CCoins* outs = view.AccessCoins(first.GetHash());
+        ASSERT_TRUE(outs != nullptr);
+        EXPECT_FALSE(outs->IsAvailable(0));
+        EXPECT_TRUE(outs->IsAvailable(1));
+        view.ModifyCoins(first.GetHash())->nHeight = YugenChain::ACT;   // as if mined in the block before
+        for (uint32_t n : {0u, 1u}) {
+            CCoinsViewCache v2(&view);
+            const GenTransfer dep{n == 0 ? -400000 : -500000, 7, 8, {}, {COutPoint(first.GetHash(), n)}};
+            const CTransaction tx = GenBundle(c.h0, {dep, w});
+            yugen::BlockCoins bc;
+            CTxUndo undo; CAmount delta = 0; CValidationState st;
+            ASSERT_TRUE(yugen::ConnectBundleCoins(tx, v2, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st)) << st.GetRejectReason();
+            EXPECT_EQ(bc.bundles[tx.GetHash()].applied, std::vector<bool>({n == 1, true})) << n;
+        }
+    }
+}
+
+// The state file's format number tells the rules it was written under: another number under a sound
+// checksum is another release's file, under a failing one the file is damaged; either is refused at start
+// (init.cpp) unless the chain is validated again, and then set aside.
+TEST(Yugen, StaleStateFileIsToldApart) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    ASSERT_TRUE(yugen::Flush());
+    const fs::path path = GetDataDir() / "yugen" / "state.dat";
+    ASSERT_TRUE(fs::exists(path)) << path.string();
+    EXPECT_FALSE(yugen::StaleStateFile().has_value());
+    std::vector<unsigned char> body;
+    {
+        std::ifstream in(path.string(), std::ios::binary);
+        body.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    ASSERT_GT(body.size(), 40u);
+    EXPECT_EQ(ReadLE32(body.data() + 4), yugen::StateFileVersion());
+    auto write = [&](uint32_t version, bool resum) {
+        std::vector<unsigned char> b = body;
+        WriteLE32(b.data() + 4, version);
+        if (resum) {
+            const uint256 sum = Hash(b.begin(), b.end() - 32);
+            memcpy(b.data() + b.size() - 32, sum.begin(), 32);
+        }
+        std::ofstream out(path.string(), std::ios::binary | std::ios::trunc);
+        out.write((const char*)b.data(), b.size());
+    };
+    for (uint32_t v : {1u, 7u, yugen::StateFileVersion() + 1}) {   // beta4's, the builds before rule B1b, a later release's
+        write(v, true);
+        const auto stale = yugen::StaleStateFile();
+        ASSERT_TRUE(stale.has_value()) << v;
+        EXPECT_EQ(stale->version, v);
+        EXPECT_FALSE(stale->damaged);
+    }
+    write(yugen::StateFileVersion() ^ 0x100, false);                // a flipped bit in the number
+    const auto damaged = yugen::StaleStateFile();
+    ASSERT_TRUE(damaged.has_value());
+    EXPECT_TRUE(damaged->damaged);
+    EXPECT_TRUE(yugen::SetStaleStateFileAside());
+    EXPECT_FALSE(fs::exists(path));
+    EXPECT_TRUE(fs::exists(path.string() + ".stale"));
+    EXPECT_FALSE(yugen::StaleStateFile().has_value());
 }

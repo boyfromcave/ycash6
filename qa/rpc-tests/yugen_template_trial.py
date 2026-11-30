@@ -15,13 +15,20 @@ deposit rule read).
   yugenwithheld; the block mined from the template is accepted on both nodes, that coin stays unspent, and
   the coinbase claims exactly subsidy + fees - yugenwithheld, as getcoinbasetemplatefor said;
 - T-2, a helper fault: while A and B are pooled node 0's helper fails every request with an applied mask (the
-  trial's for the bundle with the skipped deposit); getblocktemplate leaves both out, and getcoinbasetemplatefor naming them answers -1
-  yugen-template-trial-failed: <reason>;
+  trial's for the bundle with the skipped deposit); getblocktemplate leaves out the bundle the trial failed at
+  and keeps the other, and getcoinbasetemplatefor naming both answers -1 yugen-template-trial-failed: <reason>;
 - T-2, a bundle left with nothing applied: two pooled one-deposit bundles (1.5 YEC each) that fit alone but not
   together; getcoinbasetemplatefor naming both answers yugen-template-trial-failed: bad-yugen-bundle-none-applied,
   and the mined block holds exactly one of them (the refused one left out, the trial run again);
 - after each of those blocks, getblockchaininfo's chainSupply equals the sum of its valuePools, the yugen pool
   included (ZIP 209 on).
+
+- the record run's signature operations: the template reserves the legacy sigops of a bundle's payee scripts
+  as it reserves the run's bytes: a bundle with one P2PKH payee and six ordinary transactions that fill the
+  block to one sigop below the limit never share a template;
+- a failed validity test (TEST ONLY, -yugentestfault=template:<n>): the template leaves out one Yugen
+  transaction, then half of the rest, never all of them at once; what it left out is not selected again until
+  the tip moves, and is mined in the block after.
 
     BITCOIND=<ycashd> ../.venv/bin/python -u qa/rpc-tests/yugen_template_trial.py --srcdir=<src> --tmpdir=<dir>
 """
@@ -34,7 +41,7 @@ from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import CTransaction, CTxOut
-from test_framework.util import assert_equal, connect_nodes_bi, start_nodes, sync_blocks, sync_mempools
+from test_framework.util import assert_equal, connect_nodes_bi, start_node, start_nodes, stop_node, sync_blocks, sync_mempools
 
 from test_framework.vault import ecdsa_sign_der
 
@@ -71,6 +78,7 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
             f.write('#!/bin/sh\n' + body + 'exec "%s" "$@"\n' % HELPER)
         os.chmod(path, 0o755)
         args0 = [a for a in CAP_ARGS if not a.startswith('-yugenverifier=')] + ['-yugenverifier=' + path]
+        self.args0 = args0
         self.nodes = start_nodes(2, self.options.tmpdir, [args0, CAP_ARGS])
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
@@ -82,6 +90,37 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
         records = [self.deposit_record(coin, value, change)] + [{'vb': a, 'vout': vout([(a, s)])} for a, s in withdrawals]
         b, pa, pb = self.signed_bundle(node, coin, value, records, seed)
         return coin, bundle_tx(b), [pa, pb]
+
+    def plain_bundle(self, node, seed, payee):
+        """A bundle of two fresh transfers (no record), its root's slot A paid to `payee`: (tx hex, proofs)."""
+        h = node.getblockcount() + 1
+        ha = (h - 1) // 16 * 16
+        anchor = node.yugen_getanchor(ha)
+        req = {'anchor': {'slot': (ha // 16) & 0xff, 'anchor_root': anchor['root'], 'reg_root': self.reg,
+                          'block_hash': anchor['block_hash']},
+               'n': 2, 'seed': seed, 'payee': payee.hex(), 'branch_id': YUGEN_BRANCH_ID, 'network': 2,
+               'height': h, 'activation': 32}
+        path = os.path.join(self.options.tmpdir, 'tb-plain.json')
+        with open(path, 'w') as f:
+            json.dump(req, f)
+        b, pa, pb = self.helper('testbundle', path).split()[:3]
+        return bundle_tx(bytes.fromhex(b)), [pa, pb]
+
+    def log_count(self, text):
+        with open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')) as f:
+            return f.read().count(text)
+
+    def template_ids(self, node):
+        """A fresh template (getblocktemplate keeps its last one for 5 s while the pool is unchanged)."""
+        for _ in range(120):   # after a restart the wallet may still be catching up with its own spends
+            try:
+                node.sendtoaddress(node.getnewaddress(), 1)
+                break
+            except JSONRPCException:
+                time.sleep(0.5)
+        time.sleep(6)
+        gbt = node.getblocktemplate()
+        return gbt, [t['hash'] for t in gbt['transactions']]
 
     def cbt(self, node, gbt, txids=None):
         try:
@@ -129,7 +168,8 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
             os.remove(self.fault)
         n0.sendtoaddress(n0.getnewaddress(), 1)
         time.sleep(6)
-        self.check('helper fault: getblocktemplate leaves both bundles out', a not in ids and b not in ids, str(ids))
+        self.check('helper fault: getblocktemplate leaves out the bundle the trial failed at and keeps the other',
+                   (a in ids) != (b in ids), str(ids))
         self.check('helper fault: getcoinbasetemplatefor answers -1 yugen-template-trial-failed',
                    err is not None and err['code'] == -1 and err['message'].startswith('yugen-template-trial-failed: '),
                    str(err or r))
@@ -270,6 +310,93 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
             sync_blocks([n0, n1], timeout=120)
             self.check('H-2: the rest is mined in the next block', n0.getrawmempool() == [])
             self.check_supply('H-2')
+
+        # ---- second fix pass: the record run's sigops are reserved (review M-2) ----
+        # A payee script is P2SH, P2PKH or a post-quantum key hash (the helper refuses any other), so one
+        # payee counts one legacy sigop and the review's case needs a bundle of 101 paid P2PKH payees, which
+        # the test helper cannot build. Here the reserve itself is observed, at the limit: the bundle's one
+        # P2PKH payee reserves one sigop, and six ordinary transactions of 19,899 sigops fill the block to one
+        # below the limit (100 are reserved for the coinbase). Without the reserve all seven are selected;
+        # with it the bundle and the six never share a template.
+        n0.generate(1)
+        sync_blocks([n0, n1])
+        txS, prS = self.plain_bundle(n0, 86, payee)
+        sig = n0.submitbundle({'tx': txS, 'proofs': prS})['txid']
+        utxos = [u for u in n0.listunspent() if u['amount'] >= 1 and u['spendable']][:10]
+        assert len(utxos) == 10, len(utxos)
+
+        def raw_tx(u, script, fee):
+            raw = n0.createrawtransaction([{'txid': u['txid'], 'vout': u['vout']}], {n0.getnewaddress(): 1})
+            tx = CTransaction()
+            tx.deserialize(BytesIO(bytes.fromhex(raw)))
+            tx.vout = [CTxOut(int((u['amount'] - fee) * COIN), script)]
+            signed = n0.signrawtransaction(tx.serialize().hex())
+            assert signed['complete'], signed
+            return n0.sendrawtransaction(signed['hex'], True)
+
+        filler = [raw_tx(u, bytes([0xac]) * k, Decimal('0.01')) for u, k in zip(utxos, [3317] * 5 + [3314])]
+        failures = self.log_count('TestNewBlockAtTipValidity failed')
+        for attempt in range(4):
+            time.sleep(6)
+            try:
+                gbt = n0.getblocktemplate()
+                ids = [t['hash'] for t in gbt['transactions']]
+                err = None
+            except JSONRPCException as e:
+                gbt, ids, err = None, [], e.error['message']
+            if err is not None or sig in ids:
+                break
+            raw_tx(utxos[6 + attempt], bytes([0x51]), Decimal('0.001'))   # no sigop: a new draw, the count unchanged
+        sigops = (gbt['coinbasetxn']['sigops'] + sum(t['sigops'] for t in gbt['transactions'])) if gbt else -1
+        nfill = len([t for t in filler if t in ids])
+        self.check('sigops: the template with the bundle holds five of the six filler transactions, and at most 20,000 sigops',
+                   err is None and sig in ids and nfill == 5 and sigops <= 20000,
+                   str(err or (sig in ids, nfill, sigops, gbt['coinbasetxn']['sigops'])))
+        try:
+            tip = n0.generate(1)[0]
+            ok = True
+        except JSONRPCException as e:
+            ok, tip = False, e.error['message']
+        self.check('sigops: the block mined from such a template is valid', ok, str(tip))
+        if ok:
+            sync_blocks([n0, n1], timeout=120)
+            txs = n0.getblock(tip)['tx']
+            self.check('sigops: accepted on both nodes; the bundle and all six filler never share a block',
+                       n1.getbestblockhash() == tip and not (sig in txs and all(t in txs for t in filler)), str(len(txs)))
+            n0.generate(1)
+            sync_blocks([n0, n1], timeout=120)
+            self.check('sigops: the rest is mined in the next block', n0.getrawmempool() == [])
+            self.check('sigops: no template of these failed its validity test',
+                       self.log_count('TestNewBlockAtTipValidity failed') == failures)
+            self.check_supply('sigops')
+
+        # ---- second fix pass: a failed validity test leaves out a culprit, not every Yugen transaction ----
+        for faults, kept in ((1, 2), (2, 1)):
+            stop_node(n0, 0)
+            self.nodes[0] = n0 = start_node(0, self.options.tmpdir, self.args0 + ['-yugentestfault=template:%d' % faults])
+            connect_nodes_bi(self.nodes, 0, 1)
+            sync_blocks([n0, n1])
+            pool = []
+            for k in range(3):
+                txK, prK = self.plain_bundle(n0, 100 + 10 * faults + k, payee)
+                pool.append(n0.submitbundle({'tx': txK, 'proofs': prK})['txid'])
+            gbt, ids = self.template_ids(n0)
+            first = [t for t in pool if t in ids]
+            self.check('%d failed validity test(s): the template keeps %d of the three bundles' % (faults, kept),
+                       len(first) == kept and self.log_count('yugen-test-template-fault') >= faults, str(first))
+            gbt, ids = self.template_ids(n0)
+            self.check('%d: the next template of the same tip holds the same bundles (what was left out is remembered)' % faults,
+                       [t for t in pool if t in ids] == first, str(ids))
+            tip = n0.generate(1)[0]
+            txs = n0.getblock(tip)['tx']
+            self.check('%d: the block holds them, and the pool the ones left out' % faults,
+                       [t for t in pool if t in txs] == first and
+                       sorted(t for t in pool if t in n0.getrawmempool()) == sorted(t for t in pool if t not in first), str(len(txs)))
+            tip = n0.generate(1)[0]
+            self.check('%d: the tip moved: the ones left out are mined in the next block' % faults,
+                       all(t in n0.getblock(tip)['tx'] for t in pool if t not in first) and n0.getrawmempool() == [])
+            sync_blocks([n0, n1], timeout=120)
+            self.check_supply('culprit drop (%d)' % faults)
 
         bad = [n for n, ok in self.results if not ok]
         assert not bad, bad

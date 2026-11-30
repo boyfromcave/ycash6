@@ -22,6 +22,9 @@ the block after X) and TEST-ONLY FAULTS (-yugentestfault). One node; the blocks 
   height.
 - A block whose coinbase claims too much (bad-cb-amount) is refused after its Yugen transfers were applied:
   the pool state is taken back at once, and the same bundle then connects in a correct block.
+- A mutated transaction list. [coinbase, X, T, T] has the Merkle root, so the block hash, of [coinbase, X, T]:
+  the block check refuses it bad-txns-duplicate before any Yugen rule, body-replaceable (the hash is not
+  marked invalid), and the three-transaction body of the same hash then connects.
 - Node faults (the pool state unavailable where a bundle's coins are decided, and where the chain supply
   check reads the pool balance): the block is not connected and not marked invalid; submitted again it
   connects. One path: the accounting of a verifier failure (yugen-verifier-failed).
@@ -94,6 +97,39 @@ class YugenBundleOnceTest(YugenBundleVbModuleTest):
         out = hdr.serialize() + compact(1 + copies) + cb + tx * copies + sidecar
         hdr.rehash()
         return out.hex(), hdr.hash
+
+    def shape_blocks(self, node, bundle_hex, proofs):
+        """One solved header and two bodies under it: [coinbase, X, T, T] and [coinbase, X, T] (X the ordinary
+        transaction of the block this starts from). The two lists have one Merkle root, so one block hash."""
+        for _ in range(120):
+            try:
+                node.sendtoaddress(node.getnewaddress(), 0.01)
+                break
+            except JSONRPCException:
+                time.sleep(0.5)
+        h = node.generate(1)[0]
+        first = bytes.fromhex(node.getrawtransaction(node.getblock(h)['tx'][1]))
+        raw = bytes.fromhex(node.getblock(h, 0))
+        node.invalidateblock(h)
+        hdr = CBlockHeader()
+        hdr.deserialize(BytesIO(raw))
+        body = raw[len(hdr.serialize()):]
+        ntx, i = read_compact(body, 0)
+        assert ntx == 2, ntx
+        rest = body[i:]
+        cb = rest[:rest.index(first)]
+        tx = bytes.fromhex(bundle_hex)
+        root = merkle_root([dsha(cb), dsha(first), dsha(tx)])
+        assert root == merkle_root([dsha(cb), dsha(first), dsha(tx), dsha(tx)])
+        hdr.hashMerkleRoot = int.from_bytes(root, 'little')
+        hdr.sha256 = None
+        self.solve(hdr)
+        sidecar = compact(1) + dsha(tx)
+        sidecar += compact(len(proofs)) + b''.join(compact(len(p)) + p for p in (bytes.fromhex(x) for x in proofs))
+        mutated = hdr.serialize() + compact(4) + cb + first + tx * 2 + sidecar
+        valid = hdr.serialize() + compact(3) + cb + first + tx + sidecar
+        hdr.rehash()
+        return mutated.hex(), valid.hex(), hdr.hash
 
     def status(self, node, block_hash):
         st = [t['status'] for t in node.getchaintips() if t['hash'] == block_hash]
@@ -196,6 +232,20 @@ class YugenBundleOnceTest(YugenBundleVbModuleTest):
         self.check('the same bundle then connects in a correct block, applied once',
                    n0.getbestblockhash() == bgood and
                    n0.yugen_getinfo()['pool_balance_zat'] == before['pool_balance_zat'] - 50000000 - FEE, str(r))
+        self.flush_pool(n0)
+
+        # ---- a mutated transaction list: the Merkle guard answers before B1b, and never for the block hash ----
+        b0 = n0.yugen_getinfo()['pool_balance_zat']
+        T5, q5 = self.withdrawals(n0, [5000000], 99)
+        mutated, valid, bm = self.shape_blocks(n0, T5, q5)
+        r = n0.submitblock(mutated)
+        self.check('[coinbase, X, T, T] (the Merkle root of [coinbase, X, T]) is refused bad-txns-duplicate, its hash not marked invalid',
+                   'bad-txns-duplicate' in str(r) and n0.getbestblockhash() != bm and self.status(n0, bm) != 'invalid' and
+                   n0.yugen_getinfo()['pool_balance_zat'] == b0, str((r, self.status(n0, bm))))
+        r = n0.submitblock(valid)
+        self.check('[coinbase, X, T] of the same block hash then connects',
+                   n0.getbestblockhash() == bm and n0.yugen_getinfo()['pool_balance_zat'] == b0 - 5000000 - FEE,
+                   str((r, self.status(n0, bm))))
         self.flush_pool(n0)
 
         # ---- node faults: never a verdict, one path ----

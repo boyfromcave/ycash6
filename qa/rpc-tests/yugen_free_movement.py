@@ -39,7 +39,8 @@ from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import (
-    assert_equal, assert_start_raises_init_error, connect_nodes_bi, start_node, start_nodes, stop_node, sync_blocks,
+    assert_equal, assert_start_raises_init_error, bitcoind_processes, connect_nodes_bi, start_node, start_nodes,
+    stop_node, sync_blocks,
     wait_and_assert_operationid_status,
 )
 from test_framework.vault import ecdsa_sign_der
@@ -188,13 +189,29 @@ class YugenFreeMovementTest(YugenBundleVbTest):
         path = os.path.join(self.options.tmpdir, 'node1', 'regtest', 'yugen', 'state.dat')
         with open(path, 'rb') as f:
             body = f.read()[:-32]
-        assert_equal(int.from_bytes(body[4:8], 'little'), 7)
-        body = body[:4] + (1).to_bytes(4, 'little') + body[8:]   # as 6.23.0-beta4 wrote it, checksum redone
+        assert_equal(int.from_bytes(body[4:8], 'little'), 8)
+        stale = body[:4] + (1).to_bytes(4, 'little') + body[8:]   # as 6.23.0-beta4 wrote it, checksum redone
         with open(path, 'wb') as f:
-            f.write(body + hashlib.sha256(hashlib.sha256(body).digest()).digest())
+            f.write(stale + hashlib.sha256(hashlib.sha256(stale).digest()).digest())
         assert_start_raises_init_error(1, self.options.tmpdir, CAP_ARGS, 'was written under other Yugen rules')
         self.check('a version 1 state file: the node refuses to start', True)
+        with open(path, 'wb') as f:                               # the builds before rule B1b wrote 7
+            f.write(body[:4] + (7).to_bytes(4, 'little') + body[8:] + bytes(32))
+        assert_start_raises_init_error(1, self.options.tmpdir, CAP_ARGS, 'is damaged')
+        self.check('a state file whose format number and checksum are both off: refused as damaged', True)
+        with open(path, 'wb') as f:
+            f.write(stale + hashlib.sha256(hashlib.sha256(stale).digest()).digest())
+        # -reindex is accepted and the file set aside at once: the reindex, killed before it wrote a state file
+        # of its own and resumed without the option, is not refused on it.
         self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS + ['-reindex'])
+        self.check('-reindex: the stale file is set aside (state.dat.stale)', os.path.exists(path + '.stale'))
+        bitcoind_processes[1].kill()
+        bitcoind_processes[1].wait()
+        del bitcoind_processes[1]
+        self.check('killed during the reindex: no stale state file is left in place',
+                   not os.path.exists(path) or int.from_bytes(open(path, 'rb').read()[4:8], 'little') == 8)
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS)
+        self.check('the resumed start (without -reindex) is not refused', True)
         for _ in range(240):
             if n1.getblockcount() >= height:
                 break
@@ -205,7 +222,7 @@ class YugenFreeMovementTest(YugenBundleVbTest):
                    all(got[k] == want[k] for k in ('pool_balance_zat', 'root', 'tree_size', 'pool_cap_zat')), str((want, got)))
         stop_node(n1, 1)
         with open(path, 'rb') as f:
-            self.check('the state file is written again in this release\'s format', int.from_bytes(f.read()[4:8], 'little') == 7)
+            self.check('the state file is written again in this release\'s format', int.from_bytes(f.read()[4:8], 'little') == 8)
         self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks([n0, n1])
