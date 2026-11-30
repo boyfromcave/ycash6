@@ -206,3 +206,55 @@ fn delete() {
     // Deleting from full tree of 9 height would result in cascade deleting of 10 nodes
     assert_eq!(result.count, 10);
 }
+
+// Yugen (0x59474e30) activates without NU5, so ConnectBlock builds V1 leaves in its epoch and the
+// history tree must hash them as V1, as for Vault. A V2 tree over the same leaves (zero Orchard
+// fields) commits to a different root, which other implementations reject at Yugen+1.
+#[test]
+fn yugen_epoch_is_v1() {
+    use zcash_history::{Tree, Version, V2};
+
+    const YUGEN: u32 = 0x5947_4e30;
+    let leaf = |h: u64| NodeData {
+        consensus_branch_id: YUGEN,
+        subtree_commitment: [h as u8; 32],
+        start_time: 1000 + h as u32,
+        end_time: 1000 + h as u32,
+        start_target: 0x200f_0f0f,
+        end_target: 0x200f_0f0f,
+        start_sapling_root: [7u8; 32],
+        end_sapling_root: [7u8; 32],
+        subtree_total_work: Default::default(),
+        start_height: h,
+        end_height: h,
+        sapling_tx: 0,
+    };
+    let (leaf0, leaf1) = (leaf(32), leaf(33));
+
+    let mut peak = [0u8; zcash_history::MAX_ENTRY_SIZE];
+    Entry::<V1>::new_leaf(leaf0.clone())
+        .write(&mut &mut peak[..])
+        .unwrap();
+    let mut new_node = [0u8; zcash_history::MAX_NODE_DATA_SIZE];
+    leaf1.write(&mut &mut new_node[..]).unwrap();
+    let mut buf_ret = vec![[0; zcash_history::MAX_NODE_DATA_SIZE]; 32];
+    let effect = mmr_append(YUGEN, 1, &[0], &[peak], &new_node, &mut buf_ret).unwrap();
+    assert_eq!(effect.count, 2);
+
+    // The same two leaves, hashed independently as a V1 tree.
+    let mut v1 = Tree::<V1>::new(1, vec![(0, Entry::new_leaf(leaf0.clone()))], vec![]);
+    v1.append_leaf(leaf1.clone()).unwrap();
+    let v1_root = V1::hash(v1.root_node().unwrap().data());
+    assert_eq!(effect.root, v1_root);
+
+    // And as a V2 tree, reading the zero-padded V1 leaf bytes as V2 (zero Orchard fields): a
+    // different root, so the assertion above tells the two apart.
+    let as_v2 = |l: &NodeData| {
+        let mut b = [0u8; zcash_history::MAX_NODE_DATA_SIZE];
+        l.write(&mut &mut b[..]).unwrap();
+        V2::from_bytes(YUGEN, &b[..]).unwrap()
+    };
+    let mut v2 = Tree::<V2>::new(1, vec![(0, Entry::new_leaf(as_v2(&leaf0)))], vec![]);
+    v2.append_leaf(as_v2(&leaf1)).unwrap();
+    assert_ne!(effect.root, V2::hash(v2.root_node().unwrap().data()));
+}

@@ -10,14 +10,22 @@ Yugen activation on regtest (doc/yugen-node.md: activation).
 - With Vault at 16 and Yugen at 32: yugen_getinfo reports rpcversion 12, branch id 0x59474e30 and
   "active" for the next block from height 31; getblockchaininfo shows Yugen pending, then active,
   and the chain tip's consensus branch is 59474e30 from height 32.
+- The chain history tree stays V1 (ZIP 221, no Orchard fields) in the Vault and Yugen epochs, since
+  neither activates NU5: hashBlockCommitments of blocks 17..35 equals the V1 root computed here.
 """
 
 
+from io import BytesIO
+
+from test_framework.flyclient import ZcashMMRNode, append, make_root_commitment
+from test_framework.mininode import CBlockHeader
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     VAULT_BRANCH_ID,
     assert_equal,
     assert_start_raises_init_error,
+    bytes_to_hex_str,
+    hex_str_to_bytes,
     nuparams,
     start_nodes,
     stop_nodes,
@@ -73,6 +81,25 @@ class YugenActivationTest(BitcoinTestFramework):
         assert_equal(info['tree_size'], 1)
         assert_equal(node.yugen_getanchor(YUGEN_H)['root'], info['root'])
         assert_equal(node.yugen_getblockdata(YUGEN_H)['transfers'], [])
+
+        # Chain history (ZIP 221): V1 leaves in both epochs. Block 32 commits to the Vault epoch's
+        # tree (blocks 16..31); block 33 to the one-leaf Yugen tree, 34 and 35 to two and three leaves.
+        node.generate(3)
+        def leaf(h, branch):
+            blk = node.getblock(str(h))
+            assert_equal(len(blk['tx']), 1)
+            header = CBlockHeader()
+            header.deserialize(BytesIO(hex_str_to_bytes(node.getblock(str(h), 0))))
+            sapling_root = hex_str_to_bytes(blk['finalsaplingroot'])[::-1]
+            return ZcashMMRNode.from_block(header, h, sapling_root, 0, branch)
+        def check_epoch(first, last, branch):
+            root = None
+            for h in range(first, last):
+                root = leaf(h, branch) if root is None else append(root, leaf(h, branch))
+                assert_equal(node.getblock(str(h + 1))['blockcommitments'],
+                             bytes_to_hex_str(make_root_commitment(root)[::-1]), 'block %d' % (h + 1))
+        check_epoch(VAULT_H, YUGEN_H, VAULT_BRANCH_ID)
+        check_epoch(YUGEN_H, YUGEN_H + 3, YUGEN_BRANCH_ID)
 
         # Yugen without Vault at or below it is refused.
         stop_nodes(self.nodes)
