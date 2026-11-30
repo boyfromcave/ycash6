@@ -92,13 +92,16 @@ Node and RPC changes
   the errors `yugen-template-trial-failed: <reason>` and `coinbase-amount-negative: ...`.
 - `getblocktemplate` never claims the fees of skipped bundled transfers, reports a bundle's fee and
   `coinbasetxn.fee` without them, leaves out Yugen transactions whose trial as one block fails,
-  reserves room for the coinbase's record run, and builds the template again without its Yugen
-  transactions rather than fail. `getblock`'s `blockfee` leaves out skipped transfers' fees.
+  reserves room and signature operations for the coinbase's record run, and when a finished template
+  fails its validity test builds it again without the likely cause (the bundle selected last, then
+  half of the remaining Yugen transactions), not without every Yugen transaction. `getblock`'s `blockfee` leaves out skipped transfers' fees.
 - The mempool drops a bundle with a deposit the pool cap would skip at the tip, and templates never
   select one.
 - A pool state that cannot be read while a block connects is a retriable node fault, never a
   verdict on the block and never a skipped supply check; all node faults take one path
-  (`yugen-verifier-failed`, at most five tries per block until a restart).
+  (`yugen-verifier-failed`). Faults are counted per block body (the proofs lie outside the block
+  hash): one body failing five times pauses requests for the block for ten minutes, shown in the
+  node's warnings (`getinfo` `errors`, `getnetworkinfo` `warnings`); a state fault scores no peer.
 - A block refused after its Yugen transfers were applied (for example `bad-cb-amount`) leaves the
   pool state at its parent at once.
 - `rpcversion` is unchanged.
@@ -133,6 +136,11 @@ Known limits
    same transparent address); the wallet must build the Sapling leg again from the new output.
 5. **`rpcversion` did not move** with the RPC additions of this release; clients detect them by
    the fields' presence until the release step decides the constant.
-6. **The spec pin.** The helper sources and CI's vector files are pinned at yugen-spec 0.5.5; the
+6. **A skipped bundled deposit stays pending.** A bundled deposit that was skipped stays pending
+   until its expiry height or until one of its input coins is spent; wallets must not retry with
+   other coins before then. Rule B1b keeps the bundle that carried it from being mined again, but
+   the same signed deposit record can be placed in another bundle, by the host or by anyone who
+   holds the record, and applied until its expiry (its anchor height + 96).
+7. **The spec pin.** The helper sources and CI's vector files are pinned at yugen-spec 0.5.5; the
    0.6.0 vectors (`pool-cap`, `bundle-once`) are read once the pin moves to the published 0.6.0.
 

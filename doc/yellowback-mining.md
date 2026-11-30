@@ -421,15 +421,21 @@ in it is the block's to claim:
   way: Yugen fees are ordinary fees, with no output of their own and no lock.
 - **A failed trial.** The node tries the template's Yugen transactions as one block before building the
   coinbase. If that fails, `getblocktemplate` leaves out a transaction the trial refused (with every
-  template transaction spending from it) and tries again, or, for a helper fault, a timeout or a state
-  error, leaves out every Yugen transaction. `getcoinbasetemplatefor` answers
+  template transaction spending from it) and tries again; for a helper fault, a timeout or a state
+  error it leaves out the transaction the trial was at, and for a refusal of the block as a whole the
+  bundle selected last, twice at most, and only then every Yugen transaction. `getcoinbasetemplatefor` answers
   `yugen-template-trial-failed: <reason>` for such a set (the error table above), and
   `coinbase-amount-negative: ...` if the record run and the withheld fees exceed the named fees.
-- **Size.** The record run is part of the coinbase and can be large (9 bytes and a script per paid
-  prover, up to 5,460). The node reserves it when it selects a bundle and counts it, with the bundle's
-  proofs, against the block size and weight of everything selected after; if the finished block still
-  fails its validity test, the template is built again without its Yugen transactions rather than
-  refused.
+- **Size and signature operations.** The record run is part of the coinbase and can be large (9 bytes
+  and a script per paid prover, up to 5,460), and its outputs count legacy signature operations
+  against the block's 20,000 as any coinbase output does. The node reserves both when it selects a
+  bundle (upper bounds from the bundle's payee table) and counts them, with the bundle's proofs, against
+  the size, weight and sigops of everything selected after. A pool that builds its own coinbase adds the
+  run's outputs from `getcoinbasetemplatefor` and must count their sigops too (`sigops` of that answer
+  is the coinbase's, the run included). If the finished block still fails its validity test, the
+  template is built again without the bundle selected last, then without the later half of the Yugen
+  transactions that remain, and so on, rather than refused; what was left out is not selected again
+  until the tip moves.
 
 The same contract holds on the kogany node line (the two lines expose the same fields and error string).
 
