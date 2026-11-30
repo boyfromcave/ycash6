@@ -80,6 +80,27 @@ wallet shows before the owner confirms a redeem); `vault-locked` no longer refus
 in term and `claim-not-yet` no longer refuses a claim in term (the threshold decides:
 `claim-not-underwater`). Clients go to `6` with the in-term plan's T4.
 
+**The Yugen line's changes to stock and `yugen_*` calls (6.23.0-beta5; `rpcversion` not moved).** The constant the Yugen
+line reports (`yugen_getinfo.rpcversion`, 12) is unchanged by these: whether it moves is decided at the release step,
+with the clients' accepted values. Additions: `yugen_getinfo.pool_cap_zat` (integer zatoshi, always present: the pool
+cap in force at the tip, `cap(max(tip, 0))`) and `yugen_getinfo.pool_cap_next_zat` (integer zatoshi, always present:
+`cap(tip + 1)`, what a deposit in the next block is tested against; the room is `pool_cap_next_zat - pool_balance_zat`);
+`getcoinbasetemplatefor.yugenrun` (integer zatoshi: the total of the Yugen record run, the coinbase's last outputs; 0
+before Yugen) and `getcoinbasetemplatefor.yugenwithheld` (integer zatoshi: the fees of the bundled transfers the block
+skips, which no coinbase output may claim; 0 before Yugen), with `amount = subsidy - fund + fees - yugenrun -
+yugenwithheld`. **Changed meaning:** `getcoinbasetemplatefor.fund` is the development-fund output only (on 6.23.0-beta4
+it counted the record run's outputs too, and could label them `optional` or `mandated`); `getblocktemplate`'s
+`transactions[].fee` of a Yugen bundle is the fee of its applied transfers, and `coinbasetxn.fee` minus the sum of those
+(before, both counted the skipped transfers' fees, which the coinbase may not claim); `getblock`'s `blockfee` likewise
+leaves out skipped transfers' fees. New errors: `getcoinbasetemplatefor` code -1 `yugen-template-trial-failed: <reason>`
+(the named Yugen transactions fail as one block: `<reason>` is the reject reason or `yugen-state: <detail>`) and code -1
+`coinbase-amount-negative: ...` (the record run and the withheld fees exceed the named fees); block and transaction
+reject reason `bad-yugen-bundle-duplicate` (`submitblock`, `submitbundle`, `sendrawtransaction`: a bundle transaction
+already mined in the same block or in the 95 blocks before, yugen-spec 0.6.0 SPEC-234). Removed with 6.23.0-beta4's
+rules: reject reasons `bad-yugen-withdrawal-above-k` and `bad-yugen-bundle-withdrawal-above-k`. `doc/yellowback-rpc-contract.json`
+holds the `yed_*` commands only and is unchanged; `doc/yellowback-mining.md` ("Templates with Yugen transactions") and
+`doc/yugen-node.md` (N-D11, N-D16, N-D17) have the detail.
+
 **Tag v2: a post-quantum payout key (`rpcversion` 11; workspace docs/plans/beta4/price-feed.md §4.3, D-8, D-10,
 docs/plans/beta4/rpc-contract-delta.md).** A pool whose payout key is post-quantum emits a 49-byte v2 coinbase tag
 (`0x31` ‖ `"YED!"` ‖ `0x02` ‖ flags ‖ price ‖ sourceMask ‖ payoutScheme ‖ payoutHash); a P2PKH pool keeps the 36-byte v1

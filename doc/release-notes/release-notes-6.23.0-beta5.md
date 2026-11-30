@@ -15,8 +15,9 @@ What you must do when upgrading
 2. **Restart every Yugen regtest, devnet and fast-testnet chain from a new chain.** Yugen's
    consensus rules changed since 6.23.0-beta4 (below); a beta4 node and a beta5 node do not agree
    on a chain with Yugen transactions, and a beta4 chain may hold blocks beta5 refuses. Wipe the
-   data directories of such networks. (A Yugen state file written by beta4 is not read; the pool
-   state is replayed from blocks.)
+   data directories of such networks. A node that finds a Yugen state file written by beta4
+   (`yugen/state.dat` of another format) **refuses to start**; `-reindex` validates the blocks
+   again under the beta5 rules instead.
 3. **Pools:** the coinbase value past Yugen's activation is `subsidy + fees - yugenwithheld`
    (`getcoinbasetemplatefor`; `doc/yellowback-mining.md`, "Templates with Yugen transactions").
 
@@ -42,6 +43,11 @@ Consensus changes since 6.23.0-beta4 (Yugen only; branch ID `0x59474e30` unchang
 - **The supply identity.** The chain supply check (ZIP 209) counts the Yugen pool: total supply =
   transparent + Sprout + Sapling + Orchard + the Yugen pool balance; the fees of skipped bundled
   transfers stay in the pool.
+- **A bundle transaction is mined at most once** (yugen-spec 0.6.0 rule B1b). A block is invalid
+  (`bad-yugen-bundle-duplicate`) if a bundle in it has the txid of an earlier transaction of the
+  same block, or of a transaction in one of the 95 blocks before it. Before, a bundle that a block
+  had applied in part could be mined again, applying a deposit the first block skipped, and whether
+  that was valid depended on which outputs had been spent since.
 - **The chain history tree fix** (Yugen's history tree is V1), already on the public line after
   beta4.
 
@@ -80,11 +86,53 @@ limits the total at risk; it does not protect any one holder.
 Node and RPC changes
 --------------------
 
-- `yugen_getinfo`: `pool_cap_zat`.
+- `yugen_getinfo`: `pool_cap_zat` (the cap at the tip) and `pool_cap_next_zat` (the cap for the
+  next block).
 - `getcoinbasetemplatefor`: `yugenrun`, `yugenwithheld`; `fund` no longer includes the record run;
-  the error `yugen-template-trial-failed: <reason>`.
-- `getblocktemplate` never claims the fees of skipped bundled transfers and leaves out Yugen
-  transactions whose trial as one block fails.
-- A pool state that cannot be read while a block connects is a retriable node fault
-  (`yugen-state-unavailable`), never a verdict on the block.
+  the errors `yugen-template-trial-failed: <reason>` and `coinbase-amount-negative: ...`.
+- `getblocktemplate` never claims the fees of skipped bundled transfers, reports a bundle's fee and
+  `coinbasetxn.fee` without them, leaves out Yugen transactions whose trial as one block fails,
+  reserves room for the coinbase's record run, and builds the template again without its Yugen
+  transactions rather than fail. `getblock`'s `blockfee` leaves out skipped transfers' fees.
+- The mempool drops a bundle with a deposit the pool cap would skip at the tip, and templates never
+  select one.
+- A pool state that cannot be read while a block connects is a retriable node fault, never a
+  verdict on the block and never a skipped supply check; all node faults take one path
+  (`yugen-verifier-failed`, at most five tries per block until a restart).
+- A block refused after its Yugen transfers were applied (for example `bad-cb-amount`) leaves the
+  pool state at its parent at once.
+- `rpcversion` is unchanged.
 - Regtest: `-yugentestvaluecap=<zat>[,<height>:<zat>...]` (test only) replaces the cap schedule.
+
+Known limits
+------------
+
+1. **The cap can be held full at no cost.** The cap is flat. Whoever holds `cap − B` in YEC can
+   deposit it, keep the pool at the cap and so keep every other deposit out (a leaf deposit is
+   invalid, a bundled one skipped) for as long as they leave it there. They pay two transfer fees
+   and lose nothing: the value stays theirs and leaves freely. This is inherent to a flat cap
+   without a deposit queue or a charge on pool balance; withdrawals are never affected.
+2. **A cap raise is a hard fork, and nothing signals it today.** The schedule entry has no branch
+   ID and no protocol version of its own. A node without the entry marks the first block with a
+   deposit above the old cap invalid (or, for a bundled deposit, computes another skip mask and so
+   another pool state), stays on its own chain and keeps serving it. The mechanism of a raise is
+   not designed in this release. Every raise MUST ship with an enforced upgrade: a raised minimum
+   peer protocol version together with a stop height for older nodes, or a network upgrade with
+   its own branch ID. Recovery for a node that missed it: stop, install the release that has the
+   entry, run `reconsiderblock` on the block it marked invalid (or `-reindex`), and check
+   `yugen_getinfo.pool_cap_zat` against the release's stated cap.
+3. **A deleted state file is not detected.** The node refuses to start on a Yugen state file of
+   another format (above), but a beta4 data directory whose `yugen/state.dat` was removed is
+   replayed from its blocks without re-validation. Start Yugen test chains anew for beta5.
+4. **Any bundler can break the wallet's two-transaction hop to Sapling.** Moving value from Yugen
+   to Sapling is a leaf withdrawal to a fresh transparent address followed by a Sapling transaction
+   that spends its output; both can wait in the mempool together. A bundle supersedes a pooled
+   leaf transfer it carries, and anyone can bundle a pooled leaf. The withdrawal is then mined
+   inside the bundle, its output is created at the bundle's txid, not the leaf's, and the waiting
+   Sapling leg spends an output that will never exist. No funds are at risk (the value is at the
+   same transparent address); the wallet must build the Sapling leg again from the new output.
+5. **`rpcversion` did not move** with the RPC additions of this release; clients detect them by
+   the fields' presence until the release step decides the constant.
+6. **The spec pin.** The helper sources and CI's vector files are pinned at yugen-spec 0.5.5; the
+   0.6.0 vectors (`pool-cap`, `bundle-once`) are read once the pin moves to the published 0.6.0.
+

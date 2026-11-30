@@ -397,12 +397,20 @@ the requests a pool has in flight and set `-rpcthreads` to that cap plus two or 
 Past Yugen's activation a template can carry Yugen transfers (leaves and bundles), and not every fee
 in it is the block's to claim:
 
-- **The coinbase value is `subsidy + fees - yugenwithheld`**, never `subsidy` plus
-  `getblocktemplate`'s `coinbasetxn.fee` (or the sum of `transactions[].fee`). Those count every fee of
-  the template's transactions, including the fees of bundled transfers the block skips (a spent
-  nullifier, a missing deposit coin, a deposit above the pool cap): a skipped transfer is in the block
-  and its fee in its transaction's fee, but validation takes it off the coinbase limit. A pool that
-  adds it to its own coinbase overclaims and the block is refused `bad-cb-amount`.
+- **The coinbase value is `subsidy + fees - yugenwithheld`**, with `fees` this call's field: the named
+  transactions' full mempool fees. The fees of bundled transfers the block skips (a spent nullifier, a
+  missing deposit coin, a deposit above the pool cap) are in their transaction's mempool fee, but
+  validation takes them off the coinbase limit: a coinbase that claims them is refused `bad-cb-amount`.
+- **`getblocktemplate` reports claimable fees.** A bundle's `transactions[].fee` is the fee of its
+  applied transfers only, and `coinbasetxn.fee` is minus their sum, so `subsidy` plus the template's
+  fees is the coinbase limit (the sum of the template's fees is this call's `fees - yugenwithheld`).
+  A bundle with a skipped transfer is rare in a template: the pool takes only bundles whose every
+  transfer applies at the tip and drops one whose deposit no longer fits under the cap there; a skip
+  arises only between the transactions of one template.
+- **Order.** The node tries the named Yugen transactions as one block in the order of `txids`; which
+  transfers are skipped, and so `yugenrun` and `yugenwithheld`, depend on that order. The block must
+  hold them in the same order (other transactions may stand between them, but none that spends a coin
+  one of the bundles deposits).
 - **So a pool either** serves the node's `coinbasetxn.data` as built (it claims exactly that, and its
   last outputs are the record run, the provers' pay), changing only what this section's scriptSig rule
   allows; **or**, for a miner paid at its own address, uses this call's answer as given:
@@ -415,7 +423,13 @@ in it is the block's to claim:
   coinbase. If that fails, `getblocktemplate` leaves out a transaction the trial refused (with every
   template transaction spending from it) and tries again, or, for a helper fault, a timeout or a state
   error, leaves out every Yugen transaction. `getcoinbasetemplatefor` answers
-  `yugen-template-trial-failed: <reason>` for such a set (the error table above).
+  `yugen-template-trial-failed: <reason>` for such a set (the error table above), and
+  `coinbase-amount-negative: ...` if the record run and the withheld fees exceed the named fees.
+- **Size.** The record run is part of the coinbase and can be large (9 bytes and a script per paid
+  prover, up to 5,460). The node reserves it when it selects a bundle and counts it, with the bundle's
+  proofs, against the block size and weight of everything selected after; if the finished block still
+  fails its validity test, the template is built again without its Yugen transactions rather than
+  refused.
 
 The same contract holds on the kogany node line (the two lines expose the same fields and error string).
 
