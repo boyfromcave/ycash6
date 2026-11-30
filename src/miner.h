@@ -129,6 +129,8 @@ private:
     uint64_t nYugenProofBytes{0};   // sidecar proof bytes (spec 0.5.1 §16.2 W3)
     uint64_t nYugenRunBytes{0};     // reserve for the coinbase record run of the selected bundles (review H-2)
     uint64_t nYugenW5{0};           // bundle bytes and proofs (W5)
+    uint64_t nYugenW5Bytes{0};      // bundle bytes without proofs (W5's byte bound)
+    unsigned int nYugenRunSigOps{0}; // legacy sigops the record run of the selected bundles may add to the coinbase
     CAmount nYugenPoolDebit{0};     // what the template's Yugen transactions take from the pool (§13.3.2)
     uint64_t nBlockTx;
     unsigned int nBlockSigOps;

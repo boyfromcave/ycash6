@@ -47,7 +47,12 @@ struct BlockRecord {
     uint64_t cmsAdded{0};
     CAmount balanceBefore{0};
     CAmount balanceAfter{0};
+    // Derived, never saved: the distinct txids of `transfers` (IndexRecord), for MinedWithin.
+    std::set<uint256> txids;
 };
+// Fills rec.txids from rec.transfers. Every record that enters a PoolState's `blocks` passes here (a block
+// applied, the state file loaded); a record built by hand (tests) calls it itself.
+void IndexRecord(BlockRecord& rec);
 
 struct PoolState {
     uint256 tip;                                 // hash of the last block applied (null: none)
@@ -67,10 +72,15 @@ CAmount PoolDebit(const CTransaction& tx);
 bool DepositsFit(const CTransaction& tx, CAmount balance, CAmount cap);
 // SPEC-234 (§15.6 B1b): whether a block of `s` at a height in [h - BUNDLE_ONCE_WINDOW, h - 1] holds a
 // transfer of the transaction `txid` (every Yugen transaction of a connected block has one).
+// Reads the records' txid sets (BlockRecord::txids); MinedWithinScan is the same answer from the transfers
+// themselves (the form before the sets; kept for the test that the two agree).
 bool MinedWithin(const PoolState& s, const uint256& txid, int h);
+bool MinedWithinScan(const PoolState& s, const uint256& txid, int h);
 // ZIP 209: B after `pindex` (0 below the activation height, and for none); nullopt when the state cannot
 // be brought there. Caller holds cs_main.
-std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params);
+// `fJustCheck`: the caller's ConnectBlock is a trial (a template's validity test): the TEST-ONLY balance
+// fault is not consumed.
+std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params, bool fJustCheck = false);
 
 // Undo the active chain's tip block (pindex) from the state, if the state is at it. Caller holds cs_main.
 // Until EndDisconnect (after chainActive has moved back), Yugen's mempool checks take pindex->pprev
@@ -81,7 +91,13 @@ void EndDisconnect();
 // The format number of a saved state file written under other Yugen rules (any number but this
 // release's), or nullopt (no file, not a state file, or this release's). init.cpp refuses to start on
 // one without -reindex: its chain was validated under the other rules and a replay verifies nothing.
-std::optional<uint32_t> StaleStateFile();
+// `damaged`: the file's checksum fails too, so the number itself may be what is damaged.
+struct StaleState { uint32_t version; bool damaged; };
+std::optional<StaleState> StaleStateFile();
+uint32_t StateFileVersion();   // the format number this release writes
+// Renames that file to state.dat.stale (init.cpp, once -reindex or -reindex-chainstate is accepted), so
+// that a reindex interrupted and resumed without the option does not meet it again.
+bool SetStaleStateFileAside();
 // Save the state to <datadir>/yugen/state.dat (atomically). False on an I/O error.
 bool Flush();
 
@@ -124,14 +140,19 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
                         const CChainParams& params, unsigned int flags, BlockCoins& bc, CAmount& transparentDelta,
                         CValidationState& state, const std::vector<bool>* recorded = nullptr);
 // A fault of this node while a block is connected (the verifier helper, the pool state): never a verdict.
-// One path for all of them: the block is not marked invalid, its body is reset and fetched again, at most
-// HELPER_RETRIES_MAX times per block hash (then HelperGaveUp). Sets `state` and returns false.
-bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why);
+// One path for all of them: the block is not marked invalid, its body is reset and fetched again. Failures
+// are counted per body (block hash, sidecar and the leaf transfers' inline proofs, all of which lie outside
+// the block hash): the same body failing HELPER_RETRIES_MAX times pauses requests for the block for
+// HELPER_GIVEUP_SECONDS (HelperGaveUp), then the count starts again; another body of the same block is
+// counted on its own and never pauses it. A verifier failure on the same body a second time scores its
+// sender HELPER_SAME_BODY_DOS, once; a state fault (the pool state unavailable) scores no one.
+// `fJustCheck`: a trial (a template's validity test): nothing is counted. Sets `state` and returns false.
+bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why, bool fJustCheck = false);
 // Review M-1: a block whose bundles' coins could not be decided (the state unavailable in ConnectBundleCoins,
 // bc.undecided) is a node fault (NodeFault, never a verdict), even if a later Ensure replays the state: a
 // bundle with no decision would otherwise connect without its coins. main.cpp ConnectBlock calls it after
 // each ConnectBundleCoins.
-bool CheckBlockCoinsDecided(const BlockCoins& bc, const CBlock& block, int height, CValidationState& state);
+bool CheckBlockCoinsDecided(const BlockCoins& bc, const CBlock& block, int height, CValidationState& state, bool fJustCheck = false);
 // main.cpp ConnectBlock, when a check after yugen::ConnectBlock refuses a block whose transfers were
 // applied (the coinbase limit, scripts, the vault rules, the YED module, an undo write): the state goes
 // back to the parent at once, as the next Ensure would take it (UndoTip). No-op unless the state is at `hash`.
@@ -140,7 +161,12 @@ void AbandonBlock(const uint256& hash);
 void SetTestEnsureFaults(int n);
 // TEST ONLY (regtest, -yugentestfault=coins:<n>|balance:<n>): the next n block connects find the state
 // unavailable where a bundle's coins are decided (coins), or where the chain supply check reads B (balance).
+// The coins and balance faults are consumed by block connects only, never by a trial (a mempool candidate, a
+// template, a template's validity test); template:<n> fails the next n validity tests of a block template
+// that holds a Yugen transaction (miner.cpp), and nothing else.
 void SetTestConnectFaults(int coins, int balance);
+void SetTestTemplateFaults(int n);
+bool TestTemplateFault();
 // N-D12: the YED module's answer for a bundle's deposit coins in its state after `pprev`: KNOWN fills
 // `tracked` (a token, a vault, an intent, a bond: true); UNKNOWN when the module cannot say (its index is
 // stopped, unhealthy, not built yet or not at `pprev`). One call per bundle: one lock, one tip read.
@@ -173,11 +199,15 @@ struct BlockResult {
 bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainParams& params,
                   bool fJustCheck, CValidationState& state, BlockResult& res, const BundleCoinsMap& coins);
 
-// Round 3: a block whose connect failed in the verifier (not a verdict) HELPER_RETRIES_MAX times is
-// no longer requested from peers until a restart (main.cpp FindNextBlocksToDownload); the same body
-// failing a second time scores its sender HELPER_SAME_BODY_DOS (once per body).
+// Round 3, second fix pass: a block one body of which failed as a node fault (not a verdict)
+// HELPER_RETRIES_MAX times is not requested from peers for HELPER_GIVEUP_SECONDS (main.cpp
+// FindNextBlocksToDownload), then requested again with a new count; the same body failing in the verifier a
+// second time scores its sender HELPER_SAME_BODY_DOS (once per body and count).
 static const int HELPER_RETRIES_MAX = 5, HELPER_SAME_BODY_DOS = 10;
+static const int64_t HELPER_GIVEUP_SECONDS = 600;
 bool HelperGaveUp(const uint256& block);
+// While a block is paused that way the node's warnings say so (warnings.cpp SetYugenFaultWarning: getinfo
+// and getmininginfo `errors`, getnetworkinfo `warnings`).
 
 // Review M-1: the cheap part (decode, anchors, nullifiers), before inputs and scripts.
 bool PreCheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChainParams& params,
@@ -246,8 +276,16 @@ void SaveSidecar(const CBlock& block, int height, const Consensus::Params& conse
 void AttachSidecar(CBlock& block);
 void DropSidecar(const uint256& block);   // a body reset (review C-2)
 uint64_t TxProofBytes(const CTransaction& tx);
-// Template policy: the most bytes a bundle's records can add to the coinbase's record run (its payee table).
+// Template policy: the most bytes a bundle's records can add to the coinbase (its payee table: each entry a
+// transaction output as serialized, 8 bytes, the script's compact size and the script, and 2 bytes for the
+// output count's compact size growing past 252), and the most legacy signature operations those outputs
+// count for in the block (consensus counts a coinbase's outputs against MAX_BLOCK_SIGOPS).
 uint64_t TxRunBytesMax(const CTransaction& tx);
+unsigned int TxRunSigOpsMax(const CTransaction& tx);
+// Template policy: a Yugen transaction a template left out as the likely cause of a failed trial or
+// validity test is not selected again until the tip moves (TipChanged, DisconnectBlock). cs_main.
+void TemplateRefuse(const uint256& txid);
+bool TemplateRefused(const uint256& txid);
 // RPC (yugen_getblockdata): a bundle's root statement bstmt (hex32) in a block at h with the given
 // applied mask, through the helper (proofs not checked); nullopt if the helper cannot say.
 std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const std::vector<bool>& applied,
@@ -271,6 +309,7 @@ struct CoinbaseTail {
     bool ok{true};
     std::string reason;
     uint256 refused;
+    uint256 suspect;   // ok false and `refused` null: the transaction being checked when the trial failed, if any (no verdict on it)
     std::map<uint256, CAmount> withheldByTx;    // per bundle with a skipped transfer: those transfers' fees
     bool Empty() const { return run.empty() && withheldFees == 0; }
 };

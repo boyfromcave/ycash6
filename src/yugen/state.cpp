@@ -26,6 +26,7 @@
 #include "vault/act.h"
 #include "vault/template.h"
 #include "version.h"
+#include "warnings.h"
 
 #include <univalue.h>
 
@@ -87,8 +88,15 @@ struct BoundedMap {
     }
 };
 
-// Round 3: verifier failures per block hash and per body (block hash and sidecar), bounded.
-static BoundedMap<uint256, int> g_helperFailures(1000), g_helperBodyFailures(1000);
+// Node faults per body (block hash, sidecar, leaf proofs), and per block hash the time until which the
+// block is not requested (a body of it failed HELPER_RETRIES_MAX times); bounded. cs_main.
+static BoundedMap<uint256, int> g_helperBodyFailures(1000);
+static BoundedMap<uint256, int64_t> g_helperGaveUp(1000);
+// The block of the last pause's warning (warnings.cpp SetYugenFaultWarning), cleared when it connects.
+static uint256 g_faultWarningBlock;
+// Template policy: Yugen transactions left out of a template as the likely cause of a failure, until the
+// tip moves.
+static BoundedMap<uint256, bool> g_templateRefused(REFUSED_CACHE_MAX);
 // Review item (4): refusals of mempool candidates by everything they carry, proofs included, and
 // the tip they were judged at, so that one copy replayed from many peers is judged once per tip.
 // Emptied whenever the tip moves (ConnectBlock, DisconnectBlock): the tip in the key alone would
@@ -401,10 +409,35 @@ uint64_t TxRunBytesMax(const CTransaction& tx)
     if (o + 2 > b.size()) return 0;
     const size_t P = b[o] | (b[o + 1] << 8);
     o += 2;
-    uint64_t n = 0;
-    for (size_t i = 0; i < P && o < b.size(); i++) { n += 9 + b[o]; o += 1 + b[o]; }
+    // As the coinbase serializes them (ApplyBlockInner's own 9 + length is W5's measure, never larger): a
+    // script of 253 bytes or more has a 3-byte compact size, and 253 outputs or more a 3-byte count.
+    uint64_t n = P > 0 ? 2 : 0;
+    for (size_t i = 0; i < P && o < b.size(); i++) { n += 8 + (b[o] < 253 ? 1 : 3) + b[o]; o += 1 + b[o]; }
     return n;
 }
+
+unsigned int TxRunSigOpsMax(const CTransaction& tx)
+{
+    // The payee table as TxRunBytesMax reads it. The run pays each distinct script once, so the sum over
+    // the table bounds what GetLegacySigOpCount counts for the run's outputs.
+    if (!tx.IsYugenBundle()) return 0;
+    const auto& b = tx.yugen.transfer;
+    if (b.size() < 2) return 0;
+    size_t o = 2 + 129 * (size_t)b[1];
+    if (o + 2 > b.size()) return 0;
+    const size_t P = b[o] | (b[o + 1] << 8);
+    o += 2;
+    unsigned int n = 0;
+    for (size_t i = 0; i < P && o < b.size(); i++) {
+        const size_t l = std::min((size_t)b[o], b.size() - o - 1);
+        n += CScript(b.begin() + o + 1, b.begin() + o + 1 + l).GetSigOpCount(false);
+        o += 1 + b[o];
+    }
+    return n;
+}
+
+void TemplateRefuse(const uint256& txid) { g_templateRefused.put(txid, true); }
+bool TemplateRefused(const uint256& txid) { return g_templateRefused.get(txid) != nullptr; }
 
 // ------------------------------------------------------------------ bundles (§15.6)
 
@@ -577,16 +610,33 @@ static const char* BundleFailure(const Transfer& t)
 
 // TEST ONLY (regtest, -yugentestfault; init.cpp refuses it elsewhere): the next n block connects find the
 // pool state unavailable where a bundle's coins are decided, or where the chain supply check reads B.
-static int g_testCoinsFaults = 0, g_testBalanceFaults = 0;
+static int g_testCoinsFaults = 0, g_testBalanceFaults = 0, g_testTemplateFaults = 0;
 void SetTestConnectFaults(int coins, int balance) { g_testCoinsFaults = coins; g_testBalanceFaults = balance; }
+void SetTestTemplateFaults(int n) { g_testTemplateFaults = n; }
 static bool TestFault(int& n) { if (n <= 0) return false; n--; return true; }
+bool TestTemplateFault() { return TestFault(g_testTemplateFaults); }
 
 // SPEC-234: whether a block of `s` at a height in [h - BUNDLE_ONCE_WINDOW, h - 1] holds the transaction.
+// The records' txid sets hold exactly the txids of their transfers (IndexRecord, wherever a record enters
+// `blocks`), so this is MinedWithinScan's answer with one lookup per block of the window.
 bool MinedWithin(const PoolState& s, const uint256& txid, int h)
+{
+    for (auto it = s.blocks.lower_bound(h - BUNDLE_ONCE_WINDOW); it != s.blocks.end() && it->first < h; ++it)
+        if (it->second.txids.count(txid)) return true;
+    return false;
+}
+
+bool MinedWithinScan(const PoolState& s, const uint256& txid, int h)
 {
     for (auto it = s.blocks.lower_bound(h - BUNDLE_ONCE_WINDOW); it != s.blocks.end() && it->first < h; ++it)
         for (const auto& t : it->second.transfers) if (t.first == txid) return true;
     return false;
+}
+
+void IndexRecord(BlockRecord& rec)
+{
+    rec.txids.clear();
+    for (const auto& t : rec.transfers) rec.txids.insert(t.first);
 }
 
 ModuleAnswer (*g_moduleTracks)(const std::vector<COutPoint>& outs, const CBlockIndex* pprev, std::vector<bool>& tracked) = nullptr;
@@ -608,7 +658,9 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     std::string err;
     // A refused field (CheckLeafTransferStructure) or a state fault: ConnectBlock reports it.
     if (ts.empty()) return true;
-    if (TestFault(g_testCoinsFaults) || !Ensure(pindex->pprev, params, err)) { bc.undecided = true; return true; }
+    // The TEST-ONLY fault is consumed by a block connect only: a trial (CoinsAtTip, a template's validity
+    // test) passes an index of its own, which has no block hash.
+    if ((pindex->phashBlock != nullptr && TestFault(g_testCoinsFaults)) || !Ensure(pindex->pprev, params, err)) { bc.undecided = true; return true; }
     const int h = pindex->nHeight;
     // SPEC-234 (§15.6 B1b): a bundle txid is mined at most once: not earlier in this block, and not in the
     // BUNDLE_ONCE_WINDOW blocks before it (every Yugen transaction of a connected block has a transfer in
@@ -747,6 +799,8 @@ static bool CoinsAtTip(const std::vector<CTransaction>& vtx, const CBlockIndex* 
             if (failed) *failed = tx.GetHash();
             return false;
         }
+        // The pool state unavailable: no decision was made for this bundle; a node fault, never decisions to use.
+        if (bc.undecided) return state.Error("yugen-state-unavailable: a bundle's coins could not be decided");
     }
     out = std::move(bc.bundles);
     return true;
@@ -1110,6 +1164,7 @@ static bool ApplyBlock(PoolState& s, const CBlock& block, int h, const CBlockInd
         s.balance = balanceBefore;
         return false;
     }
+    IndexRecord(rec);
     s.blocks[h] = std::move(rec);
     s.tip = block.GetHash();
     s.tipHeight = h;
@@ -1138,7 +1193,10 @@ static bool UndoTip(PoolState& s)
 // Version 7: the layout of version 1 (6.23.0-beta4). The number moved because the rules did (the pool
 // cap schedule, no per-withdrawal maximum, SPEC-219 to 221), and 2 to 6 were used by unpublished
 // builds: a file of any other version is not read and the state is replayed from blocks.
-static const uint32_t STATE_MAGIC = 0x54534759, STATE_VERSION = 7;
+// Version 8: the same layout. Version 7 was written by unpublished builds of this line from before rule
+// B1b (SPEC-234) too, and a chain validated without that rule is not one this release vouches for; the
+// number is what tells such a file apart (init.cpp refuses it), so it moved with the rule, as 2 to 6 did.
+static const uint32_t STATE_MAGIC = 0x54534759, STATE_VERSION = 8;
 static fs::path StatePath() { return GetDataDir() / "yugen" / "state.dat"; }
 static bool g_loaded = false;
 
@@ -1175,14 +1233,35 @@ bool Flush()
     }
 }
 
-std::optional<uint32_t> StaleStateFile()
+uint32_t StateFileVersion() { return STATE_VERSION; }
+
+std::optional<StaleState> StaleStateFile()
 {
     std::ifstream in(StatePath().string(), std::ios::binary);
-    unsigned char b[8];
-    if (!in || !in.read((char*)b, 8)) return std::nullopt;
-    const uint32_t magic = ReadLE32(b), version = ReadLE32(b + 4);
+    if (!in) return std::nullopt;
+    std::vector<char> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (buf.size() < 8) return std::nullopt;
+    const uint32_t magic = ReadLE32((const unsigned char*)buf.data()), version = ReadLE32((const unsigned char*)buf.data() + 4);
     if (magic != STATE_MAGIC || version == STATE_VERSION) return std::nullopt;
-    return version;
+    // Another number under a checksum that holds is another release's file; under one that fails, the
+    // field itself may be what is damaged.
+    bool sound = buf.size() >= 40;
+    if (sound) {
+        const uint256 want = Hash(buf.begin(), buf.end() - 32);
+        sound = memcmp(want.begin(), buf.data() + buf.size() - 32, 32) == 0;
+    }
+    return StaleState{version, !sound};
+}
+
+bool SetStaleStateFileAside()
+{
+    const fs::path to = StatePath().string() + ".stale";
+    boost::system::error_code ec;
+    fs::remove(to, ec);
+    fs::rename(StatePath(), to, ec);
+    if (ec) LogPrintf("yugen: %s could not be renamed to %s: %s\n", StatePath().string(), to.string(), ec.message());
+    else LogPrintf("yugen: %s set aside as %s (the chain is validated again)\n", StatePath().string(), to.string());
+    return !ec;
 }
 
 static bool Load(PoolState& out)
@@ -1217,6 +1296,7 @@ static bool Load(PoolState& out)
             BlockRecord r;
             ss >> h >> r.treeSizeBefore >> r.rootAfter >> r.transfers >> r.hash >> r.nfsAdded >> r.cmsAdded
                >> r.balanceBefore >> r.balanceAfter;
+            IndexRecord(r);
             s.blocks.emplace(h, std::move(r));
         }
         out = std::move(s);
@@ -1311,22 +1391,24 @@ void TipChanged()
 {
     AssertLockHeld(cs_main);
     g_refused.clear();
+    g_templateRefused.clear();
 }
 
 void DisconnectBlock(const CBlockIndex* pindex)
 {
     g_refused.clear();
+    g_templateRefused.clear();
     if (g_state.tip == pindex->GetBlockHash() && !UndoTip(g_state)) g_state = PoolState();
     g_tipOverride = pindex->pprev;
 }
 
 void EndDisconnect() { g_tipOverride = nullptr; }
 
-std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params)
+std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params, bool fJustCheck)
 {
     const int act = ActivationHeight(params);
     if (pindex == nullptr || act == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || pindex->nHeight < act) return CAmount(0);
-    if (TestFault(g_testBalanceFaults)) return std::nullopt;
+    if (!fJustCheck && TestFault(g_testBalanceFaults)) return std::nullopt;
     if (g_state.tip == pindex->GetBlockHash()) return g_state.balance;
     auto it = g_state.blocks.find(pindex->nHeight);
     if (it != g_state.blocks.end() && it->second.hash == pindex->GetBlockHash())
@@ -1372,36 +1454,53 @@ static bool Trial(const CBlock& block, int h, const CBlockIndex* pprev, const CC
     return true;
 }
 
-bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why)
+bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why, bool fJustCheck)
 {
     const uint256 hash = block.GetHash();
     // Reviews H-1, H-2: a fault of this node (helper failure, panic, timeout, out of memory, a
     // state fault) is never a verdict. The block is not marked invalid and its body is reset
     // (BodyCorruption::Possible), so the block is fetched again, from any peer, and checked again;
-    // a stalled connect would otherwise never retry. Round 3: at most HELPER_RETRIES_MAX times per
-    // block hash, then the block is no longer requested (HelperGaveUp) until a restart; the same
-    // body (sidecar included) failing a second time scores its sender HELPER_SAME_BODY_DOS, once.
-    const int n = g_helperFailures.get(hash) ? *g_helperFailures.get(hash) + 1 : 1;
-    g_helperFailures.put(hash, n);
+    // a stalled connect would otherwise never retry.
+    // A trial (a template's validity test) counts nothing: no peer sent this body.
+    if (fJustCheck) return state.DoS(0, false, REJECT_INVALID, "yugen-verifier-failed", BodyCorruption::Possible);
+    // Second fix pass: the count is per body. What can make the verifier fail lies outside the block hash
+    // (the sidecar, a leaf's inline proofs), so a count per hash let a peer use up a valid block's tries
+    // with bodies of its own. One body failing HELPER_RETRIES_MAX times pauses requests for the block for
+    // HELPER_GIVEUP_SECONDS (the fault is then this node's, or every peer has that body); the count then
+    // starts again. Another body is counted on its own and never pauses the block.
     CHashWriter hw(SER_GETHASH, 0);
     hw << hash << block.vYugenProofs;
+    for (const CTransaction& tx : block.vtx)
+        if (tx.IsYugen() && !tx.IsYugenBundle()) hw << tx.GetHash() << tx.yugen.proofA << tx.yugen.proofB;
     const uint256 body = hw.GetHash();
-    const int same = g_helperBodyFailures.get(body) ? *g_helperBodyFailures.get(body) + 1 : 1;
-    g_helperBodyFailures.put(body, same);
-    const int dos = same == 2 ? HELPER_SAME_BODY_DOS : 0;   // once a body: a broken local helper bans no one
+    const int n = g_helperBodyFailures.get(body) ? *g_helperBodyFailures.get(body) + 1 : 1;
+    g_helperBodyFailures.put(body, n);
+    // A verifier failure may follow from the bytes a peer chose: the same body again scores its sender,
+    // once (a broken local helper bans no one). A state fault is this node's alone: no score.
+    const bool verifier = why.rfind(VERIFIER_FAILED, 0) == 0;
+    const int dos = verifier && n == 2 ? HELPER_SAME_BODY_DOS : 0;
+    const char* what = verifier ? "verifier failure" : "pool state fault";
     if (n >= HELPER_RETRIES_MAX) {
-        LogPrintf("yugen: block %s at %d not connected after %d verifier failures (%s); no longer requested "
-                  "until restart: check -yugenverifier\n", hash.ToString(), height, n, why);
+        const int64_t until = GetTime() + HELPER_GIVEUP_SECONDS;
+        g_helperGaveUp.put(hash, until);
+        g_helperBodyFailures.erase(body);
+        LogPrintf("yugen: block %s at %d not connected after %d node faults on the same body (last: %s: %s); not "
+                  "requested for %d seconds: %s\n", hash.ToString(), height, n, what, why, (int)HELPER_GIVEUP_SECONDS,
+                  verifier ? "check -yugenverifier" : "check the disk and the debug log, or restart with -reindex");
+        SetYugenFaultWarning(strprintf("Yugen: block %s at height %d could not be checked by this node (%s, %d times); it is "
+                                       "not requested again for %d seconds. See debug.log.", hash.ToString(), height, what, n,
+                                       (int)HELPER_GIVEUP_SECONDS), until);
+        g_faultWarningBlock = hash;
         return state.DoS(dos, false, REJECT_INVALID, "yugen-verifier-gave-up", BodyCorruption::Possible);
     }
-    LogPrintf("yugen: block %s at %d not connected, will retry (%d of %d): %s\n", hash.ToString(),
-              height, n, HELPER_RETRIES_MAX, why);
+    LogPrintf("yugen: block %s at %d not connected, will retry (%s, %d of %d on this body): %s\n", hash.ToString(),
+              height, what, n, HELPER_RETRIES_MAX, why);
     return state.DoS(dos, false, REJECT_INVALID, "yugen-verifier-failed", BodyCorruption::Possible);
 }
 
-bool CheckBlockCoinsDecided(const BlockCoins& bc, const CBlock& block, int height, CValidationState& state)
+bool CheckBlockCoinsDecided(const BlockCoins& bc, const CBlock& block, int height, CValidationState& state, bool fJustCheck)
 {
-    if (bc.undecided) return NodeFault(block, height, state, "yugen-state-unavailable: a bundle's coins could not be decided");
+    if (bc.undecided) return NodeFault(block, height, state, "yugen-state-unavailable: a bundle's coins could not be decided", fJustCheck);
     return true;
 }
 
@@ -1436,9 +1535,10 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
             ok = inner.Error(std::string("yugen-state: ") + e.what());
         }
     }
-    if (!ok && inner.IsError()) return NodeFault(block, pindex->nHeight, state, inner.GetRejectReason());
+    if (!ok && inner.IsError()) return NodeFault(block, pindex->nHeight, state, inner.GetRejectReason(), fJustCheck);
     if (ok && !fJustCheck) {
-        g_helperFailures.erase(block.GetHash());
+        g_helperGaveUp.erase(block.GetHash());
+        if (g_faultWarningBlock == block.GetHash()) { SetYugenFaultWarning("", 0); g_faultWarningBlock.SetNull(); }
         PruneProofStore(pindex->nHeight - (int)MAX_REORG_LENGTH);
     }
     if (!ok) state = inner;
@@ -1447,8 +1547,8 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
 
 bool HelperGaveUp(const uint256& block)
 {
-    const int* n = g_helperFailures.get(block);
-    return n && *n >= HELPER_RETRIES_MAX;
+    const int64_t* until = g_helperGaveUp.get(block);
+    return until && GetTime() < *until;
 }
 
 // Lead decision (a): a bundle supersedes a pool leaf transfer it carries. True when `leaf` is a
@@ -1662,9 +1762,14 @@ bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight,
     // `tip`: the block just connected, while chainActive is still at its parent (ConnectTip's sweep): the
     // state after it, which is where the pool state stands; judging against the parent would undo the block
     // from the state, miss what it spent and filled, and replay it afterwards.
+    // The state unavailable (a failed Ensure leaves it cleared): nothing is judged stale against an empty
+    // state, which would evict every withdrawal; the next sweep, or the next block's rules, judge it.
     std::string err;
-    if (tip && !Ensure(tip, params, err)) LogPrintf("yugen: state unavailable: %s\n", err);
-    const PoolState& st = tip ? g_state : Current(params);
+    if (!Ensure(tip ? tip : ChainTip(), params, err)) {
+        LogPrintf("yugen: state unavailable, %s not judged: %s\n", tx.GetHash().ToString(), err);
+        return false;
+    }
+    const PoolState& st = g_state;
     auto ts = tx.GetYugenTransfers();
     if (ts.empty()) return true;
     std::vector<uint8_t> slots;
@@ -1708,6 +1813,7 @@ CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, c
         tail.ok = false;
         tail.reason = st.GetRejectReason().empty() ? std::string("yugen-state: unknown") : st.GetRejectReason();
         if (!st.IsError() && st.IsInvalid()) tail.refused = named;
+        else tail.suspect = named;
         LogPrintf("yugen: template trial failed: %s%s\n", tail.reason,
                   tail.refused.IsNull() ? "" : " (" + tail.refused.ToString() + ")");
         return tail;

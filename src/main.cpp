@@ -4157,7 +4157,7 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             }
             // Review M-1: coins left undecided (the state unavailable) are a node fault, never a verdict, even
             // if a later Ensure replays the state.
-            if (!yugen::CheckBlockCoinsDecided(yugenCoins, block, pindex->nHeight, state)) return false;
+            if (!yugen::CheckBlockCoinsDecided(yugenCoins, block, pindex->nHeight, state, fJustCheck)) return false;
             if (!MoneyDeltaRange(transparentValueDelta))
                 return state.DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight),
                     REJECT_INVALID, "bad-transparent-value-delta-out-of-range");
@@ -4349,9 +4349,9 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                 // applied transfers took). Its own turnstile, B in [0, MAX_MONEY] after each transaction, is
                 // yugen::ConnectBlock's (bad-yugen-turnstile).
                 // B unknown (the state unavailable): a node fault, never a skipped check.
-                std::optional<CAmount> yugen_supply = yugen::PoolBalanceAfter(pindex->pprev, chainparams);
+                std::optional<CAmount> yugen_supply = yugen::PoolBalanceAfter(pindex->pprev, chainparams, fJustCheck);
                 if (!yugen_supply.has_value())
-                    return yugen::NodeFault(block, pindex->nHeight, state, "yugen-state-unavailable: the pool balance for the chain supply check");
+                    return yugen::NodeFault(block, pindex->nHeight, state, "yugen-state-unavailable: the pool balance for the chain supply check", fJustCheck);
                 *yugen_supply -= yugenCoins.debited;
                 {
                 static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 8, "sum of five pool CAmounts must fit in CAmount");
