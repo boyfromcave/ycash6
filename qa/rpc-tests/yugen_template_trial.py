@@ -26,10 +26,14 @@ deposit rule read).
     BITCOIND=<ycashd> ../.venv/bin/python -u qa/rpc-tests/yugen_template_trial.py --srcdir=<src> --tmpdir=<dir>
 """
 
+import json
 import os
 import time
+from decimal import Decimal
+from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
+from test_framework.mininode import CTransaction, CTxOut
 from test_framework.util import assert_equal, connect_nodes_bi, start_nodes, sync_blocks, sync_mempools
 
 from test_framework.vault import ecdsa_sign_der
@@ -136,6 +140,16 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
         c, err = self.cbt(n0, gbt)
         self.check('T-1: getcoinbasetemplatefor answers', c is not None, str(err))
         skippedFee = 100000   # B's deposit, fee class 0
+        # getblocktemplate reports claimable fees: a bundle's fee without its skipped transfers' fees, and
+        # coinbasetxn.fee minus their sum (a pool that builds its own coinbase from them stays within the limit).
+        fees = {t['hash']: t['fee'] for t in gbt['transactions']}
+        self.check('T-1: getblocktemplate\'s fee of the bundle with the skipped deposit is its applied transfer\'s',
+                   {fees.get(a), fees.get(b)} == {2 * skippedFee, skippedFee}, str((fees.get(a), fees.get(b))))
+        self.check('T-1: coinbasetxn.fee is minus the sum of the template\'s fees',
+                   gbt['coinbasetxn']['fee'] == -sum(fees.values()), str((gbt['coinbasetxn']['fee'], sum(fees.values()))))
+        if c:
+            self.check('T-1: the template\'s fees are fees - yugenwithheld', sum(fees.values()) == c['fees'] - c['yugenwithheld'],
+                       str((sum(fees.values()), c)))
         if c:
             self.check('T-1: yugenwithheld is the skipped deposit\'s fee',
                        c['yugenwithheld'] == skippedFee,
@@ -186,8 +200,72 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
             sync_blocks([n0, n1])
             self.check_supply('T-2')
             txs = set(n0.getblock(tip)['tx'])
-            self.check('T-2: one bundle mined, the other still pooled',
-                       (cid in txs) != (did in txs) and (cid in n0.getrawmempool() or did in n0.getrawmempool()), str(txs))
+            # Review M-2: the other bundle's only deposit would now be skipped by the cap at the tip, so the pool
+            # drops it (it holds only bundles whose every transfer applies) rather than rank it by a fee no
+            # coinbase can claim.
+            self.check('T-2: one bundle mined, the other (its deposit past the cap at the new tip) left the pool',
+                       (cid in txs) != (did in txs) and cid not in n0.getrawmempool() and did not in n0.getrawmempool(), str(txs))
+
+        # Review H-2: a bundle with 2.3 MB of proofs and 1.8 MB of ordinary transactions do not fit one block
+        # (bytes + proofs <= 4,000,000, W3). The template leaves ordinary transactions out instead of
+        # assembling a block its own validity test refuses.
+        n0.generate(1)
+        sync_blocks([n0, n1])
+        h = n0.getblockcount() + 1
+        ha = (h - 1) // 16 * 16
+        anchor = n0.yugen_getanchor(ha)
+        req = {'anchor': {'slot': (ha // 16) & 0xff, 'anchor_root': anchor['root'], 'reg_root': self.reg,
+                          'block_hash': anchor['block_hash']},
+               'n': 2, 'seed': 85, 'payee': payee.hex(), 'branch_id': YUGEN_BRANCH_ID, 'network': 2,
+               'height': h, 'activation': 32, 'pad_a': 1150000, 'pad_b': 1150000}
+        path = os.path.join(self.options.tmpdir, 'tb-big.json')
+        with open(path, 'w') as f:
+            json.dump(req, f)
+        big, pa, pb = self.helper('testbundle', path).split()[:3]
+        big = n0.submitbundle({'tx': bundle_tx(bytes.fromhex(big)), 'proofs': [pa, pb]})['txid']
+        filler = []
+        utxos = [u for u in n0.listunspent() if u['amount'] >= 1 and u['spendable']][:20]
+        assert len(utxos) == 20, len(utxos)
+        for u in utxos:
+            raw = n0.createrawtransaction([{'txid': u['txid'], 'vout': u['vout']}], {n0.getnewaddress(): u['amount'] - Decimal('0.14')})   # at the conventional fee of its size
+            tx = CTransaction()
+            tx.deserialize(BytesIO(bytes.fromhex(raw)))
+            tx.vout.append(CTxOut(0, bytes([0x6a, 0x4e]) + (90000).to_bytes(4, 'little') + bytes(90000)))   # OP_RETURN, 90 kB
+            signed = n0.signrawtransaction(tx.serialize().hex())
+            assert signed['complete'], signed
+            filler.append(n0.sendrawtransaction(signed['hex'], True))
+        # The selection is a weighted random draw: the bundle is all but always drawn before the block is full
+        # of filler; if not, the template is valid without it and the draw is repeated.
+        for attempt in range(4):
+            time.sleep(6)
+            try:
+                gbt = n0.getblocktemplate()
+                ids = [t['hash'] for t in gbt['transactions']]
+                err = None
+            except JSONRPCException as e:
+                ids, err = [], e.error['message']
+            if err is not None or big in ids:
+                break
+            n0.sendtoaddress(n0.getnewaddress(), 1)
+        size = sum(len(t['data']) // 2 for t in gbt['transactions']) if err is None else 0
+        self.check('H-2: getblocktemplate answers with the large bundle and only the filler that fits beside its proofs',
+                   err is None and big in ids and 0 < len([t for t in filler if t in ids]) < len(filler) and
+                   size + (len(pa) + len(pb)) // 2 <= 4000000, str(err or (len(ids), size)))
+        try:
+            tip = n0.generate(1)[0]
+            ok = True
+        except JSONRPCException as e:
+            ok, tip = False, e.error['message']
+        self.check('H-2: the block mined from that template is valid', ok, str(tip))
+        if ok:
+            sync_blocks([n0, n1], timeout=120)
+            left = [t for t in filler if t in n0.getrawmempool()]
+            self.check('H-2: the bundle is mined on both nodes, the filler left out is still pooled',
+                       big in n0.getblock(tip)['tx'] and n1.getbestblockhash() == tip and len(left) > 0, str(len(left)))
+            n0.generate(1)
+            sync_blocks([n0, n1], timeout=120)
+            self.check('H-2: the rest is mined in the next block', n0.getrawmempool() == [])
+            self.check_supply('H-2')
 
         bad = [n for n, ok in self.results if not ok]
         assert not bad, bad

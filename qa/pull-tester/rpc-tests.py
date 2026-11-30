@@ -336,6 +336,7 @@ EXTENDED_SCRIPTS = [
     'yugen_coinbase.py',
     'yugen_template_trial.py',
     'yugen_free_movement.py',
+    'yugen_bundle_once.py',
     'yugen_bundle_relay.py',
     'yugen_bundle_supersede.py',
     'yugen_wallet_encrypted.py',

@@ -24,17 +24,23 @@ run with -yugentestvaluecap=<300 YEC>,<200>:<21,000,000 YEC> (regtest's supply c
   withdrawal's outputs are the transaction's own and can be spent from the pool (yugen_wallet.py step 3
   covers that chain: the Sapling leg behind an unconfirmed leaf withdrawal is accepted);
 - chainSupply equals the sum of the value pools throughout (ZIP 209 on);
-- a state file of another version (6.23.0-beta4 wrote version 1) is not read: the node replays the pool
-  state from blocks and arrives at the same state.
+- a reorganisation across the raise height: the block at the raise height is invalidated and reconsidered;
+  below it the cap at the tip is the first entry again (pool_cap_next_zat the raised one), the deposit is
+  back in the pool, and the reconnected chain has the same pool state on both nodes;
+- a state file of another version (6.23.0-beta4 wrote version 1) was written under other rules: the node
+  refuses to start on it (its chain is not replayed silently), and -reindex validates every block again
+  and arrives at the same state.
 """
 
 import hashlib
 import os
+import time
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import (
-    assert_equal, connect_nodes_bi, start_node, start_nodes, stop_node, sync_blocks, wait_and_assert_operationid_status,
+    assert_equal, assert_start_raises_init_error, connect_nodes_bi, start_node, start_nodes, stop_node, sync_blocks,
+    wait_and_assert_operationid_status,
 )
 from test_framework.vault import ecdsa_sign_der
 
@@ -102,7 +108,9 @@ class YugenFreeMovementTest(YugenBundleVbTest):
         # The block at the raise height applies it.
         n0.generate(RAISE_H - 1 - n0.getblockcount())
         sync_blocks([n0, n1])
-        self.check('pool_cap_zat at the tip one block before the raise', n0.yugen_getinfo()['pool_cap_zat'] == CAP1)
+        g = n0.yugen_getinfo()
+        self.check('one block before the raise: pool_cap_zat is the tip\'s cap, pool_cap_next_zat the next block\'s',
+                   g['pool_cap_zat'] == CAP1 and g['pool_cap_next_zat'] == CAP2, str(g))
         tx, proofs = self.deposit_bundle(n0, coin, DEPOSIT, change, 72)
         dep, err = self.submit(n0, tx, proofs)
         self.check('the same deposit is accepted for the block at the raise height', dep is not None, str(err))
@@ -115,6 +123,20 @@ class YugenFreeMovementTest(YugenBundleVbTest):
             self.check('node %d: the deposit applied at the raise height, pool_cap_zat raised' % i,
                        dep in node.getblock(tip)['tx'] and g['pool_balance_zat'] == pool and g['pool_cap_zat'] == CAP2, str(g))
         self.check_supply('after the deposit')
+
+        # A reorganisation across the raise height: the raise block leaves the chain and comes back.
+        want = n0.yugen_getinfo()
+        n0.invalidateblock(tip)
+        g = n0.yugen_getinfo()
+        self.check('the raise block disconnected: B = 0, the tip\'s cap is the first entry, the deposit is pooled again',
+                   g['pool_balance_zat'] == 0 and g['pool_cap_zat'] == CAP1 and g['pool_cap_next_zat'] == CAP2 and
+                   dep in n0.getrawmempool() and n0.gettxout(coin[0], coin[1], False) is not None, str(g))
+        n0.reconsiderblock(tip)
+        g = n0.yugen_getinfo()
+        self.check('the raise block reconnected: the same pool state as before and as node 1',
+                   n0.getbestblockhash() == tip and g == want and
+                   all(g[k] == n1.yugen_getinfo()[k] for k in ('pool_balance_zat', 'root', 'tree_size', 'pool_cap_zat')), str(g))
+        self.check_supply('after the reorganisation across the raise height')
 
         # The whole pool leaves in one bundled withdrawal, in the next block.
         amount = pool - FEE
@@ -158,8 +180,10 @@ class YugenFreeMovementTest(YugenBundleVbTest):
         self.check('the value is in the Sapling pool', n0.z_getbalance(z) == shielded, str(n0.z_getbalance(z)))
         self.check_supply('after the Sapling leg')
 
-        # A state file of another version is not read: the state is replayed from blocks.
+        # A state file of another version was written under other Yugen rules: the node does not start on it
+        # (a replay verifies nothing), and -reindex validates the chain again.
         want = n1.yugen_getinfo()
+        height = n1.getblockcount()
         stop_node(n1, 1)
         path = os.path.join(self.options.tmpdir, 'node1', 'regtest', 'yugen', 'state.dat')
         with open(path, 'rb') as f:
@@ -168,14 +192,23 @@ class YugenFreeMovementTest(YugenBundleVbTest):
         body = body[:4] + (1).to_bytes(4, 'little') + body[8:]   # as 6.23.0-beta4 wrote it, checksum redone
         with open(path, 'wb') as f:
             f.write(body + hashlib.sha256(hashlib.sha256(body).digest()).digest())
+        assert_start_raises_init_error(1, self.options.tmpdir, CAP_ARGS, 'was written under other Yugen rules')
+        self.check('a version 1 state file: the node refuses to start', True)
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS + ['-reindex'])
+        for _ in range(240):
+            if n1.getblockcount() >= height:
+                break
+            time.sleep(0.5)
+        got = n1.yugen_getinfo()
+        self.check('-reindex validates the chain again and arrives at the same state',
+                   n1.getblockcount() == height and
+                   all(got[k] == want[k] for k in ('pool_balance_zat', 'root', 'tree_size', 'pool_cap_zat')), str((want, got)))
+        stop_node(n1, 1)
+        with open(path, 'rb') as f:
+            self.check('the state file is written again in this release\'s format', int.from_bytes(f.read()[4:8], 'little') == 7)
         self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS)
         connect_nodes_bi(self.nodes, 0, 1)
-        got = n1.yugen_getinfo()
-        with open(os.path.join(self.options.tmpdir, 'node1', 'regtest', 'debug.log')) as f:
-            ignored = 'unknown format, ignored' in f.read()
-        self.check('a version 1 state file is ignored and the state replayed',
-                   ignored and all(got[k] == want[k] for k in ('pool_balance_zat', 'root', 'tree_size', 'pool_cap_zat')),
-                   str((ignored, want, got)))
+        sync_blocks([n0, n1])
 
         bad = [n for n, ok in self.results if not ok]
         assert not bad, bad
