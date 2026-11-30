@@ -15,6 +15,9 @@ v + fee, so with one wallet B equals the wallet's Yugen balance. Then:
 - §7.9 rule 1b (SPEC-219): copies of the wallet's withdrawal whose outputs sum to less than its
   value balance (a surplus to the miner), to more, or to nothing, and one with a transparent input,
   are refused by the pool (bad-yugen-leaf-withdrawal-outputs, -inputs); the exact one is mined;
+- §7.9 rule 1c (SPEC-220): copies of the wallet's deposit, shown to node 1 alone (offline while the
+  wallet sends it), with its fee routed into a change output or with a second input whose value would
+  go to the miner, are refused by the pool (bad-yugen-leaf-deposit-balance); the exact one is accepted;
 - reorganisation: invalidateblock on the withdrawal block restores B from the undo record,
   reconsiderblock applies it again;
 - restart: the state is loaded from <datadir>/regtest/yugen/state.dat with no replay;
@@ -25,6 +28,7 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
@@ -167,6 +171,23 @@ class YugenTurnstileTest(BitcoinTestFramework):
                 msg = e.error['message']
             assert reason in msg, (name, msg)
 
+    def rule_1c(self, node, txhex, extra):
+        """§7.9 rule 1c on altered copies of a wallet deposit (no output): inputs = outputs + vb_in."""
+        head, vin, vout, rest = split_transparent(txhex)
+        assert_equal(len(vout), 0)
+        change = bytes.fromhex(node.validateaddress(node.getnewaddress())['scriptPubKey'])
+        txid, n = extra
+        second = bytes.fromhex(txid)[::-1] + n.to_bytes(4, 'little') + b'\x00' + b'\xff' * 4
+        cases = [('its fee into a change output', vin, [(100000, change)]),
+                 ('a second input, its value to the miner', vin + [second], [])]
+        for name, ins, outs in cases:
+            try:
+                node.sendrawtransaction(join_transparent(head, ins, outs, rest), True)   # past absurdly-high-fee
+                msg = 'accepted'
+            except JSONRPCException as e:
+                msg = e.error['message']
+            assert 'bad-yugen-leaf-deposit-balance' in msg, (name, msg)
+
     def ybalance(self):
         return zat(str(self.wallet('getbalance')))
 
@@ -182,8 +203,18 @@ class YugenTurnstileTest(BitcoinTestFramework):
         fund = n0.sendtoaddress(dep, 5)
         self.mine(1)
         self.check(0, 0)
+        # Node 1 offline while the wallet sends the deposit, so its copies meet rule 1c there, not a conflict.
+        for p in n1.getpeerinfo():
+            n1.disconnectnode(p['addr'])
+        while n0.getpeerinfo() or n1.getpeerinfo():
+            time.sleep(0.2)
         sh = self.wallet('shield', json.dumps([fund]))
         sh = sh if isinstance(sh, str) else sh['txid']
+        shex = n0.getrawtransaction(sh)
+        coin = [u for u in n0.listunspent() if u['txid'] != fund][0]
+        self.rule_1c(n1, shex, (coin['txid'], coin['vout']))
+        assert_equal(n1.sendrawtransaction(shex), sh)
+        connect_nodes_bi(self.nodes, 0, 1)
         hd = self.mine(1)[0]
         assert sh in n0.getblock(hd)['tx']
         b1 = zat(5) - YUGEN_FEE

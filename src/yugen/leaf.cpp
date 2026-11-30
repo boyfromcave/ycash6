@@ -87,6 +87,24 @@ bool CheckLeafTransferStructure(const CTransaction& tx, CValidationState& state)
     return true;
 }
 
+bool CheckLeafDepositBalance(const CTransaction& tx, CAmount transparentIn, CValidationState& state)
+{
+    // §7.9 rule 1c (SPEC-220; the lead architect, 2026-11-29): rule B1 for a leaf deposit
+    // (value_balance < 0). Sum(vin) = Sum(vout) + vb_in, so the transaction's fee is exactly the transfer's
+    // declared fee: a deposit with vb_in below the fee cannot take fee - vb_in to its change, and none
+    // routes its fee back into its own outputs. Values are within MAX_MONEY (CheckTransaction, the
+    // input loop of CheckTxInputs, rule 1's vb range), so the sum cannot overflow. A verdict: the inputs
+    // are named in the txid and their values are on chain.
+    auto t = tx.GetYugenTransfer();
+    if (!t || t->valueBalance >= 0) return true;
+    CAmount out = 0;
+    for (const CTxOut& o : tx.vout) out += o.nValue;
+    if (transparentIn != out - t->valueBalance)
+        return state.DoS(100, false, REJECT_INVALID, "bad-yugen-leaf-deposit-balance", BodyCorruption::Default,
+                         strprintf("inputs %d, outputs %d plus the deposit %d", transparentIn, out, -t->valueBalance));
+    return true;
+}
+
 // Every Yugen transaction: no Sprout or Sapling part (checked after `Transparent`, as §15.1 and
 // §7.9 rule 1a order the envelope's errors).
 static bool NoShieldedParts(const CTransaction& tx, CValidationState& state)

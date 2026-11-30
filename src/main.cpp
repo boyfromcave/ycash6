@@ -3062,6 +3062,10 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
 
         }
 
+        // Yugen §7.9 rule 1c (SPEC-220): a leaf deposit's inputs are its outputs plus the deposit.
+        if (tx.IsYugen() && !yugen::CheckLeafDepositBalance(tx, nValueIn, state))
+            return false;
+
         try {
             nValueIn += tx.GetShieldedValueIn();
         } catch (const std::runtime_error& e) {

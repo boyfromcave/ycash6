@@ -26,6 +26,12 @@ bool CheckLeafTransferStructure(const CTransaction& tx, CValidationState& state)
 // is refused by the anchor rule, §7.9 rule 2, instead).
 bool CheckLeafEnvelope(const CTransaction& tx, int nHeight, int activationHeight, CValidationState& state);
 
+// §7.9 rule 1c (SPEC-220): a leaf deposit's transparent inputs, whose values sum to `transparentIn`,
+// equal its transparent outputs plus the deposited amount vb_in = -value_balance, as a bundled
+// deposit's do (rule B1, B6). Its transaction fee is then exactly the transfer's fee
+// (bad-yugen-leaf-deposit-balance). Needs the inputs' values: Consensus::CheckTxInputs calls it.
+bool CheckLeafDepositBalance(const CTransaction& tx, CAmount transparentIn, CValidationState& state);
+
 } // namespace yugen
 
 #endif

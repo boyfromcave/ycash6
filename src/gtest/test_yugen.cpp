@@ -181,6 +181,65 @@ TEST(Yugen, LeafWithdrawalOutputsSumToValueBalance) {
     EXPECT_EQ(exact.GetShieldedValueIn() - exact.GetValueOut(), (CAmount)exact.GetYugenTransfer()->Fee());
 }
 
+// §7.9 rule 1c (SPEC-220; the lead architect, 2026-11-29): a leaf deposit's transparent inputs are exactly
+// its outputs plus the deposited amount vb_in, as rule B1 for a bundled deposit, so its transaction's fee is
+// the declared fee. Before it, a deposit with vb_in below the fee took fee - vb_in to its change (the pool
+// paid it, unclassified), and any deposit could route its fee into its own change. A verdict (DoS 100), in
+// Consensus::CheckTxInputs, which blocks and the pool both run.
+#include "coins.h"
+#include "main.h"
+TEST(Yugen, LeafDepositInputsAreOutputsPlusDeposit) {
+    const CAmount fee = yugen::BASE_FEE + yugen::LEAF_PROOF_FEE;
+    auto reason = [](const CMutableTransaction& m, CAmount in, int* dos = nullptr) {
+        CValidationState st;
+        if (yugen::CheckLeafDepositBalance(CTransaction(m), in, st)) return std::string("ok");
+        if (dos) st.IsInvalid(*dos);
+        return st.GetRejectReason();
+    };
+    const CAmount d = 5 * COIN;
+    EXPECT_EQ(reason(LeafWithVb(-d, {}), d), "ok");                          // no change
+    EXPECT_EQ(reason(LeafWithVb(-d, {COIN}), d + COIN), "ok");               // change
+    EXPECT_EQ(reason(LeafWithVb(-d, {COIN - fee}), d + COIN), "bad-yugen-leaf-deposit-balance");   // fee into change
+    int dos = 0;
+    EXPECT_EQ(reason(LeafWithVb(-d, {COIN}), d + COIN + 1, &dos), "bad-yugen-leaf-deposit-balance");   // surplus to the miner
+    EXPECT_EQ(dos, 100);
+    EXPECT_EQ(reason(LeafWithVb(-d, {COIN + 1}), d + COIN), "bad-yugen-leaf-deposit-balance");   // short
+    // vb_in below the fee: before the rule, fee - vb_in reached the change.
+    const CAmount small = 100000;
+    ASSERT_LT(small, fee);
+    EXPECT_EQ(reason(LeafWithVb(-small, {COIN - small}), COIN), "ok");
+    EXPECT_EQ(reason(LeafWithVb(-small, {COIN - small + (fee - small)}), COIN), "bad-yugen-leaf-deposit-balance");
+    // Withdrawals and transfers without VB are rule 1b's and 1a's.
+    EXPECT_EQ(reason(LeafWithVb(d, {d}), 0), "ok");
+    // Through Consensus::CheckTxInputs, with the input coin in a view: the fee is the declared fee exactly.
+    SelectParams(CBaseChainParams::REGTEST);
+    CCoinsViewDummy base;
+    CCoinsViewCache view(&base);
+    const uint256 prev = uint256S("0a");
+    {
+        CCoinsModifier c = view.ModifyCoins(prev);
+        c->vout.resize(1);
+        c->vout[0] = CTxOut(COIN, CScript() << OP_TRUE);
+        c->nHeight = 1;
+    }
+    auto checked = [&](CMutableTransaction m, CAmount* txfee) {
+        m.vin.resize(1);
+        m.vin[0].prevout = COutPoint(prev, 0);
+        const CTransaction tx(m);
+        CValidationState st;
+        if (!Consensus::CheckTxInputs(tx, st, view, 10, Params().GetConsensus())) return st.GetRejectReason();
+        *txfee = view.GetValueIn(tx) - tx.GetValueOut();
+        return std::string("ok");
+    };
+    CAmount txfee = 0;
+    EXPECT_EQ(checked(LeafWithVb(-small, {COIN - small}), &txfee), "ok");
+    EXPECT_EQ(txfee, fee);
+    EXPECT_EQ(checked(LeafWithVb(-d / 10, {COIN - d / 10}), &txfee), "ok");
+    EXPECT_EQ(txfee, fee);
+    EXPECT_EQ(checked(LeafWithVb(-small, {COIN - small + (fee - small)}), &txfee), "bad-yugen-leaf-deposit-balance");
+    EXPECT_EQ(checked(LeafWithVb(-d / 10, {COIN - d / 10 - fee}), &txfee), "bad-yugen-leaf-deposit-balance");
+}
+
 // F-4 (559025d04): the node's PQ script recheck (RecheckPQScripts, run by the miner's template trial and the
 // mempool recheck) accepts a Yugen-group v4 transaction (ZIP-243 + hashYugen, N-TX) whose PQ input is correctly
 // signed. Before the fix it answered "non-v4 transaction (R-A3)": PQ-funded Yugen deposits were relayed but never
