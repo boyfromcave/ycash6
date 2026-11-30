@@ -117,13 +117,10 @@ static constexpr size_t PROOF_BYTES_MAX = 1835008;        // §16.2 W1
 static constexpr size_t BLOCK_BYTES_MAX = 2000000;        // §16.2 W2
 static constexpr size_t BLOCK_WEIGHT_MAX = 4000000;       // §16.2 W3 (W)
 
-// §13.3.1 (provisional, plan step 1.7): the value-cap ratchet (§13.3.6) and the outflow window's gross
-// cap K (§13.3.5). Amounts in zatoshi.
+// §13.3.1 (provisional, plan step 1.7): the value-cap ratchet (§13.3.6). Amounts in zatoshi.
 static constexpr uint64_t RATCHET_C0 = 2100000000000ULL;   // 21,000 YEC
 static constexpr uint32_t RATCHET_P = 103680;
 static constexpr uint64_t RATCHET_CMAX = 64 * RATCHET_C0;
-static constexpr uint32_t OUTFLOW_WINDOW = 1152;
-static constexpr uint64_t OUTFLOW_CAP_PERMILLE = 125;
 
 // §13.3.6: cap(h) from c0 at h0, doubling every p blocks, linear in between, never above cmax (no
 // frozen mode on this line, so h' = h). yugen-ref safety::ratchet_cap.
@@ -138,13 +135,6 @@ inline uint64_t RatchetCap(int64_t h, int64_t h0, uint64_t c0, uint32_t p, uint6
     return cap < cmax ? (uint64_t)cap : cmax;
 }
 inline uint64_t ValueCap(int h, int act) { return RatchetCap(h, act, RATCHET_C0, RATCHET_P, RATCHET_CMAX); }
-// §13.3.5: K = floor(cap(h_w) * OUTFLOW_CAP_PERMILLE / 1000), h_w the first height of h's window.
-inline uint64_t OutflowK(uint64_t capAtWindowStart) { return (uint64_t)((unsigned __int128)capAtWindowStart * OUTFLOW_CAP_PERMILLE / 1000); }
-inline uint64_t GrossCap(int h, int act)
-{
-    const int hw = h <= act ? act : act + (h - act) / (int)OUTFLOW_WINDOW * (int)OUTFLOW_WINDOW;
-    return OutflowK(ValueCap(hw, act));
-}
 
 // §15.1 (spec 0.5.4): Ycash's compact size in its shortest form only. 0: read; 1: the field ends
 // first (`Truncated`); 2: a longer form than needed (the caller's `Vout` or `Vin`).

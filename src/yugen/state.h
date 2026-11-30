@@ -91,8 +91,8 @@ struct BlockCoins {
     BundleCoinsMap bundles;
     CAmount debited{0};                         // what the earlier Yugen transfers took from B (S3)
 };
-// For each Yugen transaction of a block at pindex in block order, after UpdateCoins: a bundle's B6
-// failure above K, its S1, S2 and S3 decisions, rule B6's coin and balance checks of each applied deposit, its inputs spent and
+// For each Yugen transaction of a block at pindex in block order, after UpdateCoins: a bundle's N-D12
+// record-output failure, its S1, S2 and S3 decisions, rule B6's coin and balance checks of each applied deposit, its inputs spent and
 // its applied records' outputs created at its txid (indices across all records, §15.5), and `undo`
 // (the bundle's CTxUndo) given the applied mask (its first entry, UndoMask) and the spent coins.
 // `transparentDelta` changes by the outputs created less the coins spent. The deposit scripts are

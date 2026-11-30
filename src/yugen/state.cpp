@@ -542,14 +542,13 @@ static unsigned int ConsensusScriptFlags(int h, const Consensus::Params& consens
 static bool Ensure(const CBlockIndex* pindex, const CChainParams& params, std::string& err);
 
 // The transfer's own failures of the bundle, skipped or not, as pure functions of the transfer (the reject
-// reason, or nullptr): B6 first, a withdrawal above the window's gross cap K (§13.3.5); then N-D12, a
+// reason, or nullptr): N-D12, a
 // record output the vault primitive or the YED module would read (an act, a V- or I-shaped script):
 // neither sees record outputs, so it pays by a leaf. ConnectBundleCoins's pre-scan and its loop both
 // decide by this one function, so the deposits the module is asked about are exactly those the loop
 // can reach.
-static const char* BundleFailure(const Transfer& t, uint64_t K)
+static const char* BundleFailure(const Transfer& t)
 {
-    if (t.valueBalance > 0 && (uint64_t)t.valueBalance > K) return "bad-yugen-bundle-withdrawal-above-k";
     for (const auto& o : t.vout) {
         const CScript spk(o.script.begin(), o.script.end());
         vault::VaultParams vp;
@@ -577,13 +576,13 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     if (ts.empty() || !Ensure(pindex->pprev, params, err)) return true;
     const int h = pindex->nHeight;
     const int act = ActivationHeight(params);
-    const uint64_t K = GrossCap(h, act), cap = ValueCap(h, act);
+    const uint64_t cap = ValueCap(h, act);
     BundleCoins& out = bc.bundles[tx.GetHash()];
     out = BundleCoins();
     out.flags = flags;
     // N-D12: the module's answer for the deposit coins, asked once (one lock, one tip read). Only a deposit
     // that can reach the module's test below is asked: one before the first transfer that fails the bundle
-    // (B6's K, a record output: pure functions of the transfer), whose nullifiers are unspent and whose every
+    // (a record output: a pure function of the transfer), whose nullifiers are unspent and whose every
     // coin exists, is unspent, mature and older than this block in the view as it stands. The loop only
     // spends coins and adds nullifiers, so a deposit left out here is skipped (or never reached) below
     // whatever the module says, and the decisions are those of asking for every coin; a peer's deposits of
@@ -593,7 +592,7 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     std::vector<size_t> askedAt(ts.size(), NOT_ASKED);   // a deposit's first coin's position in `asked`
     for (size_t j = 0; j < ts.size(); j++) {
         const auto& t = ts[j];
-        if (BundleFailure(t, K)) break;
+        if (BundleFailure(t)) break;
         if (t.valueBalance >= 0) continue;
         bool eligible = true;
         for (const auto& nf : t.nf) if (g_state.nullifiers.count(nf) || bc.nfs.count(nf)) eligible = false;
@@ -613,8 +612,8 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     std::vector<CTxInUndo> spent;
     for (size_t j = 0; j < ts.size(); j++) {
         const auto& t = ts[j];
-        // B6's K and N-D12's record outputs fail the bundle, skipped or not (BundleFailure).
-        if (const char* why = BundleFailure(t, K)) return state.DoS(100, false, REJECT_INVALID, why);
+        // N-D12's record outputs fail the bundle, skipped or not (BundleFailure).
+        if (const char* why = BundleFailure(t)) return state.DoS(100, false, REJECT_INVALID, why);
         // S1: a nullifier spent on chain, earlier in the block or earlier in this bundle.
         bool skip = false;
         for (const auto& nf : t.nf) if (g_state.nullifiers.count(nf) || bc.nfs.count(nf)) skip = true;
@@ -825,7 +824,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
                             const BundleCoinsMap& coins)
 {
     const int act = ActivationHeight(params);
-    const uint64_t K = GrossCap(h, act), cap = ValueCap(h, act);   // §13.3.5, §13.3.6
+    const uint64_t cap = ValueCap(h, act);   // §13.3.6
     rec.treeSizeBefore = (h == act ? 0 : 1) + s.cms.size();
     rec.hash = block.GetHash();
     rec.balanceBefore = s.balance;
@@ -867,12 +866,9 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
                     return state.DoS(100, false, REJECT_INVALID, "bad-yugen-bundle-anchor-root");
                 heights.push_back(ha);
             }
-            // B6: a withdrawal above K fails the bundle; S1 here; a deposit's S2 and S3 as decided where
+            // S1 here; a deposit's S2 and S3 as decided where
             // the bundle stands (`coins`), which must agree with S1 for every transfer and with S3 for
             // every applied deposit. B7.
-            for (const auto& t : ts)
-                if (t.valueBalance > 0 && (uint64_t)t.valueBalance > K)
-                    return state.DoS(100, false, REJECT_INVALID, "bad-yugen-bundle-withdrawal-above-k");
             const auto bcIt = coins.find(tx.GetHash());
             const BundleCoins* bc = bcIt == coins.end() ? nullptr : &bcIt->second;
             if (bc && bc->applied.size() != ts.size()) return state.Error("yugen-bundle-coins: mask length");
@@ -966,9 +962,6 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
                 return state.DoS(100, false, REJECT_INVALID, "bad-yugen-nullifier-spent");
             blockNfs.insert(nf);
         }
-        // §13.3.5: a withdrawal above the window's gross cap K is invalid.
-        if (t->valueBalance > 0 && (uint64_t)t->valueBalance > K)
-            return state.DoS(100, false, REJECT_INVALID, "bad-yugen-withdrawal-above-k");
         if (!debit(t->TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");
         // §13.3.6: a deposit that takes B above cap(h) makes the block invalid.
         if (t->valueBalance < 0 && s.balance > (CAmount)cap) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-value-cap");

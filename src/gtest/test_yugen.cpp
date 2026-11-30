@@ -1241,13 +1241,6 @@ TEST(Yugen, BundleVbRecordsConnect) {
         EXPECT_TRUE(outs->IsAvailable(1));
     }
     {
-        // §13.3.5, B6: a withdrawal above the window's gross cap K fails the bundle, even where S1 or S2
-        // would skip it.
-        VbBundle wide;
-        wide.withdrawal = (CAmount)yugen::GrossCap(YugenChain::ACT + 1, YugenChain::ACT) + 1;
-        EXPECT_EQ(refused(wide.Tx(c.h0), wide.Spk()), "bad-yugen-bundle-withdrawal-above-k");
-    }
-    {
         // N-D12: a record output the vault primitive or the YED module would read (V- or I-shaped, an act)
         // fails the bundle: neither sees record outputs.
         vault::VaultParams v;
@@ -1440,33 +1433,35 @@ std::array<uint8_t, 32> Nf(uint8_t b) { std::array<uint8_t, 32> n{}; n[0] = b; r
 } // namespace
 
 TEST(Yugen, BundlePreScanStopsAtFailingTransfer) {
-    // N-D12 cost and B6: the module is asked only about deposits before the first transfer that fails the
-    // bundle; the bundle fails with that transfer's reason whatever the module says.
+    // N-D12 cost: the module is asked only about deposits before the first transfer that fails the
+    // bundle; the bundle fails with that transfer's reason whatever the module says. A withdrawal of any
+    // size is no failure of the bundle (no per-withdrawal maximum).
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
     const GenCoin a{COutPoint(uint256S("a1"), 0), CoinState::P2PKH, 2000000};
-    const uint64_t K = yugen::GrossCap(YugenChain::ACT + 1, YugenChain::ACT);
+    const uint64_t large = 100000 * (uint64_t)COIN;
     const GenTransfer dep{-1500000, 1, 2, {{500000, PayTo(1)}}, {a.p}};
-    const GenTransfer aboveK{(int64_t)K + 1, 3, 4, {{K + 1, PayTo(2)}}, {}};
+    const GenTransfer wide{(int64_t)large, 3, 4, {{large, PayTo(2)}}, {}};
     const GenTransfer shaped{400000, 5, 6, {{400000, Shaped()}}, {}};
     const GenTransfer fine{400000, 7, 8, {{400000, PayTo(3)}}, {}};
     ModuleHook hook;
     g_tracked.insert(a.p);   // the module would skip the deposit: the failure still wins
     auto run = [&](const std::vector<GenTransfer>& ts) { g_askedCount = 0; return RunConnect(c, GenBundle(c.h0, ts), {a}, {}, 0, nullptr); };
-    EXPECT_EQ(run({aboveK, dep}).fail, "bad-yugen-bundle-withdrawal-above-k");
-    EXPECT_EQ(g_askedCount, 0u);
     EXPECT_EQ(run({shaped, dep}).fail, "bad-yugen-bundle-record-output");
     EXPECT_EQ(g_askedCount, 0u);
     EXPECT_EQ(run({fine, shaped, dep, dep}).fail, "bad-yugen-bundle-record-output");
     EXPECT_EQ(g_askedCount, 0u);
     // A deposit before the failing transfer is asked; the bundle still fails.
-    EXPECT_EQ(run({dep, aboveK}).fail, "bad-yugen-bundle-withdrawal-above-k");
+    EXPECT_EQ(run({dep, shaped}).fail, "bad-yugen-bundle-record-output");
     EXPECT_EQ(g_askedCount, 1u);
     g_tracked.clear();
     const Outcome ok = run({dep, fine});
     EXPECT_EQ(ok.fail, "");
     EXPECT_EQ(ok.applied, std::vector<bool>({true, true}));
     EXPECT_EQ(g_askedCount, 1u);
+    const Outcome free = run({wide, dep});
+    EXPECT_EQ(free.fail, "");
+    EXPECT_EQ(free.applied, std::vector<bool>({true, true}));
 }
 
 // CheckMempoolTx at the test chain's tip (block 32, so a candidate for block 33), with pcoinsTip over
@@ -1789,14 +1784,12 @@ Outcome AskEveryCoin(const std::vector<GenTransfer>& ts, const std::vector<GenCo
                      CAmount debited, const std::vector<bool>* recorded, const CScript& shaped)
 {
     const int h = YugenChain::ACT + 1;
-    const uint64_t K = yugen::GrossCap(h, YugenChain::ACT);
     const CAmount cap = (CAmount)yugen::ValueCap(h, YugenChain::ACT);
     std::map<COutPoint, GenCoin> byP;
     for (const auto& k : coins) byP[k.p] = k;
     Outcome o;
     for (size_t j = 0; j < ts.size(); j++) {
         const auto& g = ts[j];
-        if (g.vb > 0 && (uint64_t)g.vb > K) return Outcome{"bad-yugen-bundle-withdrawal-above-k", {}, {}};
         for (const auto& v : g.vout) if (v.second == shaped) return Outcome{"bad-yugen-bundle-record-output", {}, {}};
         bool skip = nfs.count(Nf(g.nf0)) || nfs.count(Nf(g.nf1));
         if (!skip && g.vb < 0) {
@@ -1841,11 +1834,10 @@ TEST(Yugen, BundleDecisionsMatchAskEveryCoin) {
     // N-D12: ConnectBundleCoins asks the module only about deposits its pre-scan finds eligible; its decisions
     // must be those of asking about every coin. Randomized bundles (deposits and withdrawals, shared and
     // reused coins, spent nullifiers, coins missing, spent, P2SH, immature, of the same block or tracked,
-    // unbalanced deposits, S3's cap, failing transfers anywhere) under a known module and under an unknown
+    // unbalanced deposits, S3's cap, large withdrawals, failing transfers anywhere) under a known module and under an unknown
     // one with a recorded mask (full, short or none), compared outcome for outcome.
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
-    const uint64_t K = yugen::GrossCap(YugenChain::ACT + 1, YugenChain::ACT);
     const CAmount cap = (CAmount)yugen::ValueCap(YugenChain::ACT + 1, YugenChain::ACT);
     const CScript shaped = Shaped();
     std::mt19937_64 rng(0x59756765ULL);
@@ -1873,7 +1865,7 @@ TEST(Yugen, BundleDecisionsMatchAskEveryCoin) {
                 if (change > 0 || p(0.1)) g.vout.push_back({(uint64_t)change, p(0.05) ? shaped : PayTo(4)});
                 g.vb = -(sum - change) + (p(0.1) ? (p(0.5) ? 1 : -1) : 0);
             } else {
-                g.vb = p(0.07) ? (int64_t)K + 1 : (int64_t)u(1, 2000000);
+                g.vb = p(0.07) ? 100000 * COIN : (int64_t)u(1, 2000000);   // any size: no per-withdrawal maximum
                 g.vout.push_back({(uint64_t)g.vb, p(0.07) ? shaped : PayTo(5)});
             }
         }
@@ -1910,27 +1902,34 @@ TEST(Yugen, BundleDecisionsMatchAskEveryCoin) {
     EXPECT_LT(asked, everyCoin);
 }
 
-TEST(Yugen, LeafValueCapAndGrossCap) {
-    // §13.3.6: a leaf deposit that takes B above cap(h) makes the block invalid; §13.3.5: a leaf
-    // withdrawal above K is invalid.
+TEST(Yugen, LeafValueCapAndFreeWithdrawal) {
+    // §13.3.6: a leaf deposit that takes B above cap(h) makes the block invalid. A withdrawal has no
+    // maximum of its own: the turnstile alone bounds it (§13.3.2).
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());
     const int64_t cap = (int64_t)yugen::ValueCap(YugenChain::ACT + 1, YugenChain::ACT);
-    const int64_t K = (int64_t)yugen::GrossCap(YugenChain::ACT + 1, YugenChain::ACT);
     EXPECT_EQ(yugen::ValueCap(YugenChain::ACT, YugenChain::ACT), yugen::RATCHET_C0);
     EXPECT_EQ(cap, (int64_t)(yugen::RATCHET_C0 + yugen::RATCHET_C0 / yugen::RATCHET_P));   // one block on: linear
-    EXPECT_EQ(K, (int64_t)yugen::RATCHET_C0 / 8);
     auto reason = [&](const CTransaction& leaf) {
         CValidationState st;
         const bool ok = c.Connect(YugenChain::Block({leaf}), true, st);
         return ok ? std::string("ok") : st.GetRejectReason();
     };
     EXPECT_EQ(reason(YugenChain::Leaf(1, 2, -(cap + 1000000))), "bad-yugen-value-cap");
-    EXPECT_EQ(reason(YugenChain::Leaf(1, 2, K + 1)), "bad-yugen-withdrawal-above-k");
     EXPECT_EQ(reason(YugenChain::Leaf(1, 2, -1000000)), "ok");
+    // The whole pool leaves in one leaf withdrawal: a deposit of 20,000 YEC, then all of it less the two fees.
+    const int64_t d = 20000 * COIN, fee = (int64_t)yugen::BASE_FEE;
+    auto both = [&](int64_t w) {
+        CValidationState st;
+        const bool ok = c.Connect(YugenChain::Block({YugenChain::Leaf(1, 2, -d), YugenChain::Leaf(3, 4, w)}), true, st);
+        return ok ? std::string("ok") : st.GetRejectReason();
+    };
+    EXPECT_EQ(both(d - 2 * fee), "ok");
+    EXPECT_EQ(both(d - 2 * fee + 1), "bad-yugen-turnstile");
+    EXPECT_EQ(reason(YugenChain::Leaf(1, 2, 1)), "bad-yugen-turnstile");   // an empty pool pays nothing
 }
 
-TEST(Yugen, RatchetAndOutflowCapVectors) {
+TEST(Yugen, RatchetVectors) {
     // safety.json (spec 0.5.4): YUGEN_SAFETY_VECTORS, else next to YUGEN_BUNDLE_VECTORS.
     std::string path;
     if (const char* p = std::getenv("YUGEN_SAFETY_VECTORS")) path = p;
@@ -1942,7 +1941,7 @@ TEST(Yugen, RatchetAndOutflowCapVectors) {
     ASSERT_TRUE(doc.read(ss.str())) << path;
     const UniValue& v = doc["vectors"];
     auto u64 = [](const UniValue& x) { return (uint64_t)std::stoull(x.get_str()); };
-    int ratchet = 0, caps = 0, windows = 0;
+    int ratchet = 0;
     for (size_t i = 0; i < v.size(); i++) {
         const UniValue& x = v[i];
         const std::string kind = x["kind"].get_str();
@@ -1950,20 +1949,10 @@ TEST(Yugen, RatchetAndOutflowCapVectors) {
             EXPECT_EQ(yugen::RatchetCap(x["h"].get_int64(), x["h0"].get_int64(), u64(x["c0"]), (uint32_t)x["p"].get_int64(), u64(x["cmax"])),
                       u64(x["cap"])) << i;
             ratchet++;
-        } else if (kind == "outflow-caps") {
-            EXPECT_EQ(yugen::OutflowK(u64(x["cap_at_window_start"])), u64(x["k"])) << i;
-            caps++;
-            if (!x["h"].isNull()) {
-                const int h = x["h"].get_int(), h0 = x["h0"].get_int();
-                EXPECT_EQ(yugen::ValueCap(x["window_start"].get_int(), h0), u64(x["cap_at_window_start"])) << i;
-                EXPECT_EQ(yugen::GrossCap(h, h0), u64(x["k"])) << i;
-                windows++;
-            }
         }
     }
     EXPECT_GT(ratchet, 0);
-    EXPECT_GT(caps, 0);
-    std::cout << "ratchet " << ratchet << ", outflow caps " << caps << " (" << windows << " with a window)" << std::endl;
+    std::cout << "ratchet " << ratchet << std::endl;
 }
 
 TEST(Yugen, DecodeRecordManyInputsIsFast) {
