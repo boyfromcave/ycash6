@@ -15,6 +15,8 @@ namespace yugen {
 
 // Context-free parts of §7.9 rule 1 and §7.1: the transfer decodes, LEAFFEE is set, the proofs
 // and the transaction bytes are within W4. Canary claims are refused on this line until §13.2 lands.
+// §7.9 rule 1b (SPEC-219): a leaf withdrawal has no transparent input and outputs summing to exactly
+// its value balance (bad-yugen-leaf-withdrawal-inputs, -outputs).
 bool CheckLeafTransferStructure(const CTransaction& tx, CValidationState& state);
 
 // Spec 0.5.3 §7.9 rule 1a (the leaf envelope; doc/yugen-node.md N-D9): the fields of a leaf's

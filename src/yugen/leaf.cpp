@@ -66,6 +66,24 @@ bool CheckLeafTransferStructure(const CTransaction& tx, CValidationState& state)
         return state.DoS(100, false, REJECT_INVALID, "bad-yugen-leaf-weight",
                          BodyCorruption::Possible);   // the excess is in the proofs, outside the txid (N-D7)
     }
+    // §7.9 rule 1b (SPEC-219; the lead architect, 2026-11-29): a leaf withdrawal (value_balance > 0) has
+    // no transparent input, and its output values sum to exactly value_balance, as a bundled
+    // withdrawal's (rule B1, §15.5). Its transaction's fee is then exactly the transfer's declared fee:
+    // one shape for a leaf and a bundled withdrawal. (VB with value_balance 0
+    // is refused by §7.1, and without VB rule 1a allows no transparent output: no other case remains.)
+    // The fields are in the txid: a verdict on the transaction.
+    if (t->valueBalance > 0) {
+        if (!tx.vin.empty())
+            return state.DoS(100, false, REJECT_INVALID, "bad-yugen-leaf-withdrawal-inputs");
+        CAmount out = 0;
+        for (const CTxOut& o : tx.vout) {
+            if (!MoneyRange(o.nValue) || !MoneyRange(out + o.nValue))
+                return state.DoS(100, false, REJECT_INVALID, "bad-yugen-leaf-withdrawal-outputs");
+            out += o.nValue;
+        }
+        if (out != t->valueBalance)
+            return state.DoS(100, false, REJECT_INVALID, "bad-yugen-leaf-withdrawal-outputs");
+    }
     return true;
 }
 

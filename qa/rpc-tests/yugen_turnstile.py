@@ -12,6 +12,9 @@ block the pool balance B (yugen_getinfo, getblockchaininfo and getblock valuePoo
 checked on both nodes against the transfers: a deposit of v adds v - fee, a withdrawal of v takes
 v + fee, so with one wallet B equals the wallet's Yugen balance. Then:
 
+- §7.9 rule 1b (SPEC-219): copies of the wallet's withdrawal whose outputs sum to less than its
+  value balance (a surplus to the miner), to more, or to nothing, and one with a transparent input,
+  are refused by the pool (bad-yugen-leaf-withdrawal-outputs, -inputs); the exact one is mined;
 - reorganisation: invalidateblock on the withdrawal block restores B from the undo record,
   reconsiderblock applies it again;
 - restart: the state is loaded from <datadir>/regtest/yugen/state.dat with no replay;
@@ -24,6 +27,7 @@ import subprocess
 import tempfile
 from decimal import Decimal
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     VAULT_BRANCH_ID, assert_equal, connect_nodes_bi, nuparams, rpc_auth_pair, rpc_port,
@@ -40,6 +44,47 @@ ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN
                                    '-debug=yugen']
 YUGEN_FEE = 100000 + 155600          # BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2)
 ANCHOR_GRID, ANCHOR_MIN_DEPTH = 16, 3
+
+
+def compact_read(b, o):
+    c = b[o]
+    if c < 253:
+        return c, o + 1
+    k = {253: 2, 254: 4, 255: 8}[c]
+    return int.from_bytes(b[o + 1:o + 1 + k], 'little'), o + 1 + k
+
+
+def compact(n):
+    return bytes([n]) if n < 253 else b'\xfd' + n.to_bytes(2, 'little')
+
+
+def split_transparent(txhex):
+    """A v4 transaction as (header, raw inputs, [(value, script)], the bytes after the outputs)."""
+    b = bytes.fromhex(txhex)
+    o = 8                                   # header, version group
+    n, o = compact_read(b, o)
+    vin = []
+    for _ in range(n):
+        s = o
+        o += 36
+        k, o = compact_read(b, o)
+        o += k + 4
+        vin.append(b[s:o])
+    n, o = compact_read(b, o)
+    vout = []
+    for _ in range(n):
+        v = int.from_bytes(b[o:o + 8], 'little')
+        k, o = compact_read(b, o + 8)
+        vout.append((v, b[o:o + k]))
+        o += k
+    return b[:8], vin, vout, b[o:]
+
+
+def join_transparent(head, vin, vout, rest):
+    out = head + compact(len(vin)) + b''.join(vin) + compact(len(vout))
+    for v, script in vout:
+        out += v.to_bytes(8, 'little') + compact(len(script)) + script
+    return (out + rest).hex()
 
 
 def zat(x):
@@ -104,6 +149,24 @@ class YugenTurnstileTest(BitcoinTestFramework):
             d = n.yugen_getblockdata(n.getblockcount())
             assert_equal(d['pool_balance_after_zat'], want)
 
+    def rule_1b(self, node, txhex):
+        """§7.9 rule 1b on altered copies of a wallet withdrawal (one output, no input)."""
+        head, vin, vout, rest = split_transparent(txhex)
+        assert_equal((len(vin), len(vout)), (0, 1))
+        value, script = vout[0]
+        cases = [('a surplus of 1 zat', [], [(value - 1, script)], 'bad-yugen-leaf-withdrawal-outputs'),
+                 ('a surplus of all but 1 zat', [], [(1, script)], 'bad-yugen-leaf-withdrawal-outputs'),
+                 ('above the value balance', [], [(value + 1, script)], 'bad-yugen-leaf-withdrawal-outputs'),
+                 ('no output', [], [], 'bad-yugen-leaf-withdrawal-outputs'),
+                 ('a transparent input', [bytes(32) + b'\x00' * 4 + b'\x00' + b'\xff' * 4], vout, 'bad-yugen-leaf-withdrawal-inputs')]
+        for name, ins, outs, reason in cases:
+            try:
+                node.sendrawtransaction(join_transparent(head, ins, outs, rest))
+                msg = 'accepted'
+            except JSONRPCException as e:
+                msg = e.error['message']
+            assert reason in msg, (name, msg)
+
     def ybalance(self):
         return zat(str(self.wallet('getbalance')))
 
@@ -135,6 +198,8 @@ class YugenTurnstileTest(BitcoinTestFramework):
         to = n0.getnewaddress()
         r = self.wallet('withdraw', json.dumps([to, 2.0]))
         wd = r if isinstance(r, str) else r['txid']
+        self.rule_1b(n0, n0.getrawtransaction(wd))
+        assert wd in n0.getrawmempool()
         hw = self.mine(1)[0]
         assert wd in n0.getblock(hw)['tx']
         b2 = b1 - zat(2) - YUGEN_FEE

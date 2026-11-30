@@ -110,23 +110,28 @@ TEST(Yugen, TxidExcludesProofs) {
     EXPECT_NE(d.GetHash(), c.GetHash());
 }
 
+// A leaf transaction with flag VB and value balance vb (proofs of one byte each), outputs of these values.
+static CMutableTransaction LeafWithVb(int64_t vb, const std::vector<CAmount>& outs)
+{
+    CMutableTransaction mtx;
+    mtx.fOverwintered = true;
+    mtx.nVersion = SAPLING_TX_VERSION;
+    mtx.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
+    std::vector<unsigned char> b(yugen::FIXED_LEN, 0);
+    b[2] = yugen::VB | yugen::LEAFFEE;
+    b[4] = 1;   // nf_1 != nf_2
+    uint64_t u = (uint64_t)vb;
+    for (int i = 0; i < 8; i++) b.push_back((u >> (8 * i)) & 0xff);
+    mtx.yugen.transfer = b;
+    mtx.yugen.proofA.assign(1, 1);
+    mtx.yugen.proofB.assign(1, 2);
+    for (CAmount v : outs) mtx.vout.push_back(CTxOut(v, CScript() << OP_TRUE));
+    return mtx;
+}
+
 // Review L-3: |vb| + fee beyond MAX_MONEY is refused by structure, before any value sum.
 TEST(Yugen, ValueBalanceRange) {
-    auto make = [](int64_t vb) {
-        CMutableTransaction mtx;
-        mtx.fOverwintered = true;
-        mtx.nVersion = SAPLING_TX_VERSION;
-        mtx.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
-        std::vector<unsigned char> b(yugen::FIXED_LEN, 0);
-        b[2] = yugen::VB | yugen::LEAFFEE;
-        b[4] = 1;   // nf_1 != nf_2
-        uint64_t u = (uint64_t)vb;
-        for (int i = 0; i < 8; i++) b.push_back((u >> (8 * i)) & 0xff);
-        mtx.yugen.transfer = b;
-        mtx.yugen.proofA.assign(1, 1);
-        mtx.yugen.proofB.assign(1, 2);
-        return CTransaction(mtx);
-    };
+    auto make = [](int64_t vb) { return CTransaction(LeafWithVb(vb, vb > 0 ? std::vector<CAmount>{vb} : std::vector<CAmount>{})); };
     const int64_t fee = yugen::BASE_FEE + yugen::LEAF_PROOF_FEE;
     CValidationState s1, s2, s3;
     EXPECT_FALSE(yugen::CheckLeafTransferStructure(make(MAX_MONEY), s1));
@@ -134,6 +139,46 @@ TEST(Yugen, ValueBalanceRange) {
     EXPECT_FALSE(yugen::CheckLeafTransferStructure(make(-MAX_MONEY), s2));
     EXPECT_EQ(s2.GetRejectReason(), "bad-yugen-vb-range");
     EXPECT_TRUE(yugen::CheckLeafTransferStructure(make(MAX_MONEY - fee), s3)) << s3.GetRejectReason();
+}
+
+// §7.9 rule 1b (SPEC-219; the lead architect, 2026-11-29): a leaf withdrawal's outputs sum to exactly
+// value_balance and it has no transparent input, so its transaction's fee is exactly the declared
+// fee, as a bundled withdrawal's (one shape for both). A verdict
+// (DoS 100, the fields are in the txid) in a block and in the pool (both run ContextualCheckTransaction).
+TEST(Yugen, LeafWithdrawalOutputsSumToValueBalance) {
+    const CAmount vb = 200 * COIN;
+    auto reason = [](const CMutableTransaction& m, int* dos = nullptr, bool* corruption = nullptr) {
+        CValidationState st;
+        st.SetMerkleRootChecked(); st.SetBlockCommitmentsChecked();   // in a block whose body is pinned
+        if (yugen::CheckLeafTransferStructure(CTransaction(m), st)) return std::string("ok");
+        if (dos) st.IsInvalid(*dos);
+        if (corruption) *corruption = st.CorruptionPossible();
+        return st.GetRejectReason();
+    };
+    EXPECT_EQ(reason(LeafWithVb(vb, {vb})), "ok");                          // exact
+    EXPECT_EQ(reason(LeafWithVb(vb, {150 * COIN, 50 * COIN})), "ok");       // exact over two outputs
+    EXPECT_EQ(reason(LeafWithVb(vb, {vb - 1, 0})), "bad-yugen-leaf-withdrawal-outputs");   // surplus of 1 zat
+    int dos = 0;
+    bool corruption = true;
+    EXPECT_EQ(reason(LeafWithVb(vb, {COIN}), &dos, &corruption), "bad-yugen-leaf-withdrawal-outputs");   // 199 YEC surplus
+    EXPECT_EQ(dos, 100);
+    EXPECT_FALSE(corruption);
+    EXPECT_EQ(reason(LeafWithVb(vb, {})), "bad-yugen-leaf-withdrawal-outputs");        // no output (rule 1a allows it with VB)
+    EXPECT_EQ(reason(LeafWithVb(vb, {vb + 1})), "bad-yugen-leaf-withdrawal-outputs");   // above vb (within the fee)
+    EXPECT_EQ(reason(LeafWithVb(vb, {MAX_MONEY, MAX_MONEY})), "bad-yugen-leaf-withdrawal-outputs");   // sum above MAX_MONEY
+    CMutableTransaction withInput = LeafWithVb(vb, {vb});
+    withInput.vin.resize(1);
+    withInput.vin[0].prevout = COutPoint(uint256S("05"), 0);
+    EXPECT_EQ(reason(withInput, &dos), "bad-yugen-leaf-withdrawal-inputs");   // its value would be fee only
+    EXPECT_EQ(dos, 100);
+    // A deposit (vb < 0) keeps its transparent inputs and change; the rule reads withdrawals only.
+    CMutableTransaction deposit = LeafWithVb(-vb, {COIN});
+    deposit.vin.resize(1);
+    deposit.vin[0].prevout = COutPoint(uint256S("05"), 0);
+    EXPECT_EQ(reason(deposit), "ok");
+    // The fee of an exact withdrawal is the declared fee: vb + fee in (GetShieldedValueIn), vb out.
+    const CTransaction exact(LeafWithVb(vb, {vb}));
+    EXPECT_EQ(exact.GetShieldedValueIn() - exact.GetValueOut(), (CAmount)exact.GetYugenTransfer()->Fee());
 }
 
 // F-4 (559025d04): the node's PQ script recheck (RecheckPQScripts, run by the miner's template trial and the
