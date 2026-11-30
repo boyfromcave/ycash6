@@ -12,12 +12,14 @@ The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.23.x** (firs
   line; otherwise it is refused (a strict proving run likewise).
 - `qa/yellowback-release-heights.sh --release-version` applies the same rule to the tree it reads
   (`qa/test_yellowback_release_heights.py`, `test_yugen_tree_releases_6_23`).
-- Activation: `UPGRADE_YUGEN` is `NO_ACTIVATION_HEIGHT` on mainnet and testnet
-  (`src/chainparams.cpp`); regtest only by `-nuparams=59474e30:<h>`. A height is set only by a
-  gate-passing release, as for `UPGRADE_VAULT`. The release workflow's version job refuses, at every
-  stage and on a proving run, a tree in which any chain-parameter class gives `UPGRADE_YUGEN` a
-  height (`qa/yugen/release-activation.py`): known issue K-1 (`doc/yugen-node.md`) must land on every
-  node line before one is set, and that release changes the guard with it.
+- Activation: `UPGRADE_YUGEN` activates on the fast testnet (testnet-yb-fast) only, at 513,488 from
+  6.23.0-beta5 (`CTestNetFastParams`, `src/chainparams.cpp`; the fastnet tip at the cut, 513,080, plus
+  400, rounded up to a multiple of 16). Mainnet, the other testnet profiles and regtest keep
+  `NO_ACTIVATION_HEIGHT`; regtest and devnets activate it only by `-nuparams=59474e30:<h>`. The
+  release workflow's version job refuses, at every stage and on a proving run, a tree in which any
+  chain-parameter class other than `CTestNetFastParams` gives `UPGRADE_YUGEN` a height
+  (`qa/yugen/release-activation.py`). The earlier refusal of every height (known issue K-1) is closed
+  by the 2026-11-30 free-movement ruling. koganyd's fast testnet parameters carry the same height.
 - The Vault fields are compared with ycash-dd's pairing tag `vault-params/v<V>` as on the vault line
   (`doc/yellowback-release.md`, Network parameters), so that tag must exist before `v<V>` is pushed.
 
@@ -39,7 +41,7 @@ holds `ycashd`, `ycash-cli`, `ycash-tx`, `ycashd-wallet-tool`, `yugen-leafverify
 `-yugenverifier` and `-yugenbuilder`, and `-yugenprover=<dir>/yewd-yugen` turns on the wallet's Yugen
 account. The signing job refuses a package without the three helpers. Not packaged: System B's
 `b2verify` and its verifying plan (`-yugenb2verify`, `-yugenbplan`), which only a node verifying real
-bundle proofs needs; regtest runs without them (a warning), and no public network has a Yugen height.
+bundle proofs needs; regtest runs without them (a warning). A fastnet node, which has a Yugen height, needs them.
 
 The smoke test (`qa/yellowback-release-smoke.sh`) also starts each helper (usage exit), restarts the
 node with `-nuparams=59474e30:<h>`, and checks that Yugen activates with the packaged verifier
@@ -52,7 +54,7 @@ Every source is a public URL at an exact commit:
 | what | where pinned | repository |
 |---|---|---|
 | librustzcash6 (`zcash_*`, `f4jumble`) | `Cargo.toml` `[patch.crates-io]`, `Cargo.lock`, `.cargo/config.toml.offline` | `https://github.com/boyfromcave/librustzcash6.git` @ `057511f1d355` (contains bfd5027b) |
-| Yugen specification and `yugen-ref` | `contrib/yugen-*/PINS` | `https://github.com/boyfromcave/yugen-spec.git` @ `e93f9775c017` |
+| Yugen specification and `yugen-ref` | `contrib/yugen-*/PINS` | `https://github.com/boyfromcave/yugen-spec.git` @ `4166114c6131` (0.6.0) |
 | Falcon | same | `https://github.com/boyfromcave/yugen-falcon.git` @ `874438b9f6c1` |
 | proof system A | same | `https://github.com/boyfromcave/yugen-proof-a.git` @ `bbe5c5f6441a` |
 | proof system B2 | same | `https://github.com/boyfromcave/yugen-proof-b2.git` @ `3e7a5d061285` |

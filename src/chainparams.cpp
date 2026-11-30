@@ -674,6 +674,10 @@ public:
         // D-Q-31 exit window, D4 (owner 2026-10-29): 48 blocks, about an hour; mainnet keeps 16,128. The YED
         // module's BOND_MATURITY is the same 48 in the fast column (yellowback/params.cpp TestFastParams).
         consensus.nVaultMinSetMaturity = 48;
+        // Yugen on the fast testnet only (6.23.0-beta5, doc/yugen-release.md): the fastnet tip at the cut
+        // (513,080) + 400, rounded up to a multiple of 16. Mainnet, the other testnet profiles and regtest
+        // keep NO_ACTIVATION_HEIGHT (qa/yugen/release-activation.py).
+        consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight = 513488;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;
