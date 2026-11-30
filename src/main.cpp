@@ -1388,6 +1388,13 @@ bool ContextualCheckTransaction(
                 error("ContextualCheckTransaction(): Yugen transaction before the Yugen upgrade"),
                 REJECT_INVALID, "bad-yugen-tx-before-activation");
         }
+        // SPEC-221 (yugen-spec 0.6.0 rule CB-2): a coinbase is never a Yugen transaction (this
+        // group, a leaf or a bundle). CheckTxInputs skips a coinbase, so rule 1c and the pool's input checks
+        // would never see it. The record run is plain outputs of an ordinary coinbase and is not affected.
+        if (tx.IsCoinBase()) {
+            return state.DoS(100, error("ContextualCheckTransaction(): Yugen coinbase"),
+                REJECT_INVALID, "bad-yugen-coinbase");
+        }
         if (tx.nVersion != SAPLING_TX_VERSION || tx.GetConsensusBranchId().has_value()) {
             return state.DoS(100, error("ContextualCheckTransaction(): Yugen transaction version"),
                 REJECT_INVALID, "bad-yugen-tx-version");

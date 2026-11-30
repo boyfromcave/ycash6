@@ -571,6 +571,66 @@ static CScript Filler(size_t n)
     return CScript(b.begin(), b.end());
 }
 
+// SPEC-221 (yugen-spec 0.6.0 rule CB-2): a coinbase is never a Yugen transaction, a leaf or a
+// bundle (DoS 100, bad-yugen-coinbase): CheckTxInputs skips a coinbase, so a Yugen-leaf coinbase would
+// escape rule 1c. An ordinary coinbase, the record run's outputs included, is not a Yugen transaction.
+TEST(Yugen, CoinbaseIsNeverYugen) {
+    SelectParams(CBaseChainParams::REGTEST);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 16);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, 32);
+    const int h = 70, ha = 64;
+    auto coinbase = [&](CMutableTransaction m) {
+        m.vin.resize(1);
+        m.vin[0].prevout.SetNull();
+        m.vin[0].scriptSig = CScript() << h << OP_0;
+        m.vout.assign(1, CTxOut(625000000, CScript() << OP_TRUE));
+        m.nLockTime = 0;
+        m.nExpiryHeight = 0;
+        return m;
+    };
+    auto check = [&](const CMutableTransaction& m, int& dos) {
+        CValidationState st;
+        const bool ok = ContextualCheckTransaction(CTransaction(m), st, Params(), h, true);
+        st.IsInvalid(dos);
+        return ok ? std::string() : st.GetRejectReason();
+    };
+    std::vector<unsigned char> b(yugen::FIXED_LEN, 0);
+    b[1] = (ha / 16) & 0xff;
+    b[2] = yugen::LEAFFEE;
+    b[4] = 1;
+    CMutableTransaction leaf = coinbase(YugenTx(b, 100, 100));
+    ASSERT_TRUE(CTransaction(leaf).IsCoinBase());
+    ASSERT_TRUE(CTransaction(leaf).IsYugen());
+    ASSERT_FALSE(CTransaction(leaf).IsYugenBundle());
+    int dos = 0;
+    EXPECT_EQ(check(leaf, dos), "bad-yugen-coinbase");
+    EXPECT_EQ(dos, 100);
+    CMutableTransaction bundle = coinbase(YugenTx(MinimalBundle(), 0, 0));
+    ASSERT_TRUE(CTransaction(bundle).IsYugenBundle());
+    dos = 0;
+    EXPECT_EQ(check(bundle, dos), "bad-yugen-coinbase");
+    EXPECT_EQ(dos, 100);
+
+    // An ordinary coinbase with a miner output and a record run (plain transparent outputs at its end).
+    CMutableTransaction plain = coinbase(CMutableTransaction());
+    plain.fOverwintered = true;
+    plain.nVersion = SAPLING_TX_VERSION;
+    plain.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+    plain.vout.push_back(CTxOut(1000, CScript() << OP_TRUE));
+    plain.vout.push_back(CTxOut(2000, CScript() << OP_TRUE));
+    ASSERT_FALSE(CTransaction(plain).IsYugen());
+    dos = 0;
+    EXPECT_EQ(check(plain, dos), "");
+
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    SelectParams(CBaseChainParams::MAIN);
+}
+
 TEST(Yugen, LeafWeightClass) {
     std::vector<unsigned char> b(yugen::FIXED_LEN, 0);
     b[2] = yugen::LEAFFEE | yugen::VB;

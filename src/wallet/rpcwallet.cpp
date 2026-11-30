@@ -6341,6 +6341,11 @@ private:
             if (find_value(b, "fee").get_int64() != YUGEN_LEAF_TRANSFER_FEE ||
                 find_value(b, "expiry").get_int64() != (int64_t)mtx.nExpiryHeight)
                 throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the transfer builder returned another fee or expiry");
+            // §7.9 rule 1c (SPEC-220): the inputs pay the change and exactly the deposit, so the transfer must
+            // deposit need (value_balance = -(amount + fee)); refuse any other value balance before signing.
+            const auto built = CTransaction(mtx).GetYugenTransfer();
+            if (!built.has_value() || built->valueBalance != -need)
+                throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the transfer builder returned another value balance");
             // Sign every transparent input with its own key (ECC, SLH-DSA, FN-DSA), ZIP-243 + hashYugen under the
             // Yugen branch id and the vault script flags of the next block.
             std::vector<CTxOut> spent;
