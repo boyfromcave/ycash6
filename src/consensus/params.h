@@ -12,6 +12,7 @@
 #include <amount.h>
 #include "uint256.h"
 #include "key_constants.h"
+#include "primitives/yugen.h"
 #include <zcash/address/sapling.hpp>
 
 #include <optional>
@@ -252,7 +253,7 @@ struct Params {
      * chainparams.cpp, with no new branch ID: every node must run that release before the raise
      * height. Regtest: -yugentestvaluecap replaces the schedule. Checked at startup (init.cpp).
      */
-    std::vector<std::pair<int, int64_t>> vYugenPoolCap{{0, 100000000000000LL}};
+    std::vector<std::pair<int, int64_t>> vYugenPoolCap{{0, yugen::POOL_CAP_ACTIVATION}};
 
     /**
      * D-Q-31 (owner, 2026-10-11): the least maturity a vault signer set may be created with -- every set's members
