@@ -1,4 +1,4 @@
-# Yellowback RPC contract (`yed_*`), rpcversion 11
+# Yellowback RPC contract (`yed_*`), rpcversion 13
 
 This file is the interface between the node (`ycash-dd`) and the wallet application
 (`yecwallet-dd`). Nothing else crosses that boundary. It is written *before* the code it
@@ -15,7 +15,7 @@ example value is `null` is one the text marks *null when …* — the checker ac
 documented type for it. A field the text marks **optional** may be absent, and the checker asserts
 it only in the state the text names. Nothing else may be absent.
 
-**`rpcversion` rule.** `yed_getinfo.rpcversion` is `11` (tag v2, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
+**`rpcversion` rule.** `yed_getinfo.rpcversion` is `13` (the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
 never bump it; a removal or a shape change does. Phase 8's additions (`yed_estimatesend`,
 `yed_unlockcoin`, `yed_getinfo.lockedOutputs`/`protectedByIndex`, H3/H5/H10) therefore landed
 under `rpcversion = 2`. **v3 bumps to `3` by decision (v3 plan W14), not by the letter of the
@@ -80,9 +80,9 @@ wallet shows before the owner confirms a redeem); `vault-locked` no longer refus
 in term and `claim-not-yet` no longer refuses a claim in term (the threshold decides:
 `claim-not-underwater`). Clients go to `6` with the in-term plan's T4.
 
-**The Yugen line's changes to stock and `yugen_*` calls (6.23.0-beta5; `rpcversion` not moved).** The constant the Yugen
-line reports (`yugen_getinfo.rpcversion`, 12) is unchanged by these: whether it moves is decided at the release step,
-with the clients' accepted values. Additions: `yugen_getinfo.pool_cap_zat` (integer zatoshi, always present: the pool
+**The Yugen line's changes to stock and `yugen_*` calls (`rpcversion` 13; 6.23.0-beta5).** The constant the Yugen
+line reports (`yugen_getinfo.rpcversion`, and `yed_getinfo.rpcversion` with it) moves from 12 to 13 for these (clients accept 12 and 13;
+`fund` no longer includes the record run). Additions: `yugen_getinfo.pool_cap_zat` (integer zatoshi, always present: the pool
 cap in force at the tip, `cap(max(tip, 0))`) and `yugen_getinfo.pool_cap_next_zat` (integer zatoshi, always present:
 `cap(tip + 1)`, what a deposit in the next block is tested against; the room is `pool_cap_next_zat - pool_balance_zat`);
 `getcoinbasetemplatefor.yugenrun` (integer zatoshi: the total of the Yugen record run, the coinbase's last outputs; 0
@@ -766,7 +766,7 @@ Result of `yed_getinfo`:
 
 ```json
 {
-  "rpcversion": 12,
+  "rpcversion": 13,
   "enabled": true,
   "network": "regtest",
   "height": 331,

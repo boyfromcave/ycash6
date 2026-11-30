@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-// Yugen read RPCs (doc/yugen-node.md). rpcversion 12 (decision Y-6).
+// Yugen read RPCs (doc/yugen-node.md). rpcversion 13 (decision Y-6; 13: 6.23.0-beta5 free movement).
 
 #include "chainparams.h"
 #include "consensus/upgrades.h"
@@ -16,7 +16,7 @@
 
 #include <univalue.h>
 
-static const int YUGEN_RPC_VERSION = 12;
+static const int YUGEN_RPC_VERSION = 13;
 
 static int YugenNetworkByte(const CChainParams& p)
 {
@@ -32,7 +32,7 @@ UniValue yugen_getinfo(const UniValue& params, bool fHelp)
             "yugen_getinfo\n"
             "\nYugen upgrade state: rpcversion, activation height, branch id, whether the next block is under Yugen.\n"
             "\nResult:\n"
-            "{ \"rpcversion\": 12, \"active\": bool, \"activation_height\": n (-1 if none), \"branch_id\": n,\n"
+            "{ \"rpcversion\": 13, \"active\": bool, \"activation_height\": n (-1 if none), \"branch_id\": n,\n"
             "  \"network\": n, \"tip_height\": n, \"anchor_window\": 96, \"anchor_grid\": 16, \"pool_cap_zat\": n,\n"
             "  \"pool_cap_next_zat\": n }\n"
             "pool_cap_zat is the pool cap in force at the tip, pool_cap_next_zat the cap for the next block (they differ\n"
