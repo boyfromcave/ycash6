@@ -62,6 +62,9 @@ struct PoolState {
 // What a Yugen transaction takes from the pool (its transfers' vb + fee, summed; §13.3.2 rule
 // one): B changes by minus this when the transaction is applied. 0 for any other transaction.
 CAmount PoolDebit(const CTransaction& tx);
+// SPEC-234 (§15.6 B1b): whether a block of `s` at a height in [h - BUNDLE_ONCE_WINDOW, h - 1] holds a
+// transfer of the transaction `txid` (every Yugen transaction of a connected block has one).
+bool MinedWithin(const PoolState& s, const uint256& txid, int h);
 // ZIP 209: B after `pindex` (0 below the activation height, and for none); nullopt when the state cannot
 // be brought there. Caller holds cs_main.
 std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params);

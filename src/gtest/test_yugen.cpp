@@ -1235,6 +1235,118 @@ TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
     yugen::SetTestEnsureFaults(0);
 }
 
+// SPEC-234 (§15.6 B1b): a bundle txid is mined at most once: not twice in one block, and not again within
+// BUNDLE_ONCE_WINDOW blocks. Decided in the coins pass, before anything of the bundle is decided or applied,
+// from the chain's txids only.
+TEST(Yugen, BundleMinedOnce) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    const CTransaction leaf = YugenChain::Leaf(1, 2);
+    const CTransaction bundle = AnchoredBundle(c.h0);
+    CCoinsViewDummy base;
+    c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
+    yugen::BlockCoins bc33;
+    {
+        // The same bundle twice in one block: a verdict at the second copy, with nothing of it written.
+        CCoinsViewCache view(&base);
+        CTxUndo u0, u1, u2; CAmount delta = 0; CValidationState st;
+        st.SetMerkleRootChecked(); st.SetBlockCommitmentsChecked();   // as main.cpp pins the body
+        ASSERT_TRUE(yugen::ConnectBundleCoins(leaf, view, u0, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc33, delta, st));
+        ASSERT_TRUE(yugen::ConnectBundleCoins(bundle, view, u1, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc33, delta, st));
+        const yugen::BlockCoins before = bc33;
+        EXPECT_FALSE(yugen::ConnectBundleCoins(bundle, view, u2, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc33, delta, st));
+        EXPECT_EQ(st.GetRejectReason(), "bad-yugen-bundle-duplicate");
+        int dos = 0;
+        EXPECT_TRUE(st.IsInvalid(dos));
+        EXPECT_EQ(dos, 100);
+        EXPECT_FALSE(st.CorruptionPossible());               // a verdict: the txids are in the Merkle root
+        EXPECT_TRUE(u2.vprevout.empty());
+        EXPECT_EQ(bc33.debited, before.debited);
+        EXPECT_EQ(bc33.nfs, before.nfs);
+        EXPECT_EQ(bc33.bundles.at(bundle.GetHash()).applied, before.bundles.at(bundle.GetHash()).applied);
+    }
+    // Block 33 = [coinbase, leaf, bundle] connects (one copy).
+    CBlock b = YugenChain::Block({leaf, bundle});
+    b.vYugenProofs.push_back({bundle.GetHash(), {{1, 2, 3}, {4, 5}}});
+    CValidationState st;
+    ASSERT_TRUE(c.Connect(b, false, st, bc33.bundles)) << st.GetRejectReason();
+    auto at = [&](int h) {
+        CBlockIndex next;
+        next.nHeight = h; next.pprev = &c.i2;
+        CCoinsViewCache view(&base);
+        CTxUndo undo; yugen::BlockCoins bc; CAmount delta = 0; CValidationState s2;
+        const bool ok = yugen::ConnectBundleCoins(bundle, view, undo, &next, Params(), SCRIPT_VERIFY_P2SH, bc, delta, s2);
+        return ok ? std::string("ok") : s2.GetRejectReason();
+    };
+    // In a later block: refused in each of the next 95 blocks; block 33 + 96 no longer reads block 33 (the
+    // envelope and the anchors refuse the copy there, B1a and B2).
+    EXPECT_EQ(at(YugenChain::ACT + 2), "bad-yugen-bundle-duplicate");
+    EXPECT_EQ(at(YugenChain::ACT + 1 + yugen::BUNDLE_ONCE_WINDOW), "bad-yugen-bundle-duplicate");
+    EXPECT_EQ(at(YugenChain::ACT + 2 + yugen::BUNDLE_ONCE_WINDOW), "ok");
+    EXPECT_LT(yugen::ResolveAnchor(bundle.yugen.transfer[2], YugenChain::ACT + 2 + yugen::BUNDLE_ONCE_WINDOW, YugenChain::ACT), 0);
+    // A leaf of that block is not this rule's matter (its nullifiers refuse a second copy).
+    {
+        CBlockIndex next;
+        next.nHeight = YugenChain::ACT + 2; next.pprev = &c.i2;
+        CCoinsViewCache view(&base);
+        CTxUndo undo; yugen::BlockCoins bc; CAmount delta = 0; CValidationState s2;
+        EXPECT_TRUE(yugen::ConnectBundleCoins(leaf, view, undo, &next, Params(), SCRIPT_VERIFY_P2SH, bc, delta, s2));
+        CBlockIndex i3;
+        uint256 h3 = uint256S("33");
+        i3.nHeight = YugenChain::ACT + 2; i3.pprev = &c.i2; i3.phashBlock = &h3;
+        CValidationState s4;
+        s4.SetMerkleRootChecked(); s4.SetBlockCommitmentsChecked();
+        yugen::BlockResult res;
+        EXPECT_FALSE(yugen::ConnectBlock(YugenChain::Block({leaf}), &i3, Params(), true, s4, res, {}));
+        EXPECT_EQ(s4.GetRejectReason(), "bad-yugen-nullifier-spent");
+    }
+    // Disconnecting the block removes its txids from the record: the bundle may be mined again.
+    yugen::DisconnectBlock(&c.i2);
+    yugen::EndDisconnect();
+    {
+        CCoinsViewCache view(&base);
+        CTxUndo undo; yugen::BlockCoins bc; CAmount delta = 0; CValidationState s2;
+        EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, s2)) << s2.GetRejectReason();
+    }
+}
+
+// yugen-spec 0.6.0 vectors/bundle_rules.json kind bundle-once (SPEC-234): the window over the block records.
+TEST(Yugen, BundleOnceVectors) {
+    const char* b = std::getenv("YUGEN_BUNDLE_VECTORS");
+    if (!b) GTEST_SKIP() << "YUGEN_BUNDLE_VECTORS not set";
+    const std::string path = (fs::path(b).parent_path() / "bundle_rules.json").string();
+    std::ifstream f(path);
+    std::stringstream ss; ss << f.rdbuf();
+    UniValue doc;
+    ASSERT_TRUE(doc.read(ss.str())) << path;
+    const UniValue& v = doc["vectors"];
+    int n = 0, dups = 0;
+    for (size_t i = 0; i < v.size(); i++) {
+        if (!v[i]["kind"].isStr() || v[i]["kind"].get_str() != "bundle-once") continue;
+        n++;
+        const int h = v[i]["h"].get_int();
+        EXPECT_EQ(v[i]["window"].get_int(), yugen::BUNDLE_ONCE_WINDOW);
+        yugen::PoolState s;
+        for (const UniValue& blk : v[i]["chain"].getValues())
+            for (const UniValue& t : blk["txids"].getValues())
+                s.blocks[blk["height"].get_int()].transfers.emplace_back(uint256S(t.get_str()), std::vector<unsigned char>());
+        std::set<uint256> earlier;
+        int index = -1;
+        const auto& txs = v[i]["block"].getValues();
+        for (size_t k = 0; k < txs.size() && index < 0; k++) {
+            const uint256 txid = uint256S(txs[k]["txid"].get_str());
+            if (txs[k]["bundle"].get_bool() && (earlier.count(txid) || yugen::MinedWithin(s, txid, h))) index = (int)k;
+            earlier.insert(txid);
+        }
+        const std::string name = v[i]["name"].isStr() ? v[i]["name"].get_str() : std::to_string(i);
+        EXPECT_EQ(index < 0 ? "ok" : "bad-yugen-bundle-duplicate", v[i]["result"].get_str()) << name;
+        if (index >= 0) { dups++; EXPECT_EQ(index, v[i]["index"].get_int()) << name; }
+        else EXPECT_TRUE(v[i]["index"].isNull()) << name;
+    }
+    EXPECT_GE(n, 10);
+    EXPECT_GE(dups, 4);
+}
+
 TEST(Yugen, BundleVbRecordsConnect) {
     YugenChain c("accept");
     ASSERT_TRUE(c.ConnectSeed());

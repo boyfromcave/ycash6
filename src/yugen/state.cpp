@@ -559,6 +559,14 @@ static const char* BundleFailure(const Transfer& t)
     return nullptr;
 }
 
+// SPEC-234: whether a block of `s` at a height in [h - BUNDLE_ONCE_WINDOW, h - 1] holds the transaction.
+bool MinedWithin(const PoolState& s, const uint256& txid, int h)
+{
+    for (auto it = s.blocks.lower_bound(h - BUNDLE_ONCE_WINDOW); it != s.blocks.end() && it->first < h; ++it)
+        for (const auto& t : it->second.transfers) if (t.first == txid) return true;
+    return false;
+}
+
 ModuleAnswer (*g_moduleTracks)(const std::vector<COutPoint>& outs, const CBlockIndex* pprev, std::vector<bool>& tracked) = nullptr;
 
 bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& undo, const CBlockIndex* pindex,
@@ -580,6 +588,12 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     if (ts.empty()) return true;
     if (!Ensure(pindex->pprev, params, err)) { bc.undecided = true; return true; }
     const int h = pindex->nHeight;
+    // SPEC-234 (§15.6 B1b): a bundle txid is mined at most once: not earlier in this block, and not in the
+    // BUNDLE_ONCE_WINDOW blocks before it (every Yugen transaction of a connected block has a transfer in
+    // its record). A function of the chain's txids only, never of an output being spent; before anything
+    // of the bundle is decided or applied.
+    if (bc.bundles.count(tx.GetHash()) || MinedWithin(g_state, tx.GetHash(), h))
+        return state.DoS(100, false, REJECT_INVALID, "bad-yugen-bundle-duplicate");
     const CAmount cap = PoolCap(params.GetConsensus().vYugenPoolCap, h);   // §13.3.6
     BundleCoins& out = bc.bundles[tx.GetHash()];
     out = BundleCoins();

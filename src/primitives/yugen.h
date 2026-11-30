@@ -27,6 +27,10 @@ static constexpr size_t LEAF_BYTES_RESERVE = 18480;       // §2
 static constexpr size_t LEAF_RESERVE = 1556000;           // §2
 static constexpr int ANCHOR_GRID = 16;
 static constexpr int ANCHOR_WINDOW = 96;
+// SPEC-234 (§15.6 B1b): the blocks before a block in which a bundle of it may not have been mined. A
+// bundle's expiry height E is fixed by its bytes (B1a) and it is valid only at heights E - 95 to E, so
+// no copy further back can be valid.
+static constexpr int BUNDLE_ONCE_WINDOW = ANCHOR_WINDOW - 1;
 static constexpr size_t FIXED_LEN = 232;
 static constexpr size_t PKG_SHORT = 1674, PKG_LONG = 2186;
 // §15.1 (spec 0.5.3): a bundle's first byte, and the kind marker of the Yugen field: a field whose
