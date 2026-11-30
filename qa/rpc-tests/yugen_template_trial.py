@@ -260,8 +260,12 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
         if ok:
             sync_blocks([n0, n1], timeout=120)
             left = [t for t in filler if t in n0.getrawmempool()]
-            self.check('H-2: the bundle is mined on both nodes, the filler left out is still pooled',
-                       big in n0.getblock(tip)['tx'] and n1.getbestblockhash() == tip and len(left) > 0, str(len(left)))
+            # generate draws its own template: with the bundle some filler stays out; without it (drawn after
+            # the filler filled the weight) every filler fits and the bundle waits one block.
+            mined = big in n0.getblock(tip)['tx']
+            self.check('H-2: the block is accepted on both nodes; the bundle and all the filler never share it',
+                       n1.getbestblockhash() == tip and mined == (len(left) > 0) and (mined or big in n0.getrawmempool()),
+                       str((mined, len(left))))
             n0.generate(1)
             sync_blocks([n0, n1], timeout=120)
             self.check('H-2: the rest is mined in the next block', n0.getrawmempool() == [])
