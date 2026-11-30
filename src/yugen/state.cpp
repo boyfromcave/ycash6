@@ -1099,7 +1099,10 @@ static bool UndoTip(PoolState& s)
 
 // Review M-3: the state file. Format: magic "YGST", version, then the state, then SHA-256d of
 // everything before it.
-static const uint32_t STATE_MAGIC = 0x54534759, STATE_VERSION = 1;
+// Version 7: the layout of version 1 (6.23.0-beta4). The number moved because the rules did (the pool
+// cap schedule, no per-withdrawal maximum, SPEC-219 to 221), and 2 to 6 were used by unpublished
+// builds: a file of any other version is not read and the state is replayed from blocks.
+static const uint32_t STATE_MAGIC = 0x54534759, STATE_VERSION = 7;
 static fs::path StatePath() { return GetDataDir() / "yugen" / "state.dat"; }
 static bool g_loaded = false;
 
