@@ -91,7 +91,8 @@ struct BoundedMap {
 // Node faults per body (block hash, sidecar, leaf proofs), and per block hash the time until which the
 // block is not requested (a body of it failed HELPER_RETRIES_MAX times); bounded. cs_main.
 static BoundedMap<uint256, int> g_helperBodyFailures(1000);
-static BoundedMap<uint256, int64_t> g_helperGaveUp(1000);
+static BoundedMap<uint256, int64_t> g_helperGaveUp(1000);   // body key -> end of its pause
+static BoundedMap<uint256, bool> g_helperBodyScored(1000);  // bodies whose sender was scored (not erased by a pause)
 // The block of the last pause's warning (warnings.cpp SetYugenFaultWarning), cleared when it connects.
 static uint256 g_faultWarningBlock;
 // Template policy: Yugen transactions left out of a template as the likely cause of a failure, until the
@@ -339,17 +340,6 @@ void DropSidecar(const uint256& block)
     fs::remove(SidecarPath(block), ec);
 }
 
-// The sidecar's structure against its block: one entry per bundle transaction of the block at most,
-// each with two proofs. (Which proofs they are is checked by their hashes when the block connects.)
-static bool SidecarFits(const CBlock& block)
-{
-    std::set<uint256> bundles, seen;
-    for (const auto& tx : block.vtx) if (tx.IsYugenBundle()) bundles.insert(tx.GetHash());
-    for (const auto& e : block.vYugenProofs)
-        if (!bundles.count(e.txid) || !seen.insert(e.txid).second || e.proofs.size() != 2) return false;
-    return true;
-}
-
 void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus)
 {
     // Before UPGRADE_YUGEN a block has no sidecar: trailing bytes are never stored or re-served.
@@ -374,19 +364,20 @@ static std::optional<std::vector<YugenProofEntry>> ReadSidecarFile(const uint256
 
 void AttachSidecar(CBlock& block)
 {
+    // Third fix pass: the sidecar served is the one the block connected with, one entry per bundle. The
+    // stored file is the sidecar as received, which may cover only some bundles (connect took the others
+    // from the proof store): each bundle gets its stored entry when it has a well-formed one (one per txid,
+    // two proofs), else the proof store's; a bundle with neither is left out.
+    const std::vector<YugenProofEntry> stored = ReadSidecarFile(block.GetHash()).value_or(std::vector<YugenProofEntry>());
     block.vYugenProofs.clear();
-    {
-        CAutoFile f(fsbridge::fopen(SidecarPath(block.GetHash()), "rb"), SER_DISK, CLIENT_VERSION);
-        if (!f.IsNull()) {
-            // Low (review): a stored sidecar is preferred only when it fits the block; else the proof store.
-            try { f >> block.vYugenProofs; } catch (const std::exception&) { block.vYugenProofs.clear(); }
-            if (!block.vYugenProofs.empty() && SidecarFits(block)) return;
-            block.vYugenProofs.clear();
-        }
-    }
+    std::set<uint256> done;
     for (const auto& tx : block.vtx) {
-        if (!tx.IsYugenBundle()) continue;
-        if (auto p = GetProofs(tx.GetHash())) block.vYugenProofs.push_back({tx.GetHash(), *p});
+        if (!tx.IsYugenBundle() || !done.insert(tx.GetHash()).second) continue;
+        auto it = std::find_if(stored.begin(), stored.end(), [&](const YugenProofEntry& e) { return e.txid == tx.GetHash(); });
+        if (it != stored.end() && it->proofs.size() == 2 &&
+            std::count_if(stored.begin(), stored.end(), [&](const YugenProofEntry& e) { return e.txid == tx.GetHash(); }) == 1)
+            block.vYugenProofs.push_back(*it);
+        else if (auto p = GetProofs(tx.GetHash())) block.vYugenProofs.push_back({tx.GetHash(), *p});
     }
 }
 
@@ -772,7 +763,10 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
         c->vout = outs;
         c->ClearUnspendable();
     }
-    // B9: the applied mask (an OP_RETURN entry of one byte per transfer), then the coins spent.
+    // B9: the applied mask (an OP_RETURN entry of one byte per transfer), then the coins spent. The undo
+    // script is stored compressed, and a script over MAX_SCRIPT_SIZE reads back as a bare OP_RETURN
+    // (compressor.h): a block holds at most BLOCK_BYTES_MAX / FIXED_LEN transfers, so the mask stays under it.
+    static_assert(1 + BLOCK_BYTES_MAX / FIXED_LEN <= MAX_SCRIPT_SIZE, "the applied mask must fit one undo script");
     std::vector<unsigned char> m{OP_RETURN};
     for (bool a : out.applied) m.push_back(a ? 1 : 0);
     undo.vprevout.clear();
@@ -1239,10 +1233,12 @@ std::optional<StaleState> StaleStateFile()
 {
     std::ifstream in(StatePath().string(), std::ios::binary);
     if (!in) return std::nullopt;
-    std::vector<char> buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (buf.size() < 8) return std::nullopt;
+    // The header first: a file of this release's number (the usual case) is not read whole here.
+    std::vector<char> buf(8);
+    if (!in.read(buf.data(), 8)) return std::nullopt;
     const uint32_t magic = ReadLE32((const unsigned char*)buf.data()), version = ReadLE32((const unsigned char*)buf.data() + 4);
     if (magic != STATE_MAGIC || version == STATE_VERSION) return std::nullopt;
+    buf.insert(buf.end(), std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     // Another number under a checksum that holds is another release's file; under one that fails, the
     // field itself may be what is damaged.
     bool sound = buf.size() >= 40;
@@ -1454,6 +1450,17 @@ static bool Trial(const CBlock& block, int h, const CBlockIndex* pprev, const CC
     return true;
 }
 
+// The body key: the block hash, the sidecar and each leaf transfer's txid and inline proofs (all but the
+// first lie outside the block hash).
+static uint256 BodyKey(const CBlock& block)
+{
+    CHashWriter hw(SER_GETHASH, 0);
+    hw << block.GetHash() << block.vYugenProofs;
+    for (const CTransaction& tx : block.vtx)
+        if (tx.IsYugen() && !tx.IsYugenBundle()) hw << tx.GetHash() << tx.yugen.proofA << tx.yugen.proofB;
+    return hw.GetHash();
+}
+
 bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why, bool fJustCheck)
 {
     const uint256 hash = block.GetHash();
@@ -1468,27 +1475,27 @@ bool NodeFault(const CBlock& block, int height, CValidationState& state, const s
     // with bodies of its own. One body failing HELPER_RETRIES_MAX times pauses requests for the block for
     // HELPER_GIVEUP_SECONDS (the fault is then this node's, or every peer has that body); the count then
     // starts again. Another body is counted on its own and never pauses the block.
-    CHashWriter hw(SER_GETHASH, 0);
-    hw << hash << block.vYugenProofs;
-    for (const CTransaction& tx : block.vtx)
-        if (tx.IsYugen() && !tx.IsYugenBundle()) hw << tx.GetHash() << tx.yugen.proofA << tx.yugen.proofB;
-    const uint256 body = hw.GetHash();
+    const uint256 body = BodyKey(block);
     const int n = g_helperBodyFailures.get(body) ? *g_helperBodyFailures.get(body) + 1 : 1;
     g_helperBodyFailures.put(body, n);
     // A verifier failure may follow from the bytes a peer chose: the same body again scores its sender,
     // once (a broken local helper bans no one). A state fault is this node's alone: no score.
     const bool verifier = why.rfind(VERIFIER_FAILED, 0) == 0;
-    const int dos = verifier && n == 2 ? HELPER_SAME_BODY_DOS : 0;
+    // Third fix pass: once per body, remembered apart from the count and the pause, so a broken local
+    // helper does not score the honest senders of a body again after each pause.
+    const bool score = verifier && n >= 2 && !g_helperBodyScored.get(body);
+    if (score) g_helperBodyScored.put(body, true);
+    const int dos = score ? HELPER_SAME_BODY_DOS : 0;
     const char* what = verifier ? "verifier failure" : "pool state fault";
     if (n >= HELPER_RETRIES_MAX) {
         const int64_t until = GetTime() + HELPER_GIVEUP_SECONDS;
-        g_helperGaveUp.put(hash, until);
+        g_helperGaveUp.put(body, until);
         g_helperBodyFailures.erase(body);
         LogPrintf("yugen: block %s at %d not connected after %d node faults on the same body (last: %s: %s); not "
-                  "requested for %d seconds: %s\n", hash.ToString(), height, n, what, why, (int)HELPER_GIVEUP_SECONDS,
+                  "accepted for %d seconds: %s\n", hash.ToString(), height, n, what, why, (int)HELPER_GIVEUP_SECONDS,
                   verifier ? "check -yugenverifier" : "check the disk and the debug log, or restart with -reindex");
-        SetYugenFaultWarning(strprintf("Yugen: block %s at height %d could not be checked by this node (%s, %d times); it is "
-                                       "not requested again for %d seconds. See debug.log.", hash.ToString(), height, what, n,
+        SetYugenFaultWarning(strprintf("Yugen: block %s at height %d could not be checked by this node (%s, %d times); this body "
+                                       "is refused unchecked for %d seconds. See debug.log.", hash.ToString(), height, what, n,
                                        (int)HELPER_GIVEUP_SECONDS), until);
         g_faultWarningBlock = hash;
         return state.DoS(dos, false, REJECT_INVALID, "yugen-verifier-gave-up", BodyCorruption::Possible);
@@ -1517,6 +1524,10 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
     g_tipOverride = nullptr;
     if (!params.GetConsensus().NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_YUGEN)) return true;
     std::string err;
+    // Third fix pass: a paused body is refused without running the verifier or counting anything; the block
+    // hash stays requestable, so another peer's body of it is checked.
+    if (!fJustCheck && HelperGaveUp(block))
+        return state.DoS(0, false, REJECT_INVALID, "yugen-verifier-gave-up", BodyCorruption::Possible);
     // Inherits the body-commitment flags main.cpp set (CheckBlock, CheckBlockBodyAuthCommitment), so
     // that a Default refusal (a spent nullifier, the turnstile, an anchor, a bound bundle proof) is a
     // verdict on a pinned body and the block is marked failed, not refetched forever.
@@ -1537,7 +1548,6 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
     }
     if (!ok && inner.IsError()) return NodeFault(block, pindex->nHeight, state, inner.GetRejectReason(), fJustCheck);
     if (ok && !fJustCheck) {
-        g_helperGaveUp.erase(block.GetHash());
         if (g_faultWarningBlock == block.GetHash()) { SetYugenFaultWarning("", 0); g_faultWarningBlock.SetNull(); }
         PruneProofStore(pindex->nHeight - (int)MAX_REORG_LENGTH);
     }
@@ -1545,9 +1555,9 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
     return ok;
 }
 
-bool HelperGaveUp(const uint256& block)
+bool HelperGaveUp(const CBlock& block)
 {
-    const int64_t* until = g_helperGaveUp.get(block);
+    const int64_t* until = g_helperGaveUp.get(BodyKey(block));
     return until && GetTime() < *until;
 }
 

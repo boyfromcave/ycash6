@@ -1658,12 +1658,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         // A pool state file of another format number was written under other Yugen rules (another release,
         // older or newer, or an unpublished build): the chain beside it was validated under those rules, and
         // a replay of the state verifies nothing. Refused, unless the blocks are validated again; then the
-        // file is set aside (state.dat.stale), so that a reindex interrupted and resumed without the option
-        // is not refused on a file the reindex is replacing.
+        // file is set aside (state.dat.stale) once the data directory is locked and the reindex is recorded
+        // in the block database (below, after the databases open), so that a reindex interrupted and resumed
+        // without the option is not refused on a file the reindex is replacing.
         if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
             if (const auto stale = yugen::StaleStateFile()) {
                 if (GetBoolArg("-reindex", false) || GetBoolArg("-reindex-chainstate", false)) {
-                    yugen::SetStaleStateFileAside();
+                    // set aside after the databases open
                 } else if (stale->damaged) {
                     return InitError(strprintf("The Yugen pool state in this data directory (yugen/state.dat) is damaged: its format "
                                                "number reads %u (this release writes %u) and its checksum does not hold, so the rules "
@@ -2253,6 +2254,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     if (fPruneMode)
                         CleanupBlockRevFiles();
                 }
+                // Yugen: a stale pool state file accepted above under -reindex or -reindex-chainstate is set
+                // aside only now, with the data directory locked, the reindex recorded and the coins wiped.
+                if ((fReindex || fReindexChainState) && yugen::StaleStateFile()) yugen::SetStaleStateFileAside();
 
                 if (!LoadBlockIndex()) {
                     strLoadError = _("Error loading block database");

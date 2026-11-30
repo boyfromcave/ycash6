@@ -600,8 +600,6 @@ void FindNextBlocksToDownload(NodeId nodeid, unsigned int count, std::vector<CBl
                     state->pindexLastCommonBlock = pindex;
             } else if (mapBlocksInFlight.count(pindex->GetBlockHash()) == 0) {
                 // The block is not already downloaded, and not yet in flight.
-                // Yugen: a block the verifier failed on HELPER_RETRIES_MAX times is not asked for again.
-                if (yugen::HelperGaveUp(pindex->GetBlockHash())) return;
                 if (pindex->nHeight > nWindowEnd) {
                     // We reached the end of the window.
                     if (vBlocks.size() == 0 && waitingfor != nodeid) {
@@ -3393,6 +3391,29 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
             for (size_t j = prevouts.size(); j-- > 0;)
                 if (!ApplyTxInUndo(txundo.vprevout[j + 1], view, prevouts[j]))
                     fClean = false;
+            // insightexplorer: undo the index entries ConnectBlock wrote for the applied records and deposits.
+            if (fAddressIndex && updateIndices) {
+                const std::vector<CTxOut> youts = yugen::RecordOutputs(tx, yugen::UndoMask(txundo));
+                for (unsigned int k = youts.size(); k-- > 0;) {
+                    auto [scriptType, addrHash] = youts[k].scriptPubKey.AddressIndexKey();
+                    if (youts[k].IsNull() || scriptType == CScript::UNKNOWN) continue;
+                    addressIndex.push_back(make_pair(
+                        CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, k, false), youts[k].nValue));
+                    addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, hash, k), CAddressUnspentValue()));
+                }
+            }
+            for (size_t j = prevouts.size(); j-- > 0 && updateIndices;) {
+                const CTxInUndo& undo = txundo.vprevout[j + 1];
+                auto [scriptType, addrHash] = undo.txout.scriptPubKey.AddressIndexKey();
+                if (fAddressIndex && scriptType != CScript::UNKNOWN) {
+                    addressIndex.push_back(make_pair(
+                        CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, j, true), undo.txout.nValue * -1));
+                    addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, prevouts[j].hash, prevouts[j].n),
+                        CAddressUnspentValue(undo.txout.nValue, undo.txout.scriptPubKey, undo.nHeight)));
+                }
+                if (fSpentIndex)
+                    spentIndex.push_back(make_pair(CSpentIndexKey(prevouts[j].hash, prevouts[j].n), CSpentIndexValue()));
+            }
             continue;
         }
 
@@ -4158,6 +4179,37 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
             // Review M-1: coins left undecided (the state unavailable) are a node fault, never a verdict, even
             // if a later Ensure replays the state.
             if (!yugen::CheckBlockCoinsDecided(yugenCoins, block, pindex->nHeight, state, fJustCheck)) return false;
+            // insightexplorer: a bundle's applied deposits are its inputs and its applied records its outputs
+            // (they are not in tx.vin / tx.vout), so the address and spent indexes take them from its undo entry.
+            if (i > 0 && tx.IsYugenBundle() && (fAddressIndex || fSpentIndex)) {
+                const CTxUndo& yundo = blockundo.vtxundo.back();
+                const std::vector<bool> ymask = yugen::UndoMask(yundo);
+                const std::vector<COutPoint> yprev = yugen::RecordPrevouts(tx, ymask);
+                for (size_t j = 0; j < yprev.size() && j + 1 < yundo.vprevout.size(); j++) {
+                    const CTxOut& prevout = yundo.vprevout[j + 1].txout;
+                    auto [scriptType, addrHash] = prevout.scriptPubKey.AddressIndexKey();
+                    if (fAddressIndex && scriptType != CScript::UNKNOWN) {
+                        addressIndex.push_back(make_pair(
+                            CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, j, true), prevout.nValue * -1));
+                        addressUnspentIndex.push_back(make_pair(
+                            CAddressUnspentKey(scriptType, addrHash, yprev[j].hash, yprev[j].n), CAddressUnspentValue()));
+                    }
+                    if (fSpentIndex)
+                        spentIndex.push_back(make_pair(CSpentIndexKey(yprev[j].hash, yprev[j].n),
+                            CSpentIndexValue(hash, j, pindex->nHeight, prevout.nValue, scriptType, addrHash)));
+                }
+                if (fAddressIndex) {
+                    const std::vector<CTxOut> youts = yugen::RecordOutputs(tx, ymask);
+                    for (unsigned int k = 0; k < youts.size(); k++) {
+                        auto [scriptType, addrHash] = youts[k].scriptPubKey.AddressIndexKey();
+                        if (youts[k].IsNull() || scriptType == CScript::UNKNOWN) continue;
+                        addressIndex.push_back(make_pair(
+                            CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, k, false), youts[k].nValue));
+                        addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, hash, k),
+                            CAddressUnspentValue(youts[k].nValue, youts[k].scriptPubKey, pindex->nHeight)));
+                    }
+                }
+            }
             if (!MoneyDeltaRange(transparentValueDelta))
                 return state.DoS(100, error("%s: transparent value delta out of range: %d at height %d", __func__, transparentValueDelta, pindex->nHeight),
                     REJECT_INVALID, "bad-transparent-value-delta-out-of-range");

@@ -902,7 +902,7 @@ TEST(Yugen, HelperFailureRetriesAreBounded) {
     }
     EXPECT_EQ(reasons.front(), "yugen-verifier-failed");
     EXPECT_EQ(reasons.back(), "yugen-verifier-gave-up");    // and no longer requested
-    EXPECT_TRUE(yugen::HelperGaveUp(c.h1));
+    EXPECT_TRUE(yugen::HelperGaveUp(b));
     EXPECT_EQ(dos.front(), 0);                               // first failure: the node's fault
     EXPECT_EQ(dos[1], yugen::HELPER_SAME_BODY_DOS);          // the same body again: its sender is scored, once
     EXPECT_EQ(dos.back(), 0);
@@ -931,6 +931,29 @@ TEST(Yugen, BundleTrialWritesNoProofFile) {
     EXPECT_TRUE(c.Connect(b, true, st)) << st.GetRejectReason();
     EXPECT_EQ(c.Calls("bundle"), 1);
     EXPECT_FALSE(fs::exists(GetDataDir() / "yugen" / "proofs" / (bundle.GetHash().GetHex() + ".bin")));
+}
+
+// Third fix pass: a sidecar received for only some of a block's bundles (the others' proofs were in the proof
+// store at connect) is re-served whole: each bundle its stored entry, else the store's.
+TEST(Yugen, PartialSidecarIsServedWhole) {
+    YugenChain c("accept");
+    const CTransaction b1 = AnchoredBundle(c.h0);
+    CMutableTransaction m(b1);
+    m.nExpiryHeight = b1.nExpiryHeight + 1;
+    const CTransaction b2(m);
+    ASSERT_TRUE(b2.IsYugenBundle());
+    ASSERT_NE(b1.GetHash(), b2.GetHash());
+    CBlock blk = YugenChain::Block({YugenChain::Leaf(6, 7), b1, b2});
+    blk.vYugenProofs.push_back({b1.GetHash(), {{1, 2, 3}, {4, 5}}});   // b2's proofs came from the store
+    yugen::PutProofs(b2.GetHash(), {{7}, {8, 9}});
+    yugen::SaveSidecar(blk, YugenChain::ACT, Params().GetConsensus());
+    CBlock served = blk;
+    yugen::AttachSidecar(served);
+    ASSERT_EQ(served.vYugenProofs.size(), 2u);
+    EXPECT_EQ(served.vYugenProofs[0].txid, b1.GetHash());
+    EXPECT_EQ(served.vYugenProofs[0].proofs, (std::vector<std::vector<unsigned char>>{{1, 2, 3}, {4, 5}}));
+    EXPECT_EQ(served.vYugenProofs[1].txid, b2.GetHash());
+    EXPECT_EQ(served.vYugenProofs[1].proofs, (std::vector<std::vector<unsigned char>>{{7}, {8, 9}}));
 }
 
 // A malformed ACCEPT from the bundle helper (a record whose script is not a string) is a helper
@@ -1241,7 +1264,7 @@ TEST(Yugen, BundleCoinsUndecidedIsANodeFault) {
             last = again.GetRejectReason();
         }
         EXPECT_EQ(last, "yugen-verifier-gave-up");
-        EXPECT_TRUE(yugen::HelperGaveUp(blk.GetHash()));
+        EXPECT_TRUE(yugen::HelperGaveUp(blk));
     }
     {
         // The fault was transient: the state comes back (a node's Ensure replays it from disk; here the seed
@@ -2533,7 +2556,7 @@ TEST(Yugen, NodeFaultsAreCountedPerBody) {
     EXPECT_EQ(ConnectFault(c, bad1).dos, yugen::HELPER_SAME_BODY_DOS);   // the same body a second time: its sender, once
     EXPECT_EQ(ConnectFault(c, bad1).dos, 0);
     EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-failed");    // its fourth failure
-    EXPECT_FALSE(yugen::HelperGaveUp(hash));                             // ten failures of the hash, none a pause
+    EXPECT_FALSE(yugen::HelperGaveUp(bad1));                             // ten failures of the hash, none a pause
     EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
     // A trial (fJustCheck: a template's validity test) counts nothing.
     for (int i = 0; i < 2 * yugen::HELPER_RETRIES_MAX; i++) {
@@ -2542,29 +2565,36 @@ TEST(Yugen, NodeFaultsAreCountedPerBody) {
         EXPECT_EQ(f.dos, 0);
         ConnectFault(c, bad1, true);
     }
-    EXPECT_FALSE(yugen::HelperGaveUp(hash));
+    EXPECT_FALSE(yugen::HelperGaveUp(bad1));
     EXPECT_EQ(ConnectFault(c, good).dos, 0);                             // this body's first counted failure
-    // The fifth failure of one body pauses the block, and the node's warnings say so.
+    // The fifth failure of one body pauses that body (not the hash), and the node's warnings say so.
     EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-gave-up");
-    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    EXPECT_TRUE(yugen::HelperGaveUp(bad1));
+    EXPECT_FALSE(yugen::HelperGaveUp(good));
     EXPECT_NE(GetWarnings("rpc").first.find("could not be checked by this node"), std::string::npos);
     EXPECT_NE(GetWarnings("statusbar").first.find(hash.ToString()), std::string::npos);
-    // The pause ends: the block is requested again, with a new count for that body.
+    // While paused the body is refused unchecked, counted and scored nothing; another body is still checked.
+    for (int i = 0; i < 3; i++) {
+        const Fault f = ConnectFault(c, bad1);
+        EXPECT_EQ(f.reason, "yugen-verifier-gave-up");
+        EXPECT_EQ(f.dos, 0);
+    }
+    EXPECT_EQ(ConnectFault(c, good).reason, "yugen-verifier-failed");
+    // The pause ends: the body is checked again, with a new count; its sender is not scored a second time.
     FixedClock::Instance()->Set(std::chrono::seconds(t0 + yugen::HELPER_GIVEUP_SECONDS - 1));
-    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    EXPECT_TRUE(yugen::HelperGaveUp(bad1));
     FixedClock::Instance()->Set(std::chrono::seconds(t0 + yugen::HELPER_GIVEUP_SECONDS));
-    EXPECT_FALSE(yugen::HelperGaveUp(hash));
+    EXPECT_FALSE(yugen::HelperGaveUp(bad1));
     EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
     EXPECT_EQ(ConnectFault(c, bad1).reason, "yugen-verifier-failed");
-    EXPECT_EQ(ConnectFault(c, bad1).dos, yugen::HELPER_SAME_BODY_DOS);
-    // A pause is lifted, and its warning cleared, when the block connects.
+    EXPECT_EQ(ConnectFault(c, bad1).dos, 0);                             // scored once ever, not once per cycle
     for (int i = 0; i < yugen::HELPER_RETRIES_MAX - 2; i++) ConnectFault(c, bad1);
-    EXPECT_TRUE(yugen::HelperGaveUp(hash));
+    EXPECT_TRUE(yugen::HelperGaveUp(bad1));
     EXPECT_NE(GetWarnings("rpc").first.find("could not be checked"), std::string::npos);
+    // The good body connects while the bad one is paused, and the warning is cleared.
     setenv("YUGEN_FAKE_VERIFY", "accept", 1);
     CValidationState ok;
     EXPECT_TRUE(c.Connect(good, false, ok)) << ok.GetRejectReason();
-    EXPECT_FALSE(yugen::HelperGaveUp(hash));
     EXPECT_EQ(GetWarnings("rpc").first.find("Yugen"), std::string::npos);
     SystemClock::SetGlobal();
 }

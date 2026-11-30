@@ -142,10 +142,10 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
 // A fault of this node while a block is connected (the verifier helper, the pool state): never a verdict.
 // One path for all of them: the block is not marked invalid, its body is reset and fetched again. Failures
 // are counted per body (block hash, sidecar and the leaf transfers' inline proofs, all of which lie outside
-// the block hash): the same body failing HELPER_RETRIES_MAX times pauses requests for the block for
-// HELPER_GIVEUP_SECONDS (HelperGaveUp), then the count starts again; another body of the same block is
-// counted on its own and never pauses it. A verifier failure on the same body a second time scores its
-// sender HELPER_SAME_BODY_DOS, once; a state fault (the pool state unavailable) scores no one.
+// the block hash): the same body failing HELPER_RETRIES_MAX times is paused for HELPER_GIVEUP_SECONDS
+// (HelperGaveUp: refused unchecked, the block hash still requested from peers), then the count starts again;
+// another body of the same block is counted on its own and never paused by it. A verifier failure on the
+// same body a second time scores its sender HELPER_SAME_BODY_DOS, once per body ever (bounded set); a state fault (the pool state unavailable) scores no one.
 // `fJustCheck`: a trial (a template's validity test): nothing is counted. Sets `state` and returns false.
 bool NodeFault(const CBlock& block, int height, CValidationState& state, const std::string& why, bool fJustCheck = false);
 // Review M-1: a block whose bundles' coins could not be decided (the state unavailable in ConnectBundleCoins,
@@ -200,12 +200,12 @@ bool ConnectBlock(const CBlock& block, const CBlockIndex* pindex, const CChainPa
                   bool fJustCheck, CValidationState& state, BlockResult& res, const BundleCoinsMap& coins);
 
 // Round 3, second fix pass: a block one body of which failed as a node fault (not a verdict)
-// HELPER_RETRIES_MAX times is not requested from peers for HELPER_GIVEUP_SECONDS (main.cpp
-// FindNextBlocksToDownload), then requested again with a new count; the same body failing in the verifier a
-// second time scores its sender HELPER_SAME_BODY_DOS (once per body and count).
+// HELPER_RETRIES_MAX times is refused unchecked for HELPER_GIVEUP_SECONDS (third fix pass: the body, not
+// the block hash, so the block is still requested from other peers), then counted again; the same body
+// failing in the verifier a second time scores its sender HELPER_SAME_BODY_DOS (once per body).
 static const int HELPER_RETRIES_MAX = 5, HELPER_SAME_BODY_DOS = 10;
 static const int64_t HELPER_GIVEUP_SECONDS = 600;
-bool HelperGaveUp(const uint256& block);
+bool HelperGaveUp(const CBlock& block);   // true while this body is paused
 // While a block is paused that way the node's warnings say so (warnings.cpp SetYugenFaultWarning: getinfo
 // and getmininginfo `errors`, getnetworkinfo `warnings`).
 
