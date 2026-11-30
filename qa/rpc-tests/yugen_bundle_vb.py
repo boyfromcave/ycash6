@@ -83,7 +83,10 @@ class YugenBundleVbTest(YugenBundleTest):
         b, pa, pb, hashes = self.helper('testbundle', path).split()
         return bytes.fromhex(b), pa, pb, [bytes.fromhex(x) for x in hashes.split(',')]
 
-    args1 = ARGS + ['-experimentalfeatures', '-insightexplorer', '-txindex']
+    @property
+    def args1(self):
+        """Node 1 runs the insight explorer indexes in this test only (subclasses restart it with ARGS)."""
+        return ARGS + ['-experimentalfeatures', '-insightexplorer', '-txindex'] if type(self) is YugenBundleVbTest else ARGS
 
     @staticmethod
     def balance(node, addr):
