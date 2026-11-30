@@ -76,7 +76,7 @@ class YugenTemplateTrialTest(YugenBundleVbTest):
         path = os.path.join(self.options.tmpdir, 'fault-helper.sh')
         with open(path, 'w') as f:
             f.write('#!/bin/sh\n' + body + 'exec "%s" "$@"\n' % HELPER)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
         args0 = [a for a in CAP_ARGS if not a.startswith('-yugenverifier=')] + ['-yugenverifier=' + path]
         self.args0 = args0
         self.nodes = start_nodes(2, self.options.tmpdir, [args0, CAP_ARGS])

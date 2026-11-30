@@ -1,4 +1,4 @@
-# Yellowback RPC contract (`yed_*`), rpcversion 13
+# Yellowback RPC contract (`yed_*`), rpcversion 11
 
 This file is the interface between the node (`ycash-dd`) and the wallet application
 (`yecwallet-dd`). Nothing else crosses that boundary. It is written *before* the code it
