@@ -48,7 +48,7 @@ class YugenActivationTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def setup_network(self, split=False):
-        self.args = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, VAULT_H), nuparams(YUGEN_BRANCH_ID, YUGEN_H), VERIFIER]
+        self.args = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, VAULT_H), nuparams(YUGEN_BRANCH_ID, YUGEN_H), VERIFIER]
         self.nodes = start_nodes(1, self.options.tmpdir, [self.args])
         self.is_network_split = False
 

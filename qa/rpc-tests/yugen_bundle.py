@@ -58,7 +58,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, ACT),
-                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen']
+                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen', '-regtestenablezip209']
 
 
 def compact(n):

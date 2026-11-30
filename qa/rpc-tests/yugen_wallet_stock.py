@@ -30,7 +30,7 @@ YUGEN_BRANCH_ID = 0x59474E30
 LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 SEED = 'ab' * 32
-ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
+ARGS = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
                                    '-yugenverifier=' + LEAFVERIFY]
 
 

@@ -577,7 +577,8 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
     }
     std::string err;
     // A refused field (CheckLeafTransferStructure) or a state fault: ConnectBlock reports it.
-    if (ts.empty() || !Ensure(pindex->pprev, params, err)) return true;
+    if (ts.empty()) return true;
+    if (!Ensure(pindex->pprev, params, err)) { bc.undecided = true; return true; }
     const int h = pindex->nHeight;
     const CAmount cap = PoolCap(params.GetConsensus().vYugenPoolCap, h);   // §13.3.6
     BundleCoins& out = bc.bundles[tx.GetHash()];
@@ -648,7 +649,7 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
         if (!skip && t.valueBalance < 0 && g_state.balance - bc.debited - t.TransparentDelta() > cap) skip = true;
         out.applied.push_back(!skip);
         out.spent.emplace_back();
-        if (skip) continue;
+        if (skip) { bc.skippedFees += (CAmount)t.Fee(); continue; }
         if (!AddDebit(bc.debited, t.TransparentDelta())) return state.DoS(100, false, REJECT_INVALID, "bad-yugen-turnstile");   // SPEC-228
         for (const auto& nf : t.nf) bc.nfs.insert(nf);
         if (t.valueBalance >= 0) continue;
@@ -1256,6 +1257,19 @@ void DisconnectBlock(const CBlockIndex* pindex)
 }
 
 void EndDisconnect() { g_tipOverride = nullptr; }
+
+std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params)
+{
+    const int act = ActivationHeight(params);
+    if (pindex == nullptr || act == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || pindex->nHeight < act) return CAmount(0);
+    if (g_state.tip == pindex->GetBlockHash()) return g_state.balance;
+    auto it = g_state.blocks.find(pindex->nHeight);
+    if (it != g_state.blocks.end() && it->second.hash == pindex->GetBlockHash())
+        return it->second.balanceAfter;
+    std::string err;
+    if (!Ensure(pindex, params, err)) return std::nullopt;
+    return g_state.balance;
+}
 
 CAmount PoolDebit(const CTransaction& tx)
 {

@@ -44,7 +44,7 @@ YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERIFIER = '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
-ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32), VERIFIER,
+ARGS = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32), VERIFIER,
                                    '-debug=yugen']
 YUGEN_FEE = 100000 + 155600          # BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2)
 ANCHOR_GRID, ANCHOR_MIN_DEPTH = 16, 3

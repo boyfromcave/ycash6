@@ -35,7 +35,7 @@ YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERIFIER = '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
-BASE = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), VERIFIER, '-debug=yugen']
+BASE = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), VERIFIER, '-debug=yugen']
 
 
 class YugenLeafTest(BitcoinTestFramework):

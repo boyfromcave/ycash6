@@ -62,6 +62,9 @@ struct PoolState {
 // What a Yugen transaction takes from the pool (its transfers' vb + fee, summed; §13.3.2 rule
 // one): B changes by minus this when the transaction is applied. 0 for any other transaction.
 CAmount PoolDebit(const CTransaction& tx);
+// ZIP 209: B after `pindex` (0 below the activation height, and for none); nullopt when the state cannot
+// be brought there. Caller holds cs_main.
+std::optional<CAmount> PoolBalanceAfter(const CBlockIndex* pindex, const CChainParams& params);
 
 // Undo the active chain's tip block (pindex) from the state, if the state is at it. Caller holds cs_main.
 // Until EndDisconnect (after chainActive has moved back), Yugen's mempool checks take pindex->pprev
@@ -90,6 +93,11 @@ struct BlockCoins {
     std::set<std::array<uint8_t, 32>> nfs;
     BundleCoinsMap bundles;
     CAmount debited{0};                         // what the earlier Yugen transfers took from B (S3)
+    // ZIP 209 (main.cpp's chain supply check): the fees of the bundled transfers skipped so far (S1, S2,
+    // S3), which a bundle's value in counts though nothing pays them, and whether a bundle could not be
+    // decided here (the state unavailable: ConnectBlock then fails the block as a node fault).
+    CAmount skippedFees{0};
+    bool undecided{false};
 };
 // For each Yugen transaction of a block at pindex in block order, after UpdateCoins: a bundle's N-D12
 // record-output failure, its S1, S2 and S3 decisions, rule B6's coin and balance checks of each applied deposit, its inputs spent and

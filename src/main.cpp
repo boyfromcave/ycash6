@@ -4229,6 +4229,14 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         pos.nTxOffset += ::GetSerializeSize(tx, SER_DISK, CLIENT_VERSION);
     }
 
+    // Yugen (ZIP 209): a bundle's value in counts every transfer's fee (GetShieldedValueIn), but a skipped
+    // transfer (§15.6 S1, S2, S3) pays nothing and moves nothing, so its fee never left the supply.
+    chainSupplyDelta += yugenCoins.skippedFees;
+    if (!MoneyDeltaRange(chainSupplyDelta)) {
+        return state.DoS(100, error("%s: chain supply delta out of range: %d at height %d", __func__, chainSupplyDelta, pindex->nHeight),
+            REJECT_INVALID, "bad-chain-supply-delta-out-of-range");
+    }
+
     view.PushAnchor(sprout_tree);
     view.PushAnchor(sapling_tree);
     view.PushAnchor(orchard_tree);
@@ -4334,15 +4342,25 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
                         REJECT_INVALID, "turnstile-violation-total");
                 }
 
-                static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 4, "sum of four MoneyRange CAmounts must fit in CAmount");
-                const CAmount expected_total_supply = transparent_supply + sprout_supply + sapling_supply + orchard_supply;
+                // Yugen: the pool balance B is a value pool too (B after the parent, less what the block's
+                // applied transfers took). Its own turnstile, B in [0, MAX_MONEY] after each transaction, is
+                // yugen::ConnectBlock's (bad-yugen-turnstile).
+                // B unknown (the state unavailable): yugen::ConnectBlock fails the block as a node fault.
+                std::optional<CAmount> yugen_supply = yugen::PoolBalanceAfter(pindex->pprev, chainparams);
+                if (yugen_supply.has_value()) *yugen_supply -= yugenCoins.debited;
+                if (!yugen_supply.has_value() || yugenCoins.undecided) {
+                    LogPrintf("%s: chain supply consistency check at height %d left to the Yugen state, unavailable\n", __func__, pindex->nHeight);
+                } else {
+                static_assert(MAX_MONEY <= std::numeric_limits<CAmount>::max() / 8, "sum of five pool CAmounts must fit in CAmount");
+                const CAmount expected_total_supply = transparent_supply + sprout_supply + sapling_supply + orchard_supply + *yugen_supply;
                 if (expected_total_supply != total_supply) {
                     return AbortNode(
                         state,
-                        strprintf("%s: chain total supply does not match sum of pool balances at height %d (sprout=%d, sapling=%d, orchard=%d, transparent=%d, total=%d)", __func__,
-                                  pindex->nHeight, sprout_supply, sapling_supply, orchard_supply, transparent_supply, total_supply),
+                        strprintf("%s: chain total supply does not match sum of pool balances at height %d (sprout=%d, sapling=%d, orchard=%d, yugen=%d, transparent=%d, total=%d)", __func__,
+                                  pindex->nHeight, sprout_supply, sapling_supply, orchard_supply, *yugen_supply, transparent_supply, total_supply),
                         _("The chain total supply does not match the sum of the pool balances. This indicates a fatal problem with the node's pool accounting. "
                           "Please restart ycashd with -reindex."));
+                }
                 }
             } else if (chainparams.RegTestAllowLegacyChainSupplyData()) {
                 LogPrintf("%s: skipping chain supply consistency check at height %d because chain supply tracking fields are missing (-regtestallowlegacychainsupplydata)\n", __func__,
