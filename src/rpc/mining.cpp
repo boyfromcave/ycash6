@@ -1055,14 +1055,19 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "  \"fundrule\" : \"rule\",          (string) \"mandated\" (consensus requires the output at height: subsidy / 20), \"optional\" (the mandate\n"
             "                                has ended and this node's -ydf is above 0: that share of the subsidy) or \"none\"\n"
             "  \"fees\" : n,                   (numeric) the sum of the fees of the named transactions\n"
-            "  \"amount\" : n,                 (numeric) what the address receives: subsidy - fund + fees, under every fundrule\n"
+            "  \"amount\" : n,                 (numeric) what the address receives: subsidy - fund + fees - yugenrun - yugenwithheld, under every fundrule\n"
+            "  \"yugenrun\" : n,               (numeric) the total of the Yugen record run, the coinbase's last outputs (provers' pay); 0 before Yugen\n"
+            "  \"yugenwithheld\" : n,          (numeric) the Yugen fees no coinbase output may claim: those of the bundled transfers the block skips\n"
             "  \"txcount\" : n,                (numeric) the number of transaction ids the amount was derived from\n"
             "  \"flags\" : \"hex\",              (string) the scriptSig bytes after <height> OP_0 (the Yellowback quote tag, or empty), as getblocktemplate's coinbaseaux.flags\n"
             "  \"sigops\" : n                  (numeric) the coinbase's legacy signature-operation count\n"
             "}\n"
             "\nA reference that no longer holds is refused with \"template-stale: ...\" (the tip moved, or a named\n"
             "transaction left the mempool): fetch getblocktemplate again. \"coinbase-does-not-fit: ...\" means the block\n"
-            "of the named transactions has no room for this coinbase.\n"
+            "of the named transactions has no room for this coinbase. \"yugen-template-trial-failed: <reason>\" (past Yugen's\n"
+            "activation) means the named Yugen transactions fail as one block at height (a refused transfer, a helper fault or\n"
+            "timeout, a state error): no coinbase over them is valid; getblocktemplate leaves them out, so ask with the next template.\n"
+            "The coinbase's value is subsidy + fees - yugenwithheld, not subsidy plus getblocktemplate's coinbasetxn fee.\n"
 
             "\nExamples:\n"
             + HelpExampleCli("getcoinbasetemplatefor", "\"address\" '{\"previousblockhash\":\"hash\",\"txids\":[\"txid\"]}'")
@@ -1136,7 +1141,7 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     uint64_t nTxsSize = 0;
     uint64_t nTxsSigOps = 0;
     CScript coinbaseFlags;
-    std::vector<std::pair<CAmount, CScript>> yugenRun;
+    yugen::CoinbaseTail yugenTail;
     {
         LOCK2(cs_main, mempool.cs);
 
@@ -1178,7 +1183,11 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         }
 
         // Yugen: the record run the block owes its bundles' provers (spec 0.5.1 §13.3.12).
-        yugenRun = yugen::TemplateRecordRun(yugenTxs, nHeight, chainparams);
+        // and the skipped bundled transfers' fees, which no coinbase output may claim.
+        yugenTail = yugen::TemplateCoinbaseTail(yugenTxs, nHeight, chainparams);
+        // No coinbase over these transactions is valid (getblocktemplate leaves them out).
+        if (!yugenTail.ok)
+            throw JSONRPCError(RPC_MISC_ERROR, "yugen-template-trial-failed: " + yugenTail.reason);
 
         // The tag a coinbase built now carries: what CreateNewBlock would write, read into a local.
         if (yellowback::g_yellowback)
@@ -1188,7 +1197,7 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     // ---- 4. No lock held: build the coinbase with the node's own builder (for a Sapling address, the proof). ----
     CMutableTransaction mtx;
     try {
-        mtx = CreateCoinbaseTransaction(chainparams, nFees, minerAddress.value(), nHeight, coinbaseFlags, yugenRun);
+        mtx = CreateCoinbaseTransaction(chainparams, nFees - yugenTail.withheldFees, minerAddress.value(), nHeight, coinbaseFlags, yugenTail.run);
     } catch (const std::exception& e) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, std::string("coinbase construction failed: ") + e.what());
     }
@@ -1200,11 +1209,17 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     const bool fSapling = strAddressType == "sapling";
     if (fSapling ? (txCoinbase.GetSaplingOutputsCount() != 1) : (txCoinbase.vout.empty() || txCoinbase.GetSaplingOutputsCount() != 0))
         throw JSONRPCError(RPC_INTERNAL_ERROR, "coinbase construction failed: unexpected outputs");
+    // The Yugen record run (the coinbase's last outputs) is not the fund.
+    const size_t nTail = yugenTail.run.size();
+    CAmount nRun = 0;
+    for (const auto& r : yugenTail.run) nRun += r.first;
+    if (txCoinbase.vout.size() < nTail + (fSapling ? 0 : 1))
+        throw JSONRPCError(RPC_INTERNAL_ERROR, "coinbase construction failed: unexpected outputs");
     const CAmount nAmount = fSapling ? -txCoinbase.GetValueBalanceSapling() : txCoinbase.vout[0].nValue;
     CAmount nFund = 0;
-    for (size_t i = fSapling ? 0 : 1; i < txCoinbase.vout.size(); i++)
+    for (size_t i = fSapling ? 0 : 1; i + nTail < txCoinbase.vout.size(); i++)
         nFund += txCoinbase.vout[i].nValue;
-    if (nAmount != nSubsidy - nFund + nFees || nFund < 0 || nFund > nSubsidy)
+    if (nAmount != nSubsidy - nFund + nFees - yugenTail.withheldFees - nRun || nFund < 0 || nFund > nSubsidy)
         throw JSONRPCError(RPC_INTERNAL_ERROR, "coinbase construction failed: outputs do not add up to subsidy plus fees");
 
     // Why the fund output is there: consensus requires it at this height (the founders' reward before the Ycash
@@ -1241,6 +1256,9 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     result.pushKV("fundrule", strFundRule);
     result.pushKV("fees", (int64_t)nFees);
     result.pushKV("amount", (int64_t)nAmount);
+    // Yugen: the record run's total, and the fees no output claims (the skipped bundled transfers').
+    result.pushKV("yugenrun", (int64_t)nRun);
+    result.pushKV("yugenwithheld", (int64_t)yugenTail.withheldFees);
     result.pushKV("txcount", (int64_t)vTxids.size());
     result.pushKV("flags", HexStr(coinbaseFlags.begin(), coinbaseFlags.end()));
     result.pushKV("sigops", (int64_t)nCoinbaseSigOps);

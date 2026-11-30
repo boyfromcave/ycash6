@@ -141,6 +141,9 @@ uint256 DepositSighash(uint32_t branchId, uint8_t network, const std::array<uint
 struct BlockResult {
     CAmount skippedFees{0};                              // fees of bundled transfers skipped (§15.6 S1)
     std::vector<std::pair<CAmount, CScript>> run;        // the record run (§13.3.12), coinbase tail
+    // Template policy, not consensus: the transaction being checked when the block failed (null once
+    // every transaction passed), so that a template can leave out a refused one.
+    uint256 current;
 };
 
 // §7.9 rules 2, 3, 5, 6 for every Yugen transaction of a block at pindex (state at pindex->pprev);
@@ -231,9 +234,21 @@ std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const 
 // window, an anchor at or above a disconnected height (disconnectedHeight >= 0), or a spent nullifier.
 bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight, const CChainParams& params);
 
-// The record run a template at height h owes for its Yugen transactions (all applied).
-std::vector<std::pair<CAmount, CScript>> TemplateRecordRun(const std::vector<CTransaction>& vtx, int h,
-                                                           const CChainParams& params);
+// Template policy. What a template's coinbase at height h owes for its Yugen transactions: the record
+// run (§13.3.12 CB-1) and the fees it may not claim, those of the bundled transfers the block skips
+// (§15.6 S1-S3), which validation takes off the coinbase limit.
+// `ok` false: the trial of these transactions as one block at h failed (`reason`), and no coinbase over
+// them is valid; `refused` is then the Yugen transaction the trial refused, when one was (a verdict on
+// that transaction; null for a helper fault, a timeout, a state error or a block-level refusal).
+struct CoinbaseTail {
+    std::vector<std::pair<CAmount, CScript>> run;
+    CAmount withheldFees{0};
+    bool ok{true};
+    std::string reason;
+    uint256 refused;
+    bool Empty() const { return run.empty() && withheldFees == 0; }
+};
+CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, const CChainParams& params);
 
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).
 bool HelperAvailable();

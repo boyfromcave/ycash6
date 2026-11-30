@@ -438,12 +438,12 @@ CBlockTemplate* BlockAssembler::CreateNewBlock(
     LogPrintf("%s: total size %u (excluding coinbase) txs: %u fees: %ld sigops %d", __func__, nBlockSize, nBlockTx, nFees, nBlockSigOps);
 
     // Create coinbase tx
-    std::vector<std::pair<CAmount, CScript>> yugenRun =
-        yugen::TemplateRecordRun(std::vector<CTransaction>(pblock->vtx.begin() + 1, pblock->vtx.end()), nHeight, chainparams);
-    if (next_cb_mtx && yugenRun.empty()) {
+    // Yugen: the fees of bundled transfers the block skips are not the block's (the coinbase never claims them).
+    const yugen::CoinbaseTail yugenTail = YugenTemplateTail();
+    if (next_cb_mtx && yugenTail.Empty()) {
         pblock->vtx[0] = *next_cb_mtx;
     } else {
-        pblock->vtx[0] = CreateCoinbaseTransaction(chainparams, nFees, minerAddress, nHeight, COINBASE_FLAGS, yugenRun);
+        pblock->vtx[0] = CreateCoinbaseTransaction(chainparams, nFees - yugenTail.withheldFees, minerAddress, nHeight, COINBASE_FLAGS, yugenTail.run);
     }
     pblocktemplate->vTxFees[0] = -nFees;
 
@@ -648,6 +648,68 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     if (vaultRun) vaultRun->Commit();
 
     return true;
+}
+
+// Template policy: the Yugen coinbase tail of the selected transactions. When their trial as one
+// block fails, no coinbase over them is valid, so they leave the template: first only a transaction the
+// trial refused (at most once per Yugen transaction selected), else every Yugen transaction; each time with
+// every template transaction that spends from a removed one (transitively, by an input or a bundled
+// deposit's input) and its fee, size and sigops. The other selection is kept.
+yugen::CoinbaseTail BlockAssembler::YugenTemplateTail()
+{
+    size_t nYugen = 0;
+    for (size_t i = 1; i < pblock->vtx.size(); i++) nYugen += pblock->vtx[i].IsYugen();
+    for (size_t tries = 0;; tries++) {
+        yugen::CoinbaseTail tail =
+            yugen::TemplateCoinbaseTail(std::vector<CTransaction>(pblock->vtx.begin() + 1, pblock->vtx.end()), nHeight, chainparams);
+        if (tail.ok) return tail;
+        std::set<uint256> drop;
+        if (!tail.refused.IsNull() && tries < nYugen) {
+            drop.insert(tail.refused);
+        } else {
+            for (size_t i = 1; i < pblock->vtx.size(); i++)
+                if (pblock->vtx[i].IsYugen()) drop.insert(pblock->vtx[i].GetHash());
+        }
+        LogPrintf("%s: Yugen template trial failed (%s): leaving out %s\n", __func__, tail.reason,
+                  drop.size() == 1 ? drop.begin()->ToString() : "every Yugen transaction");
+        RemoveFromTemplate(drop);
+    }
+}
+
+void BlockAssembler::RemoveFromTemplate(std::set<uint256> drop)
+{
+    std::vector<CTransaction> vtx{pblock->vtx[0]};
+    std::vector<CAmount> fees{pblocktemplate->vTxFees[0]};
+    std::vector<int64_t> sigops{pblocktemplate->vTxSigOps[0]};
+    for (size_t i = 1; i < pblock->vtx.size(); i++) {
+        const CTransaction& tx = pblock->vtx[i];
+        bool out = drop.count(tx.GetHash()) > 0;
+        for (const CTxIn& in : tx.vin) out = out || drop.count(in.prevout.hash);
+        if (tx.IsYugenBundle())
+            for (const COutPoint& p : yugen::RecordPrevouts(tx, std::vector<bool>(tx.GetYugenTransfers().size(), true)))
+                out = out || drop.count(p.hash);
+        if (!out) {
+            vtx.push_back(tx);
+            fees.push_back(pblocktemplate->vTxFees[i]);
+            sigops.push_back(pblocktemplate->vTxSigOps[i]);
+            continue;
+        }
+        drop.insert(tx.GetHash());
+        CTxMemPool::txiter it = mempool.mapTx.find(tx.GetHash());
+        if (it != mempool.mapTx.end()) {
+            nBlockSize -= it->GetTxSize();
+            inBlock.erase(it);
+        }
+        nYugenProofBytes -= yugen::TxProofBytes(tx);
+        if (tx.IsYugenBundle() && it != mempool.mapTx.end()) nYugenW5 -= it->GetTxSize() + yugen::TxProofBytes(tx);
+        nYugenPoolDebit -= yugen::PoolDebit(tx);
+        --nBlockTx;
+        nBlockSigOps -= pblocktemplate->vTxSigOps[i];
+        nFees -= pblocktemplate->vTxFees[i];
+    }
+    pblock->vtx = std::move(vtx);
+    pblocktemplate->vTxFees = std::move(fees);
+    pblocktemplate->vTxSigOps = std::move(sigops);
 }
 
 void BlockAssembler::AddToBlock(CTxMemPool::txiter iter)

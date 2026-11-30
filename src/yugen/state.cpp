@@ -696,7 +696,7 @@ bool ConnectBundleCoins(const CTransaction& tx, CCoinsViewCache& view, CTxUndo& 
 // The decisions for Yugen transactions against the tip's coins (a mempool candidate, a template), in
 // the order given: spends within the list are seen by later entries; nothing is written.
 static bool CoinsAtTip(const std::vector<CTransaction>& vtx, const CBlockIndex* tip, const CChainParams& params,
-                       BundleCoinsMap& out, CValidationState& state)
+                       BundleCoinsMap& out, CValidationState& state, uint256* failed = nullptr)
 {
     CCoinsViewCache view(pcoinsTip);
     CBlockIndex next;
@@ -707,7 +707,10 @@ static bool CoinsAtTip(const std::vector<CTransaction>& vtx, const CBlockIndex* 
     for (const auto& tx : vtx) {
         CTxUndo undo;
         CAmount d = 0;
-        if (!ConnectBundleCoins(tx, view, undo, &next, params, flags, bc, d, state)) return false;
+        if (!ConnectBundleCoins(tx, view, undo, &next, params, flags, bc, d, state)) {
+            if (failed) *failed = tx.GetHash();
+            return false;
+        }
     }
     out = std::move(bc.bundles);
     return true;
@@ -852,6 +855,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
     };
     for (const CTransaction& tx : block.vtx) {
         if (!tx.IsYugen()) continue;
+        if (res) res->current = tx.GetHash();   // template policy: which one a refusal names
         if (tx.IsYugenBundle()) {
             std::vector<Transfer> ts;
             std::vector<uint8_t> slots;
@@ -982,6 +986,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
         for (const auto& cm : t->cm) s.cms.push_back(cm);
         rec.transfers.emplace_back(tx.GetHash(), tx.yugen.transfer);
     }
+    if (res) res->current.SetNull();
     if (verify) {
         if (sidecarUsed != block.vYugenProofs.size())
             return state.DoS(100, false, REJECT_INVALID, "bad-yugen-sidecar-entry", BodyCorruption::Possible);
@@ -1608,29 +1613,42 @@ bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight,
     return nb < 0 || nb > MAX_MONEY;
 }
 
-std::vector<std::pair<CAmount, CScript>> TemplateRecordRun(const std::vector<CTransaction>& vtx, int h,
-                                                           const CChainParams& params)
+CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, const CChainParams& params)
 {
-    std::vector<std::pair<CAmount, CScript>> run;
-    if (!params.GetConsensus().NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) return run;
-    const CBlockIndex* tip = ChainTip();
-    std::string err;
-    if (!Ensure(tip, params, err)) return run;
+    CoinbaseTail tail;
+    if (!params.GetConsensus().NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) return tail;
     CBlock b;
     CMutableTransaction cb;
     b.vtx.push_back(CTransaction(cb));   // no coinbase check (not a coinbase)
     for (const auto& tx : vtx) if (tx.IsYugen()) b.vtx.push_back(tx);
-    AttachSidecar(b);
+    if (b.vtx.size() == 1) return tail;   // no Yugen transaction: nothing to try
+    // A failed trial is reported; the caller leaves the transactions out (a coinbase over them would be
+    // refused whatever its tail). A refusal names its transaction only when it is a verdict.
+    auto failed = [&](const CValidationState& st, const uint256& named) {
+        tail = CoinbaseTail();
+        tail.ok = false;
+        tail.reason = st.GetRejectReason().empty() ? std::string("yugen-state: unknown") : st.GetRejectReason();
+        if (!st.IsError() && st.IsInvalid()) tail.refused = named;
+        LogPrintf("yugen: template trial failed: %s%s\n", tail.reason,
+                  tail.refused.IsNull() ? "" : " (" + tail.refused.ToString() + ")");
+        return tail;
+    };
+    const CBlockIndex* tip = ChainTip();
+    std::string err;
     CValidationState st;
+    if (!Ensure(tip, params, err)) { st.Error("yugen-state: " + err); return failed(st, uint256()); }
+    AttachSidecar(b);
     BlockResult res;
     BundleCoinsMap coins;
-    if (CoinsAtTip(std::vector<CTransaction>(b.vtx.begin() + 1, b.vtx.end()), tip, params, coins, st) &&
-        Trial(b, h, tip, params, st, &res, coins)) {
-        for (const auto& r : res.run) run.push_back(r);
-    } else {
-        LogPrintf("yugen: template record run: %s\n", st.GetRejectReason());
-    }
-    return run;
+    uint256 named;
+    if (!CoinsAtTip(std::vector<CTransaction>(b.vtx.begin() + 1, b.vtx.end()), tip, params, coins, st, &named))
+        return failed(st, named);
+    if (!Trial(b, h, tip, params, st, &res, coins)) return failed(st, res.current);
+    tail.run = res.run;
+    // The skipped transfers' fees are in their transactions' fees but not the block's (ConnectBlock takes
+    // skippedFees off the coinbase limit), so the template withholds them.
+    tail.withheldFees = res.skippedFees;
+    return tail;
 }
 
 } // namespace yugen
