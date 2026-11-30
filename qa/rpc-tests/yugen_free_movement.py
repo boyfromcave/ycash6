@@ -34,6 +34,7 @@ run with -yugentestvaluecap=<300 YEC>,<200>:<21,000,000 YEC> (regtest's supply c
 
 import hashlib
 import os
+import subprocess
 import time
 from decimal import Decimal
 
@@ -199,6 +200,20 @@ class YugenFreeMovementTest(YugenBundleVbTest):
             f.write(body[:4] + (7).to_bytes(4, 'little') + body[8:] + bytes(32))
         assert_start_raises_init_error(1, self.options.tmpdir, CAP_ARGS, 'is damaged')
         self.check('a state file whose format number and checksum are both off: refused as damaged', True)
+        # A second process started with -reindex on a data directory in use is refused at the lock and sets
+        # nothing aside (the set-aside comes after the lock and the reindex record).
+        with open(path, 'wb') as f:
+            f.write(body + hashlib.sha256(hashlib.sha256(body).digest()).digest())
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, CAP_ARGS)
+        with open(path, 'wb') as f:
+            f.write(stale + hashlib.sha256(hashlib.sha256(stale).digest()).digest())
+        # (Run directly: start_node would find the running node's RPC port and take it for the new process.)
+        second = subprocess.run([os.getenv('ZCASHD', 'ycashd'), '-datadir=' + os.path.join(self.options.tmpdir, 'node1')] +
+                                CAP_ARGS + ['-reindex'], capture_output=True, text=True, timeout=120)
+        assert second.returncode != 0 and 'Cannot obtain a lock' in second.stderr, (second.returncode, second.stderr)
+        self.check('-reindex refused at the lock: the stale file is not set aside',
+                   os.path.exists(path) and not os.path.exists(path + '.stale'))
+        stop_node(n1, 1)
         with open(path, 'wb') as f:
             f.write(stale + hashlib.sha256(hashlib.sha256(stale).digest()).digest())
         # -reindex is accepted and the file set aside at once: the reindex, killed before it wrote a state file

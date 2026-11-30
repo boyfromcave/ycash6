@@ -106,7 +106,7 @@ class YugenBundleTest(BitcoinTestFramework):
         open(self.calls, 'w').close()
         logging = self.wrapper('log-helper.sh', 'echo "$1" >> "%s"\n' % self.calls)
         args0 = [a for a in ARGS if not a.startswith('-yugenverifier=')] + ['-yugenverifier=' + logging]
-        self.nodes = start_nodes(2, self.options.tmpdir, [args0, ARGS])
+        self.nodes = start_nodes(2, self.options.tmpdir, [args0, getattr(self, 'args1', ARGS)])
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
 
