@@ -25,6 +25,8 @@
 #include <vector>
 
 class CBlockIndex;
+class CKeyStore;
+struct CMutableTransaction;
 class CChainParams;
 class CCoinsViewCache;
 class CTxMemPool;
@@ -317,6 +319,22 @@ CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, c
 
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).
 bool HelperAvailable();
+
+// The bundler route (doc/yugen-bundler-first.md), outside every consensus path: yugen_checktransfer and
+// the wallet only.
+// The §7.3 transfer hash of a leaf-shaped Yugen transaction at the next block (the verifier helper's
+// `transferhash`, the context VerifyProofs gives): what a deposit's inputs sign under §15.5.
+bool LeafTransferHash(const CTransaction& tx, const CChainParams& params, std::array<uint8_t, 48>& out, std::string& err);
+// §15.5 for a deposit in a leaf envelope (route "deposit"): each coin unspent in `view`, no coinbase coin,
+// P2PKH or TX_PQPKH, each scriptSig verified by DepositSignatureChecker at height h; SPEC-220: the inputs
+// pay exactly -value_balance plus the outputs. Refusals are DoS 0, with ConnectBundleCoins's reasons.
+bool CheckDepositInputs(const CTransaction& tx, const CCoinsViewCache& view, const std::array<uint8_t, 48>& transferHash,
+                        int h, const CChainParams& params, CValidationState& state);
+// Signs every input of mtx over dep_sighash (SIGHASH_ALL), `coins` the outputs they spend, and checks
+// each against DepositSignatureChecker under `flags`.
+bool SignDepositInputs(const CKeyStore& keystore, CMutableTransaction& mtx, const std::vector<CTxOut>& coins,
+                       const std::array<uint8_t, 48>& transferHash, uint32_t branchId, const CChainParams& params,
+                       unsigned int flags);
 
 } // namespace yugen
 

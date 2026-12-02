@@ -548,6 +548,8 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenverifier=<path>", "Yugen: the yugen-leafverify helper (contrib/yugen-leafverify); required when Yugen has a height");
         strUsage += HelpMessageOpt("-yugenbuilder=<path>", "Yugen: the yugen-sendbuild helper (contrib/yugen-sendbuild) z_sendmany runs to pay a Yugen address");
         strUsage += HelpMessageOpt("-yugenprover=<path>", "Yugen: the wallet prover binary (yewd-yugen, run as `prove a|b`) the builder uses");
+        strUsage += HelpMessageOpt("-yugenbundler=<url>[,<url>...]", "Yugen: bundlers z_sendmany hands a deposit to first (doc/yugen-bundler-first.md), tried in order; https://, or http:// to a loopback address; unset: the deposit is broadcast as a leaf");
+        strUsage += HelpMessageOpt("-yugenbundlerwait=<n>", "Yugen: blocks to wait for a bundler-accepted deposit to be mined before it is broadcast as a leaf (default: 8)");
         strUsage += HelpMessageOpt("-yugenhosts=<host:port,host:port>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8)");
         strUsage += HelpMessageOpt("-yugenwallet=<path>", "Yugen: the wallet engine (yewd-yugen) of the wallet's Yugen account (default: -yugenprover)");
         strUsage += HelpMessageOpt("-yugensyncdelay=<n>", "Yugen: the largest random delay in seconds after a 16-block boundary before the account's scheduled host sync (default: 60)");

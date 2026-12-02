@@ -9,6 +9,9 @@
 //!   yugen-sendbuild resolve <input.json> a short Yugen address: its static full address (hex) from
 //!                                        the two mailbox hosts ("hosts"), or "pending: …" (decision Y-16)
 //!   yugen-sendbuild build <input.json>   build the deposit transfer and prove it
+//!   yugen-sendbuild submit <input.json>  hand a Yugen transaction to a bundler (`submittransfer`,
+//!                                        doc/yugen-bundler-first.md); see `bundler` below
+//!   yugen-sendbuild status <input.json>  ask that bundler `gettransferstatus`
 //!
 //! Input: {"prover": path of yewd-yugen, "branch_id", "network" (spec NET_*), "anchor_height",
 //! "anchor_root" hex48, "anchor_block_hash" hex32 (internal order), "to": a Yugen address
@@ -16,7 +19,8 @@
 //! `-yugenhosts` (two host:port, for a short address), "amount": zat, "memo": hex or null,
 //! "vout": hex of the transaction's transparent outputs (consensus serialisation)}.
 //! Output (stdout, one JSON line): {"transfer", "proof_a", "proof_b" (hex), "fee", "expiry",
-//! "value_balance"}; a refusal is {"error": text} with exit status 1. A short address whose record
+//! "value_balance", "nf1", "transfer_hash" (hex48: the §7.3 hash a deposit input signs under §15.5,
+//! dep_sighash, for the bundler route)}; a refusal is {"error": text} with exit status 1. A short address whose record
 //! the hosts do not serve yet is {"error": "pending: …"} (decision Y-16: ycashd retries at the next sync).
 //!
 //! The transfer is the deposit shape of spec 0.5.2 §7.1 (two dummy spends, value_balance =
@@ -35,7 +39,9 @@ use yugen_ref::address::FullAddress;
 use yugen_ref::params::*;
 use yugen_ref::registry::Registry;
 use yugen_ref::request::PaymentRequest;
-use yugen_ref::transfer::{self, FLAG_LEAFFEE};
+use yugen_ref::transfer::{self, transfer_hash, TxContext, FLAG_LEAFFEE};
+
+mod bundler;
 use yugen_ref::vectors::{public_json, witness_json};
 use yugen_ref::wallet::{BuildParams, Output};
 
@@ -175,6 +181,17 @@ fn run(mode: &str, inp: &Value) -> Result<Value, String> {
         registry: Registry::default(),
     };
     let built = acct.wallet.build_flags(&mut acct.signer, &spends, &outputs, &bp, FLAG_LEAFFEE);
+    let th = transfer_hash(
+        &built.transfer,
+        &TxContext {
+            branch_id: bp.branch_id,
+            network,
+            anchor_height: ha,
+            anchor_root: bp.anchor_root,
+            anchor_block_hash: bp.anchor_block_hash,
+            vout: bp.vout.clone(),
+        },
+    );
     yugen_ref::statement::check_statement(&built.public, &built.witness).map_err(|v| format!("statement refused: {v:?}"))?;
     let stmt = json!({"public": public_json(&built.public), "witness": witness_json(&built.witness)});
     let prover = std::path::PathBuf::from(inp["prover"].as_str().ok_or("prover: path of yewd-yugen")?);
@@ -187,6 +204,7 @@ fn run(mode: &str, inp: &Value) -> Result<Value, String> {
         "expiry": transfer::expiry_height(ha),
         "value_balance": built.transfer.value_balance,
         "nf1": hex::encode(built.transfer.nf[0]),
+        "transfer_hash": hex::encode(th),
     }))
 }
 
@@ -194,12 +212,16 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let r = (|| {
         let mode = a.get(1).map(String::as_str).unwrap_or("");
-        if mode != "check" && mode != "build" && mode != "resolve" {
-            return Err("usage: yugen-sendbuild check|resolve|build <input.json>".to_string());
+        if !["check", "build", "resolve", "submit", "status"].contains(&mode) {
+            return Err("usage: yugen-sendbuild check|resolve|build|submit|status <input.json>".to_string());
         }
         let s = std::fs::read_to_string(a.get(2).ok_or("input file")?).map_err(|e| e.to_string())?;
         let v: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
-        run(mode, &v)
+        match mode {
+            "submit" => bundler::submit(&v),
+            "status" => bundler::status(&v),
+            _ => run(mode, &v),
+        }
     })();
     match r {
         Ok(v) => println!("{v}"),

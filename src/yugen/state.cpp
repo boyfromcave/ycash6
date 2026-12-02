@@ -13,10 +13,12 @@
 #include "consensus/validation.h"
 #include "crypto/pq/scheme.h"
 #include "hash.h"
+#include "keystore.h"
 #include "main.h"
 #include "primitives/yugen.h"
 #include "pubkey.h"
 #include "script/interpreter.h"
+#include "script/sign.h"
 #include "streams.h"
 #include "txmempool.h"
 #include "undo.h"
@@ -1855,6 +1857,143 @@ CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, c
         if (skipped) tail.withheldByTx[b.vtx[i].GetHash()] = skipped;
     }
     return tail;
+}
+
+// ------------------------------------------------------------------ the bundler route (doc/yugen-bundler-first.md)
+// Additive: nothing here is called by block connection or the mempool; yugen_checktransfer and the
+// wallet's bundler route only. The rules are the ones ConnectBundleCoins and ApplyBlockInner apply.
+
+bool LeafTransferHash(const CTransaction& tx, const CChainParams& params, std::array<uint8_t, 48>& out, std::string& err)
+{
+    if (!tx.IsYugen() || tx.IsYugenBundle()) { err = "not a leaf Yugen transaction"; return false; }
+    const CBlockIndex* tip = ChainTip();
+    if (!Ensure(tip, params, err)) return false;
+    const int h = tip->nHeight + 1, act = ActivationHeight(params);
+    std::string why;
+    auto t = Decode(tx.yugen.transfer, why);
+    if (!t) { err = "bad-yugen-transfer-" + why; return false; }
+    const int ha = ResolveAnchor(t->anchorSlot, h, act);
+    const CBlockIndex* anchorIndex = ha < 0 ? nullptr : tip->GetAncestor(ha);
+    if (ha < 0 || !g_state.blocks.count(ha) || !anchorIndex) { err = "bad-yugen-anchor"; return false; }
+    CDataStream vout(SER_NETWORK, PROTOCOL_VERSION);
+    vout << tx.vout;
+    const uint256 bh = anchorIndex->GetBlockHash();
+    // The context of VerifyProofs (§7.2), so the hash is the one the proofs commit to.
+    std::string doc = strprintf(
+        "{\"branch_id\":%u,\"network\":%d,\"anchor_height\":%d,\"anchor_root\":\"%s\",\"anchor_block_hash\":\"%s\","
+        "\"vout\":\"%s\",\"transfer\":\"%s\"}",
+        CurrentEpochBranchId(h, params.GetConsensus()), NetworkByte(params), ha, HexRoot(g_state.blocks.at(ha).rootAfter),
+        HexStr(bh.begin(), bh.end()), HexStr(vout.begin(), vout.end()), HexStr(tx.yugen.transfer));
+    fs::path p = TmpDir() / (Hash(doc.begin(), doc.end()).GetHex() + ".th.json");
+    {
+        std::ofstream o(p.string());
+        if (!(o << doc).flush()) {
+            boost::system::error_code ec;
+            fs::remove(p, ec);
+            err = std::string(VERIFIER_FAILED) + ": " + HELPER_NOT_RUN + "temp file write failed";
+            return false;
+        }
+    }
+    auto hr = RunHelper({"transferhash", p.string()});
+    fs::remove(p);
+    if (hr.kind == HelperResult::REJECT) { err = "bad-yugen-transfer"; return false; }
+    const auto b = ParseHex(hr.line);
+    if (hr.kind != HelperResult::OK || b.size() != 48 || !IsHex(hr.line)) {
+        err = std::string(VERIFIER_FAILED) + ": transferhash: " + hr.line.substr(0, REFUSED_REASON_MAX);
+        return false;
+    }
+    std::copy(b.begin(), b.end(), out.begin());
+    return true;
+}
+
+bool CheckDepositInputs(const CTransaction& tx, const CCoinsViewCache& view, const std::array<uint8_t, 48>& transferHash,
+                        int h, const CChainParams& params, CValidationState& state)
+{
+    std::string why;
+    auto t = tx.IsYugen() && !tx.IsYugenBundle() ? Decode(tx.yugen.transfer, why) : std::nullopt;
+    if (!t) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-transfer" + (why.empty() ? "" : "-" + why));
+    if (t->valueBalance >= 0 || tx.vin.empty()) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-not-a-deposit");
+    std::vector<COutPoint> prevouts;
+    for (const auto& in : tx.vin) prevouts.push_back(in.prevout);
+    // As ConnectBundleCoins B6 and S2: P2PKH or TX_PQPKH, no coinbase coin (N-D13), the values balancing exactly.
+    const unsigned int flags = ConsensusScriptFlags(h, params.GetConsensus()) | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_STRICTENC |
+                               SCRIPT_VERIFY_LOW_S | SCRIPT_VERIFY_SIGPUSHONLY | SCRIPT_VERIFY_MINIMALDATA | SCRIPT_VERIFY_CLEANSTACK;
+    const uint32_t branchId = CurrentEpochBranchId(h, params.GetConsensus());
+    unsigned __int128 in = 0, owed = (unsigned __int128)(uint64_t)(-t->valueBalance);
+    for (const auto& o : tx.vout) {
+        if (o.nValue < 0) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-deposit-balance");
+        owed += (uint64_t)o.nValue;
+    }
+    for (uint32_t k = 0; k < prevouts.size(); k++) {
+        const CCoins* c = view.AccessCoins(prevouts[k].hash);
+        if (!c || !c->IsAvailable(prevouts[k].n)) return state.Invalid(false, REJECT_DUPLICATE, "bad-txns-inputs-spent");
+        const CTxOut& coin = c->vout[prevouts[k].n];
+        if (c->IsCoinBase() || !DepositScriptOk(std::vector<unsigned char>(coin.scriptPubKey.begin(), coin.scriptPubKey.end())))
+            return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-deposit-coin");
+        DepositSignatureChecker checker(NetworkByte(params), transferHash, prevouts, k, (uint64_t)coin.nValue);
+        ScriptError err;
+        if (!VerifyScript(tx.vin[k].scriptSig, coin.scriptPubKey, flags, checker, branchId, &err))
+            return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-deposit-script", BodyCorruption::Default,
+                             strprintf("input %u: %s", k, ScriptErrorString(err)));
+        in += (uint64_t)coin.nValue;
+    }
+    if (in != owed) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-deposit-balance");
+    return true;
+}
+
+// §15.5 signer: input k signs dep_sighash under SIGHASH_ALL (ECC or post-quantum), checked by DepositSignatureChecker.
+namespace {
+class DepositSignatureCreator : public BaseSignatureCreator
+{
+    DepositSignatureChecker checker;
+    uint8_t network;
+    const std::array<uint8_t, 48>& transferHash;
+    const std::vector<COutPoint>& prevouts;
+    uint32_t k;
+    uint64_t amount;
+    uint256 Digest(const CScript& scriptCode, uint32_t branchId) const
+    {
+        return DepositSighash(branchId, network, transferHash, prevouts, k, amount,
+                              std::vector<unsigned char>(scriptCode.begin(), scriptCode.end()));
+    }
+public:
+    DepositSignatureCreator(const CKeyStore* ks, uint8_t networkIn, const std::array<uint8_t, 48>& th,
+                            const std::vector<COutPoint>& p, uint32_t kIn, uint64_t a)
+        : BaseSignatureCreator(ks), checker(networkIn, th, p, kIn, a), network(networkIn), transferHash(th), prevouts(p), k(kIn), amount(a) {}
+    const BaseSignatureChecker& Checker() const override { return checker; }
+    bool CreateSig(std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, uint32_t branchId) const override
+    {
+        CKey key;
+        if (!keystore->GetKey(keyid, key) || !key.Sign(Digest(scriptCode, branchId), vchSig)) return false;
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        return true;
+    }
+    bool CreatePQSig(std::vector<unsigned char>& vchSig, std::vector<unsigned char>& vchPubKey, const CPQKeyID& id,
+                     const CScript& scriptCode, uint32_t branchId) const override
+    {
+        CPQKey key;
+        if (!keystore->GetPQKey(id, key) || !key.Sign(Digest(scriptCode, branchId), vchSig)) return false;
+        vchSig.push_back((unsigned char)SIGHASH_ALL);
+        vchPubKey = key.PubKey();
+        return true;
+    }
+};
+} // namespace
+
+bool SignDepositInputs(const CKeyStore& keystore, CMutableTransaction& mtx, const std::vector<CTxOut>& coins,
+                       const std::array<uint8_t, 48>& transferHash, uint32_t branchId, const CChainParams& params,
+                       unsigned int flags)
+{
+    if (coins.size() != mtx.vin.size()) return false;
+    std::vector<COutPoint> prevouts;
+    for (const auto& in : mtx.vin) prevouts.push_back(in.prevout);
+    for (uint32_t k = 0; k < prevouts.size(); k++) {
+        DepositSignatureCreator creator(&keystore, NetworkByte(params), transferHash, prevouts, k, (uint64_t)coins[k].nValue);
+        SignatureData sigdata;
+        if (!ProduceSignature(creator, coins[k].scriptPubKey, sigdata, branchId, flags)) return false;
+        mtx.vin[k].scriptSig = sigdata.scriptSig;
+    }
+    return true;
 }
 
 } // namespace yugen

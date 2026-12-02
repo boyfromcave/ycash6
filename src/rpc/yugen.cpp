@@ -6,13 +6,19 @@
 
 #include "chainparams.h"
 #include "consensus/upgrades.h"
+#include "coins.h"
+#include "consensus/validation.h"
 #include "core_io.h"
 #include "main.h"
+#include "policy/policy.h"
 #include "txmempool.h"
 #include "rpc/server.h"
 #include "sync.h"
 #include "util/strencodings.h"
+#include "vault/node.h"
 #include "yugen/state.h"
+
+#include <mutex>
 
 #include <univalue.h>
 
@@ -275,6 +281,98 @@ UniValue submitbundle(const UniValue& params, bool fHelp)
     return o;
 }
 
+// doc/yugen-bundler-first.md rule 3: the checks a bundler asks its node for before it admits a submitted
+// transfer. Read-only: nothing enters the mempool, nothing is relayed, no refusal is cached against a peer.
+// One check at a time (the proofs are seconds of CPU); a second caller meanwhile is answered "busy".
+static std::mutex g_checkTransferMutex;
+
+static UniValue CheckTransferRefusal(const CValidationState& state)
+{
+    std::string m = state.GetRejectReason();
+    if (!state.GetDebugMessage().empty()) m += " (" + state.GetDebugMessage() + ")";
+    return JSONRPCError(RPC_VERIFY_REJECTED, m.empty() ? "rejected" : m);
+}
+
+UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
+{
+    if (fHelp || params.size() != 1 || !params[0].isObject())
+        throw std::runtime_error(
+            "yugen_checktransfer {\"tx\": hex, \"route\": \"leaf\"|\"deposit\"}\n"
+            "\nRuns this node's mempool admission checks for a Yugen leaf transaction against the next block, without\n"
+            "adding it to the mempool or relaying it (doc/yugen-bundler-first.md): decode, anchor, nullifiers on chain and\n"
+            "in the mempool, both wallet proofs (the verifier helper). Route \"leaf\": the inputs are checked as a leaf's\n"
+            "(ZIP-243 scripts). Route \"deposit\": a deposit whose inputs sign dep_sighash (spec §15.5) for a bundle: each\n"
+            "coin unspent in the chain-plus-mempool view, P2PKH or TX_PQPKH, not coinbase, each scriptSig verified under\n"
+            "§15.5, and the inputs paying exactly the deposit and the outputs (SPEC-220).\n"
+            "\nResult: { \"ok\": true, \"nf1\": hex }\n"
+            "A refusal is error -26 (RPC_VERIFY_REJECTED) with the node's reject reason; \"busy\" (-25) while another check runs.\n");
+    const UniValue& req = params[0];
+    if (!req["tx"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "tx: hex");
+    const std::string route = req["route"].isStr() ? req["route"].get_str() : "";
+    if (route != "leaf" && route != "deposit") throw JSONRPCError(RPC_INVALID_PARAMETER, "route: \"leaf\" or \"deposit\"");
+    CTransaction tx;
+    try {
+        DecodeHexTx(tx, req["tx"].get_str());
+    } catch (const std::exception&) {
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
+    }
+    const auto t = tx.GetYugenTransfer();
+    if (!tx.IsYugen() || tx.IsYugenBundle() || !t) throw JSONRPCError(RPC_INVALID_PARAMETER, "not a Yugen leaf transaction");
+    if (route == "deposit" && t->valueBalance >= 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "route deposit: not a deposit");
+
+    std::unique_lock<std::mutex> one(g_checkTransferMutex, std::try_to_lock);
+    if (!one.owns_lock()) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");
+
+    const CChainParams& chainparams = Params();
+    const auto& consensus = chainparams.GetConsensus();
+    LOCK2(cs_main, mempool.cs);
+    const int h = chainActive.Height() + 1;
+    if (!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) throw JSONRPCError(RPC_VERIFY_REJECTED, "yugen-not-active");
+    const uint32_t branchId = CurrentEpochBranchId(h, consensus);
+    CValidationState state;
+    auto verifier = ProofVerifier::Strict();
+    if (!CheckTransaction(tx, state, verifier) || !ContextualCheckTransaction(tx, state, chainparams, h, false) ||
+        !yugen::PreCheckMempoolTx(tx, mempool, chainparams, state))
+        throw CheckTransferRefusal(state);
+    if (IsExpiringSoonTx(tx, h)) throw JSONRPCError(RPC_VERIFY_REJECTED, "tx-expiring-soon");
+    if (mempool.exists(tx.GetHash())) throw JSONRPCError(RPC_VERIFY_ALREADY_IN_CHAIN, "txn-already-in-mempool");
+    for (const CTxIn& in : tx.vin)
+        if (mempool.mapNextTx.count(in.prevout)) throw JSONRPCError(RPC_VERIFY_REJECTED, "txn-mempool-conflict");
+    {
+        CCoinsViewDummy dummy;
+        CCoinsViewCache view(&dummy);
+        CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+        view.SetBackend(viewMemPool);
+        for (const CTxIn& in : tx.vin)
+            if (!view.HaveCoins(in.prevout.hash)) throw JSONRPCError(RPC_VERIFY_REJECTED, "bad-txns-inputs-missingorspent");
+        if (!view.HaveInputs(tx)) throw JSONRPCError(RPC_VERIFY_REJECTED, "bad-txns-inputs-spent");
+        view.GetBestBlock();
+        for (const CTxIn& in : tx.vin) view.AccessCoins(in.prevout.hash);   // pull the coins into the cache
+        view.SetBackend(dummy);
+        if (route == "leaf") {
+            std::vector<CTxOut> spent;
+            for (const auto& in : tx.vin) spent.push_back(view.GetOutputFor(in));
+            PrecomputedTransactionData txdata(tx, spent);
+            std::shared_ptr<const vault::SetSnapshot> snap;
+            if (consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_VAULT) && vault::g_vaultdb) snap = vault::TipSnapshot();
+            if (!ContextualCheckInputs(tx, state, view, true, STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(h, consensus), false,
+                                       txdata, consensus, branchId, nullptr, snap))
+                throw CheckTransferRefusal(state);
+        } else {
+            std::array<uint8_t, 48> th;
+            std::string err;
+            if (!yugen::LeafTransferHash(tx, chainparams, th, err)) throw JSONRPCError(RPC_VERIFY_REJECTED, err);
+            if (!yugen::CheckDepositInputs(tx, view, th, h, chainparams, state)) throw CheckTransferRefusal(state);
+        }
+    }
+    // The proofs, last (the expensive check), as AcceptToMemoryPool orders them (review M-1).
+    if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("ok", true);
+    o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
+    return o;
+}
+
 static const CRPCCommand commands[] =
 { //  category   name              actor (function)   okSafeMode
     { "yugen",   "yugen_getinfo",       &yugen_getinfo,       true  },
@@ -283,6 +381,7 @@ static const CRPCCommand commands[] =
     { "yugen",   "gettransferstatus",   &gettransferstatus,   true  },
     { "yugen",   "submittransfer",      &submittransfer,      false },
     { "yugen",   "submitbundle",        &submitbundle,        false },
+    { "yugen",   "yugen_checktransfer", &yugen_checktransfer, true  },
 };
 
 void RegisterYugenRPCCommands(CRPCTable &tableRPC)

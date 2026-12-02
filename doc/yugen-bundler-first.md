@@ -1,0 +1,147 @@
+# Yugen: transfers and deposits go to a bundler first (beta6)
+
+Decision record, 2026-12-02.
+
+**Lead architect's ruling (2026-12-02):** sending Yugen transactions to a bundler first is THE
+design: the only way Yugen scales without denying service to the Ycash network. The single-leaf
+broadcast stays only as a narrow fallback, with the limits stated in rule 5.
+
+Status: adopted for beta6; implemented
+on `yugen/bundler-first` in ycash6, yew (the `yewd-yugen` engine and yewd), kogany and
+yugen-bundler.
+
+## Problem
+
+Every Yugen transfer leaves the wallet as a full leaf transaction (about 1.41 MB, both wallet proofs
+inline) for its node's mempool. It relays on P2P and the bundler sidecar scrapes it from the
+mempool. A default mempool (80 MB cost limit) holds about 56 leaves and a block fits one. Anyone can
+fill every mempool on the network with a few dozen leaves: a denial-of-service profile.
+
+Deposits cannot be bundled at all: the wallet signs each deposit input over the leaf transaction's
+ZIP-243 digest, and the bundler refuses a leaf deposit (`bundler-node/src/tx.rs`, `TxError::LeafDeposit`),
+although consensus accepts a bundled deposit whose inputs sign `dep_sighash` (spec §15.5, SPEC-235,
+the `bad-yugen-bundle-deposit-*` rejections).
+
+## Decision
+
+1. **Bundler first.** A wallet hands every Yugen transfer and every deposit to a bundler. The
+   mempool sees the small bundle transaction (`submitbundle`), never the leaf. A leaf broadcast is a
+   fallback only (rule 5).
+
+2. **Endpoint: the bundler's existing JSON-RPC `submittransfer`** (contract.md §2.1), now served by
+   `yugen-bundlerd` in node mode, with two routes:
+   - `{"route":"leaf","tx":hex}`: a transfer, the leaf transaction exactly as the wallet would
+     broadcast it (the bundler reads the record and the two proofs out of it);
+   - `{"route":"deposit","tx":hex}` (new): a deposit in the same leaf envelope whose input
+     scriptSigs sign `dep_sighash` (§15.5) instead of the ZIP-243 digest. Such a transaction is not
+     valid as a leaf; it is only a carrier for the record `transfer || vout || vin`.
+
+   `gettransferstatus "nf1"` answers as before. Options considered: a new `submitdeposit` method
+   (one more method for the same shape), or the existing `bundle` route with the bare record (the
+   wallet would have to serialise a §15.1 record itself and the route refuses `LEAFFEE`, which the
+   wallet's deposits carry). Taken: one method, one envelope the wallet already writes.
+
+3. **The bundler's node verifies.** `yugen-bundlerd` has no wallet-proof verifier of its own (it
+   trusts the node, N-VERIFY) and cannot run Ycash scripts. Before it admits a submitted transfer it
+   calls a new read-only node RPC, `yugen_checktransfer {"tx":hex,"route":"leaf"|"deposit"}`: the
+   node's mempool admission checks for a Yugen transaction (decode, anchor, nullifiers on chain and
+   in the mempool, both wallet proofs through the leaf verifier) and, for a deposit, the §15.5 input
+   rule (each coin unspent in the chain-plus-mempool view, each scriptSig verified with
+   `DepositSignatureChecker`, SPEC-220 balance). It answers `{"ok":true,"nf1"}` or the reject reason;
+   it never enters the mempool and never relays. It is served by both node lines (ycash6 and
+   kogany). Given up: one more node RPC; taken because the alternative (proofs and scripts in the
+   bundler) duplicates consensus code in a third place.
+
+4. **Discovery: configuration, HTTPS.** No automatic discovery in beta6.
+   - ycashd: `-yugenbundler=<url>[,<url>...]`; yewd and the engine: the same list in their
+     configuration (`yugen_bundlers`). Tried in order; the first acceptance wins; one bundler at a
+     time (never fanned out, rule 7).
+   - A URL must be `https://`, except `http://` to a loopback address (a bundler beside the node,
+     regtest). Credentials, if any, ride in the URL's user part (HTTP basic, the bundler's `--auth`).
+   - HTTPS lives in the Rust helpers, not in ycashd: ycashd calls `yugen-sendbuild submit`
+     (`-yugenbuilder`), which already speaks HTTPS to the mailbox hosts.
+   - Unset: the wallet broadcasts the leaf as today and logs once that no bundler is configured.
+
+5. **Fallback rule.** The wallet broadcasts the leaf (`submittransfer` route `leaf` to its node, or
+   `sendrawtransaction`) only when:
+   - no bundler is configured; or
+   - every configured bundler failed at the transport level (connect 10 s, reply 120 s each) or
+     answered `busy`; or
+   - a bundler accepted it but it is not mined within `-yugenbundlerwait` blocks (default 8), or the
+     bundler reports it `dropped` (expired, evicted, reorg, mode-change), while its anchor window
+     still allows a leaf.
+   A refusal that is a verdict (`malformed`, `bad-proof`, `spent`, `conflict`, `anchor-window`,
+   `fee-too-low`) is final: the wallet reports it and does not fall back (a leaf would be refused
+   for the same reason, and resending a refused transfer to the P2P network is the abuse this record
+   removes). `duplicate` is an acceptance.
+
+   **Limits of the fallback** (the ruling's "narrow"):
+   - at most one leaf per transfer, and only after the bundler path has failed as above; never sent
+     in parallel with a bundler submission, never retried in a loop;
+   - only within the transfer's anchor window; after it the transfer fails, it is not rebuilt as a
+     leaf automatically;
+   - it carries the leaf fee (`BASE_FEE + LEAF_PROOF_FEE`) and is subject to the node's mempool
+     limits: with about 56 leaves per default mempool and one per block it is a last resort, not a
+     second channel, and a node may tighten leaf policy later without breaking wallets;
+   - every fallback is logged and shown in the operation's result (`"route":"leaf-fallback"`) so
+     that operators see when the bundler path is failing.
+
+6. **Deposit signing.** A deposit is signed over `dep_sighash` (§15.5: SIGHASH_ALL, the transfer
+   hash, all prevouts, input k, its amount and scriptCode, under the Yugen branch id) for the
+   bundler. The wallet proofs do not commit to the scriptSigs, so the fallback re-signs the same
+   transaction under ZIP-243 (milliseconds, no re-proving) and broadcasts it as a leaf. The coins stay
+   locked in the wallet from the build to the outcome.
+
+7. **Privacy.** A bundler learns the submitter's IP address and the transfer at the moment of
+   submission: no more than the first P2P peer of a leaf learns today, and it learns it alone,
+   instead of the whole network. The wallet talks to one bundler at a time; an operator who wants no
+   third party runs a bundler beside the node (`http://127.0.0.1`). A Tor proxy for these calls is not
+   in beta6.
+
+8. **If the bundler drops it.** The same nullifiers (and, for a deposit, the same coins) make a
+   bundled copy and a leaf mutually exclusive in consensus, so a late fallback can never pay twice;
+   whichever is mined first wins and the other is refused. A transfer that is dropped after its
+   anchor window can hold a leaf is reported failed; its notes (or coins) are freed and the user
+   sends again.
+
+9. **Pool cap.** The bundler keeps a deposit that rule S3 would skip at the pool cap out of
+   bundles (yugen-bundler #1). Such a deposit stays pending at the bundler and reaches the fallback
+   by rule 5; a leaf deposit at the cap is refused by the node for the same reason, and the wallet
+   reports that refusal. No new refusal code in beta6.
+
+## What would reverse it
+
+A P2P relay of transfers between bundlers (the overlay of contract.md §5) would let a node accept a
+transfer from its wallet and hand it on without a URL list; discovery would then come from the
+overlay, and `-yugenbundler` would become optional. A leaf mempool limit (a separate node policy)
+would make the fallback rarer still; neither changes the wallet's order of preference.
+
+## Implementation on ycash6
+
+- **`yugen_checktransfer {"tx":hex,"route":"leaf"|"deposit"}`** (`src/rpc/yugen.cpp`): answers
+  `{"ok":true,"nf1":hex}`; a refusal is JSON-RPC error -26 (`RPC_VERIFY_REJECTED`) carrying the node's
+  reject reason (`bad-yugen-proof`, `bad-yugen-nullifier-spent`, `bad-yugen-bundle-deposit-script`, ...),
+  -27 `txn-already-in-mempool`, and -25 `busy` while another check runs (one at a time). Checks, in
+  AcceptToMemoryPool's order: `CheckTransaction`, `ContextualCheckTransaction`,
+  `yugen::PreCheckMempoolTx`, expiring-soon, mempool conflicts, the coins in the chain-plus-mempool view;
+  then route `leaf` runs the inputs' scripts (`ContextualCheckInputs`, standard and vault flags) and route
+  `deposit` runs `yugen::CheckDepositInputs` (§15.5 with `DepositSignatureChecker`, no coinbase coin,
+  P2PKH or TX_PQPKH, SPEC-220 balance) against the transfer hash the verifier helper computes
+  (`yugen-leafverify transferhash`, new); last, `yugen::CheckMempoolTx` (both proofs). Not run: the
+  mempool fee and size policy, ancestor limits, the YED module's mempool check, and `BundleFailure`
+  (record outputs the vault primitive or the module would read): those are the bundler's or the
+  block's.
+- **Wallet** (`z_sendmany` to a Yugen address from transparent or Sapling funds): `-yugenbundler` and
+  `-yugenbundlerwait` (default 8). The builder now also returns `transfer_hash`; the inputs are signed
+  over `dep_sighash` (`yugen::SignDepositInputs`), handed to `yugen-sendbuild submit`, and the node waits
+  for the nullifier to appear on chain (its own Yugen state), asking the bundler `gettransferstatus`
+  every 5 s. Results: `"route":"bundle"` (with `bundler`, and the bundle `txid` if the bundler gave it)
+  or `"route":"leaf-fallback"` (with `fallback_reason`; logged); unset `-yugenbundler`: no `route`
+  field, today's leaf.
+- **`yugen-sendbuild submit|status`**: JSON-RPC 2.0 over HTTPS (rustls with ring, the Mozilla roots
+  compiled in: the helper had no TLS before, so this adds `rustls`, `webpki-roots` and their
+  dependencies to its lock file) or plain HTTP to loopback.
+- **Known gap:** a deposit mined inside a bundle spends its coins and creates its change at the bundle's
+  txid through the bundle's records, which the wallet does not read. The coins stay locked in memory after
+  a bundled deposit, but the wallet's balance does not show the spend or the change until it learns to read
+  record outputs (and a restart unlocks the coins, whose spend is then refused by the node).

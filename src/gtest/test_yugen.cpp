@@ -2903,3 +2903,76 @@ TEST(Yugen, StaleStateFileIsToldApart) {
     EXPECT_TRUE(fs::exists(path.string() + ".stale"));
     EXPECT_FALSE(yugen::StaleStateFile().has_value());
 }
+
+// doc/yugen-bundler-first.md rule 6: the wallet signs a deposit's inputs over dep_sighash (§15.5,
+// yugen::SignDepositInputs) and yugen_checktransfer's route "deposit" verifies them with the consensus
+// DepositSignatureChecker (yugen::CheckDepositInputs): a round trip, and each refusal it gives.
+#include "keystore.h"
+#include "policy/policy.h"
+#include "script/sign.h"
+#include "script/standard.h"
+#include "yugen/state.h"
+TEST(Yugen, DepositSighashSigningRoundTrip) {
+    SelectParams(CBaseChainParams::REGTEST);
+    const CChainParams& params = Params();
+    const int h = 100;
+    const uint32_t branchId = CurrentEpochBranchId(h, params.GetConsensus());
+    CBasicKeyStore ks;
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    ASSERT_TRUE(ks.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+    const CAmount d = 5 * COIN, change = COIN;
+    CCoinsViewDummy base;
+    CCoinsViewCache view(&base);
+    const uint256 prev = uint256S("0b");
+    auto putCoin = [&](CAmount v, bool coinbase) {
+        CCoinsModifier c = view.ModifyCoins(prev);
+        c->vout.assign(1, CTxOut(v, spk));
+        c->nHeight = 1;
+        c->fCoinBase = coinbase;
+    };
+    putCoin(d + change, false);
+    std::array<uint8_t, 48> th;
+    th.fill(0x5a);
+    auto signedTx = [&](const std::array<uint8_t, 48>& signTh, CAmount coinValue) {
+        CMutableTransaction m = LeafWithVb(-d, {change});
+        m.vin.assign(1, CTxIn(COutPoint(prev, 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        EXPECT_TRUE(yugen::SignDepositInputs(ks, m, {CTxOut(coinValue, spk)}, signTh, branchId, params, STANDARD_SCRIPT_VERIFY_FLAGS));
+        return CTransaction(m);
+    };
+    auto check = [&](const CTransaction& tx, const std::array<uint8_t, 48>& checkTh) {
+        CValidationState st;
+        return yugen::CheckDepositInputs(tx, view, checkTh, h, params, st) ? std::string("ok") : st.GetRejectReason();
+    };
+    const CTransaction good = signedTx(th, d + change);
+    EXPECT_EQ(check(good, th), "ok");
+    // Another transfer hash (a signature for some other transfer): the script fails.
+    std::array<uint8_t, 48> other = th;
+    other[0] ^= 1;
+    EXPECT_EQ(check(good, other), "bad-yugen-bundle-deposit-script");
+    // Signed for another amount (dep_sighash commits to it).
+    EXPECT_EQ(check(signedTx(th, d + change + 1), th), "bad-yugen-bundle-deposit-script");
+    // A ZIP-243 signature is not a §15.5 one: the leaf signer's output fails the deposit rule.
+    {
+        CMutableTransaction m = LeafWithVb(-d, {change});
+        m.vin.assign(1, CTxIn(COutPoint(prev, 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        const CTransaction c(m);
+        const PrecomputedTransactionData txdata(c, {CTxOut(d + change, spk)});
+        SignatureData sd;
+        ASSERT_TRUE(ProduceSignature(TransactionSignatureCreator(&ks, &c, txdata, 0, d + change, SIGHASH_ALL), spk, sd, branchId));
+        UpdateTransaction(m, 0, sd);
+        EXPECT_EQ(check(CTransaction(m), th), "bad-yugen-bundle-deposit-script");
+    }
+    // SPEC-220: the coin pays the deposit and the change exactly.
+    putCoin(d + change + 1, false);
+    EXPECT_EQ(check(signedTx(th, d + change + 1), th), "bad-yugen-bundle-deposit-balance");
+    // N-D13: no coinbase coin in a bundle.
+    putCoin(d + change, true);
+    EXPECT_EQ(check(signedTx(th, d + change), th), "bad-yugen-bundle-deposit-coin");
+    // A spent (absent) coin.
+    {
+        CCoinsModifier c = view.ModifyCoins(prev);
+        c->Spend(0);
+    }
+    EXPECT_EQ(check(good, th), "bad-txns-inputs-spent");
+}
