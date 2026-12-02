@@ -2047,7 +2047,7 @@ jobs:
           done
           python3 qa/yugen/test_leafverify.py   # the verifier helper's result contract (exit 0 / 10 / failure)
           qa/pull-tester/rpc-tests.py --fail-on-skip -j1 --nozmq --nocleanup \
-            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_template_trial yugen_free_movement yugen_bundle_once yugen_bundle_relay yugen_bundle_supersede \
+            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_template_trial yugen_free_movement yugen_bundle_once yugen_bundle_relay yugen_bundle_supersede yugen_leaf_wait \
             yugen_strip yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
       - name: The plan section 4 demonstration (extended)
         # ycash6 plan section 4 / Phase 6: the checklist walked on one eight-node chain with a transcript
