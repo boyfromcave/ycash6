@@ -93,6 +93,8 @@ thing, for unfinished subtrees between bundlers, and is not built.
 Reverse if: the bandwidth to old nodes matters (gate on a service bit), or Appendix B's phase 2 lands
 and subsumes finished bundles.
 Status: proposed (2026-12-02), kogany carries the same format.
+Lead architect's ruling (2026-12-02): no service-bit gate for bundle-proof relay in beta6; this PR
+and kogany #59 stay as they are (ycash6 `doc/yugen-bundler-first.md`, rulings, item 3).
 
 ## Decision N-D20: one template budget for the template, the mempool, submitbundle and the bundler (2026-12-02)
 The template (`miner.cpp`) keeps `TEMPLATE_COINBASE_RESERVE` (50,000 bytes) free for the coinbase beside
