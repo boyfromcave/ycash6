@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Ycash developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://www.opensource.org/licenses/mit-license.php .
+
+"""
+A bundled deposit does not hold ycashd's async operation queue (doc/yugen-bundler-first.md "Deposit tracking").
+
+ycashd runs one async operation at a time (-rpcasyncthreads, default 1). A bundled deposit's z_sendmany operation
+used to wait until the deposit was mined (up to -yugenbundlerwait blocks), so a second deposit, or any z_* call,
+waited behind it. Now the operation ends once the bundler has the deposit (route "bundle", txid "pending") and a
+background task follows it, persisted in <datadir>/yugen-deposits.json and read with yugen_depositstatus.
+
+With a stub transfer builder (-yugenbuilder: build, check, submit, status; no proofs) and a stub account engine
+(-yugenprover), on one node with the default single async worker:
+1. two bundled deposits and an account transfer submitted back to back all finish with no block mined;
+   the deposits answer route "bundle", txid "pending", state "submitted"; their coins stay locked;
+   the engine is given the bundler list in its environment (YEWD_YUGEN_BUNDLERS);
+2. the bundler's status "mined" with a txid shows in yugen_depositstatus;
+3. a restart keeps the records and locks the coins again;
+4. a capacity refusal ends the operation (state "capacity-wait"); the background task submits again and the
+   deposit becomes "submitted";
+5. after -yugenbundlerwait blocks the leaf fallback is tried (the stub's proofs fail the node's verifier, so
+   it is "failed") and the coins are unlocked.
+Needs yugen-leafverify (the pool tree), as the other yugen_* scripts.
+"""
+
+import json
+import os
+import stat
+import sys
+import time
+from decimal import Decimal
+
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import (
+    VAULT_BRANCH_ID, assert_equal, nuparams, start_node, stop_node, wait_bitcoinds,
+)
+from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
+from test_framework.yugen_util import yugen_helper
+
+YUGEN_BRANCH_ID = 0x59474E30
+LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
+WAIT = 4
+DEST = 'yqstubdestination0001'
+
+BUILDER = r'''#!%(py)s
+import json, os, sys, time
+mode, path = sys.argv[1], sys.argv[2]
+d = os.environ['YUGEN_STUB_DIR']
+inp = json.load(open(path))
+ctl = json.load(open(os.path.join(d, 'control.json')))
+open(os.path.join(d, 'calls.log'), 'a').write(json.dumps({'mode': mode, 't': time.time(), 'in': {k: v for k, v in inp.items() if k != 'tx'}}) + '\n')
+def out(v):
+    print(json.dumps(v)); sys.exit(0)
+if mode in ('check', 'resolve'):
+    to = inp.get('to', '')
+    if not to.startswith('yq'):
+        out({'error': 'not a Yugen payment request or static full address'})
+    out({'to': to})
+if mode == 'build':
+    fee = 255600
+    need = inp['amount'] + fee
+    nf1, nf2 = os.urandom(32), os.urandom(32)
+    t = bytes([0, 0, 0x50, 0]) + nf1 + nf2 + bytes(96 + 68) + (-need & (2**64 - 1)).to_bytes(8, 'little')
+    out({'transfer': t.hex(), 'proof_a': '00' * 64, 'proof_b': '00' * 64, 'fee': fee,
+         'expiry': inp['anchor_height'] + 96, 'nf1': nf1.hex(), 'transfer_hash': os.urandom(48).hex()})
+if mode == 'submit':
+    b = inp['bundlers'][0]
+    s = ctl.get('submit', 'accept')
+    if s == 'transport':
+        out({'error': 'transport: every bundler failed'})
+    if s == 'capacity':
+        out({'accepted': False, 'bundler': b, 'reason': 'capacity'})
+    out({'accepted': True, 'bundler': b})
+if mode == 'status':
+    out(ctl.get('status', {}).get(inp['nf1'], {'status': 'pending'}))
+out({'error': 'stub: unknown mode ' + mode})
+'''
+
+ENGINE = r'''#!%(py)s
+import json, os, sys, time
+d = os.environ['YUGEN_STUB_DIR']
+args = [a for a in sys.argv[1:] if not a.startswith('-')]
+method = args[0]
+open(os.path.join(d, 'engine.log'), 'a').write(json.dumps({'method': method, 't': time.time(),
+    'bundlers': os.environ.get('YEWD_YUGEN_BUNDLERS'), 'argv': sys.argv[1:]}) + '\n')
+if method == 'getaddress':
+    print(json.dumps('yqstubaccount0001'))
+elif method == 'send':
+    time.sleep(1)
+    print(json.dumps({'txid': '11' * 32, 'submit_route': 'bundler'}))
+else:
+    print(json.dumps({}))
+'''
+
+
+class YugenDepositAsyncTest(BitcoinTestFramework):
+    def __init__(self):
+        super().__init__()
+        self.num_nodes = 1
+        self.setup_clean_chain = True
+
+    def setup_network(self, split=False):
+        self.stub = os.path.join(self.options.tmpdir, 'stub')
+        os.makedirs(self.stub, exist_ok=True)
+        os.environ['YUGEN_STUB_DIR'] = self.stub
+        self.control({})
+        for name, body in (('builder', BUILDER), ('engine', ENGINE)):
+            p = os.path.join(self.stub, name)
+            with open(p, 'w') as f:
+                f.write(body % {'py': sys.executable})
+            os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        self.args = list(YCASH_UPGRADE_ARGS) + [
+            '-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
+            '-yugenverifier=' + LEAFVERIFY, '-yugenbuilder=' + os.path.join(self.stub, 'builder'),
+            '-yugenprover=' + os.path.join(self.stub, 'engine'), '-yugenbundler=http://127.0.0.1:1',
+            '-yugenbundlerwait=%d' % WAIT, '-yugensyncdelay=0', '-experimentalfeatures', '-debug=yugen']
+        self.nodes = [start_node(0, self.options.tmpdir, self.args)]
+        self.is_network_split = False
+
+    def control(self, c):
+        with open(os.path.join(self.stub, 'control.json'), 'w') as f:
+            json.dump(c, f)
+
+    def restart(self):
+        stop_node(self.nodes[0], 0)
+        wait_bitcoinds()
+        self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
+
+    def wait_ops(self, ops, timeout=120):
+        node = self.nodes[0]
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            st = node.z_getoperationstatus(ops)
+            if len(st) == len(ops) and all(s['status'] in ('success', 'failed') for s in st):
+                return {s['id']: s for s in st}
+            time.sleep(0.5)
+        raise AssertionError('operations still running: %s' % node.z_getoperationstatus(ops))
+
+    def wait_state(self, nf1, state, timeout=90):
+        node = self.nodes[0]
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            ds = node.yugen_depositstatus(nf1)
+            if ds['state'] == state:
+                return ds
+            time.sleep(0.5)
+        raise AssertionError('deposit %s: %s, not %s' % (nf1, node.yugen_depositstatus(nf1), state))
+
+    def locked(self):
+        return sorted((c['txid'], c['vout']) for c in self.nodes[0].listlockunspent())
+
+    def run_test(self):
+        node = self.nodes[0]
+        node.generate(140)
+        ta = [node.getnewaddress() for _ in range(3)]
+        for a, amt in zip(ta, (3, 4, 5)):
+            node.sendtoaddress(a, amt)
+        node.generate(1)
+        acct = node.z_getnewaddress('yugen')
+        assert_equal(acct, 'yqstubaccount0001')
+
+        # 1. two deposits and a transfer, back to back, one async worker, no block in between
+        h0 = node.getblockcount()
+        t0 = time.time()
+        ops = [node.z_sendmany(ta[0], [{'address': DEST, 'amount': Decimal('1.5')}], 1),
+               node.z_sendmany(ta[1], [{'address': DEST, 'amount': Decimal('2.5')}], 1),
+               node.z_sendmany(acct, [{'address': DEST, 'amount': Decimal('0.5')}])]
+        st = self.wait_ops(ops, 60)
+        print('three operations done in %.1f s' % (time.time() - t0))
+        assert_equal(node.getblockcount(), h0)
+        for op in ops:
+            assert_equal(st[op]['status'], 'success')
+        deps = [st[op]['result'] for op in ops[:2]]
+        for r in deps:
+            assert_equal(r['route'], 'bundle')
+            assert_equal(r['txid'], 'pending')
+            assert_equal(r['state'], 'submitted')
+            assert_equal(r['bundler'], 'http://127.0.0.1:1')
+        assert_equal(st[ops[2]]['result']['txid'], '11' * 32)
+        nfs = [r['nf1'] for r in deps]
+        for nf, op in zip(nfs, ops):
+            ds = node.yugen_depositstatus(nf)
+            assert_equal(ds['state'], 'submitted')
+            assert_equal(ds['operationid'], op)
+            assert_equal(ds['accepted_height'], h0)
+        assert_equal(len(node.yugen_depositstatus()), 2)
+        locked = self.locked()
+        assert_equal(len(locked), 2)
+        sends = [json.loads(l) for l in open(os.path.join(self.stub, 'engine.log')) if '"send"' in l]
+        assert_equal(len(sends), 1)
+        assert_equal(sends[0]['bundlers'], 'http://127.0.0.1:1')
+        assert '-yugenbundlerwait=%d' % WAIT in sends[0]['argv']
+
+        # 2. the bundler's "mined" status names the bundle's txid
+        btx = 'ab' * 32
+        self.control({'status': {nfs[1]: {'status': 'mined', 'txid': btx}}})
+        t0 = time.time()
+        while node.yugen_depositstatus(nfs[1])['txid'] != btx:
+            assert time.time() - t0 < 30, node.yugen_depositstatus(nfs[1])
+            time.sleep(0.5)
+
+        # 3. a restart keeps the records and the locks
+        self.restart()
+        node = self.nodes[0]
+        assert_equal([d['state'] for d in node.yugen_depositstatus()], ['submitted', 'submitted'])
+        assert_equal(node.yugen_depositstatus(nfs[1])['txid'], btx)
+        assert_equal(self.locked(), locked)
+
+        # 4. a capacity refusal ends the operation; the background task submits again
+        self.control({'submit': 'capacity'})
+        op = node.z_sendmany(ta[2], [{'address': DEST, 'amount': Decimal('1')}], 1)
+        r = self.wait_ops([op], 60)[op]
+        assert_equal(r['status'], 'success')
+        assert_equal(r['result']['state'], 'capacity-wait')
+        nf3 = r['result']['nf1']
+        assert_equal(node.yugen_depositstatus(nf3)['state'], 'capacity-wait')
+        self.control({'submit': 'accept'})
+        ds = self.wait_state(nf3, 'submitted', 60)
+        assert_equal(ds['bundler'], 'http://127.0.0.1:1')
+        assert_equal(len(self.locked()), 3)
+
+        # 5. not mined within -yugenbundlerwait blocks: the leaf fallback (refused here: stub proofs), coins freed
+        node.generate(WAIT + 1)
+        for nf in nfs + [nf3]:
+            ds = self.wait_state(nf, 'failed', 60)
+            assert ds['reason'], ds
+        assert_equal(self.locked(), [])
+
+
+if __name__ == '__main__':
+    YugenDepositAsyncTest().main()

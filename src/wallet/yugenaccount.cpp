@@ -458,6 +458,7 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
         argv.push_back("-rpccookiefile=" + c.string());
     }
     if (!GetArg("-yugenhosts", "").empty()) argv.push_back("-yugenhosts=" + GetArg("-yugenhosts", ""));
+    if (mapArgs.count("-yugenbundlerwait")) argv.push_back(strprintf("-yugenbundlerwait=%d", GetArg("-yugenbundlerwait", 8)));
     // N-A5: the seed lives in wallet.dat only; the engine gets it per call on fd 3, never argv, env or a file.
     CKeyingMaterial seed;
     try {
