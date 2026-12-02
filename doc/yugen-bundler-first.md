@@ -10,6 +10,22 @@ Status: adopted for beta6; implemented
 on `yugen/bundler-first` in ycash6, yew (the `yewd-yugen` engine and yewd), kogany and
 yugen-bundler.
 
+## Lead architect's rulings (2026-12-02, second round)
+
+1. **Sapling-sourced deposit.** The wallet waits for the hop coin to confirm (about one block), then
+   sends the deposit through the bundler; it is never broadcast as a leaf. If the hop does not confirm
+   within `-yugenbundlerwait` blocks, or no bundler gets the deposit mined, the wallet reports it and the
+   coins stay at its own transparent hop address. ycash6 (`z_sendmany` from a Sapling address); yewd
+   takes no Sapling-sourced deposit, so nothing changes there.
+2. **Capacity refusals are temporary.** `bad-yugen-value-cap` (the pool's value cap) and
+   `bad-yugen-tree-full` (the note tree is full) are not malformed: they share the refusal code
+   `capacity`, the bundler's `TransferRefusal::Capacity`, and the wallet waits and submits again (up to
+   `-yugenbundlerwait` blocks), with no leaf fallback (the node would refuse the leaf for the same
+   reason). One code table on ycash6 (`YugenRefusalCode`), kogany (`refusal_code`) and the bundler
+   (`refusal_of`, contract §2.1).
+3. **No service-bit gate for bundle-proof relay in beta6.** ycash6 #172 and kogany #59 stay as they
+   are (`doc/yugen-node.md` N-D19).
+
 ## Problem
 
 Every Yugen transfer leaves the wallet as a full leaf transaction (about 1.41 MB, both wallet proofs
@@ -107,7 +123,8 @@ the `bad-yugen-bundle-deposit-*` rejections).
 9. **Pool cap.** The bundler keeps a deposit that rule S3 would skip at the pool cap out of
    bundles (yugen-bundler #1). Such a deposit stays pending at the bundler and reaches the fallback
    by rule 5; a leaf deposit at the cap is refused by the node for the same reason, and the wallet
-   reports that refusal. No new refusal code in beta6.
+   reports that refusal. A transfer the node itself refuses at the cap (or with the note tree full) is
+   refused with the code `capacity`, which the wallet treats as temporary (ruling 2).
 
 ## What would reverse it
 
@@ -155,8 +172,8 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
 - **Item 4:** route `deposit` refuses an input that is not unspent in the confirmed UTXO set
   (`deposit-unconfirmed` for a mempool-only output, `spent` for a missing one, `conflict` for one a pooled
   transaction spends), and the wallet's bundler route selects coins with one confirmation or more. A
-  Sapling source pays its hop in a transaction just sent, so with `-yugenbundler` set it is broadcast as a
-  leaf (logged).
+  Sapling source pays its hop in a transaction just sent, so with `-yugenbundler` set the wallet waits for
+  the hop to confirm and then sends the deposit through the bundler, never as a leaf (ruling 1).
 
 ### Refusal codes (shared: ycash6 #173, kogany #58, yugen-bundler #2)
 
@@ -182,3 +199,4 @@ explicit table (`YugenRefusalCode`, kogany `refusal_code`); a reason not in it i
 | deposit-coin        | -26   | a deposit input is coinbase or not P2PKH/TX_PQPKH          | Malformed               |
 | deposit-script      | -26   | a deposit scriptSig fails under spec 15.5 dep_sighash      | Malformed               |
 | deposit-balance     | -26   | inputs != deposit + outputs (SPEC-220)                     | Malformed               |
+| capacity            | -26   | pool value cap reached or note tree full (temporary)       | Capacity                |

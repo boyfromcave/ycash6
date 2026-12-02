@@ -3079,6 +3079,8 @@ TEST(Yugen, CheckTransferRefusalCodes) {
         {"bad-yugen-bundle-deposit-coin", "deposit-coin"},
         {"bad-yugen-bundle-deposit-script", "deposit-script"},
         {"bad-yugen-bundle-deposit-balance", "deposit-balance"},
+        {"bad-yugen-value-cap", "capacity"},
+        {"bad-yugen-tree-full", "capacity"},
         {"TX decode failed", "malformed"},
         {"bad-yugen-turnstile", "malformed"},
         {"", "malformed"},

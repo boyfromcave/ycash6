@@ -326,6 +326,10 @@ std::string YugenRefusalCode(const std::string& reason)
         {"bad-yugen-bundle-deposit-script", "deposit-script"},
         {"bad-yugen-bundle-deposit-balance", "deposit-balance"},
         {"bad-yugen-leaf-deposit-balance", "deposit-balance"},
+        // Lead architect's ruling 2 (2026-12-02): the pool's value cap and a full note tree are temporary capacity
+        // refusals (the wallet waits and retries), not verdicts on the transfer.
+        {"bad-yugen-value-cap", "capacity"},
+        {"bad-yugen-tree-full", "capacity"},
     };
     auto it = codes.find(reason);
     return it == codes.end() ? "malformed" : it->second;

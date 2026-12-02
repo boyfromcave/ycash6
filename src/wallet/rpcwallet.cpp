@@ -6225,6 +6225,30 @@ private:
         throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the Sapling leg pays no hop output");
     }
 
+    // Ruling 1 (2026-12-02): wait until the Sapling hop's coin is in the confirmed UTXO set (one block or more), up to
+    // -yugenbundlerwait blocks; the bundler's node refuses a mempool-only deposit input (deposit-unconfirmed).
+    void WaitHopConfirmed(const Coin& hop) {
+        int h0 = -1;
+        for (;;) {
+            if (isCancelled() || ShutdownRequested()) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: cancelled while the Sapling hop confirmed");
+            {
+                LOCK2(cs_main, pwalletMain->cs_wallet);
+                auto it = pwalletMain->mapWallet.find(hop.op.hash);
+                if (it != pwalletMain->mapWallet.end() && it->second.GetDepthInMainChain(std::nullopt) >= 1) return;
+                if (h0 < 0) h0 = chainActive.Height();
+                if (chainActive.Height() >= h0 + std::max<int64_t>(1, GetArg("-yugenbundlerwait", 8))) {
+                    CTxDestination d;
+                    ExtractDestination(hop.out.scriptPubKey, d);
+                    throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: the Sapling hop %s did not confirm within %d blocks; its coins "
+                                                                   "are at this wallet's own transparent address %s, send the deposit "
+                                                                   "again from there", hop.op.hash.GetHex(), GetArg("-yugenbundlerwait", 8),
+                                                                   KeyIO(Params()).EncodeDestination(d)));
+                }
+            }
+            MilliSleep(500);
+        }
+    }
+
     // Transparent source: the coins of the from address (or any, for ANY_TADDR), largest first, covering need.
     // §7.9 rule 1c (SPEC-220): the inputs are exactly the change output plus the deposit, so the change is
     // either 0 or an output; a selection whose change would be dust takes the next coin, else is refused.
@@ -6291,14 +6315,37 @@ private:
         in.pushKV("route", "deposit");
         in.pushKV("tx", txHex);
         UniValue r;
-        try {
-            r = RunYugenSendBuild("submit", in);
-        } catch (const UniValue& e) {
-            const std::string m = find_value(e, "message").get_str();
-            const std::string tag = "Yugen: transport: ";
-            if (m.compare(0, tag.size(), tag) != 0) throw;
-            out.why = m.substr(7);
-            return out;
+        // Ruling 2 (2026-12-02): `capacity` (the pool's value cap or a full note tree) is temporary: the wallet waits
+        // and submits again, up to -yugenbundlerwait blocks; a leaf would meet the same refusal, so there is none.
+        int capH0 = -1;
+        for (;;) {
+            try {
+                r = RunYugenSendBuild("submit", in);
+            } catch (const UniValue& e) {
+                const std::string m = find_value(e, "message").get_str();
+                const std::string tag = "Yugen: transport: ";
+                if (m.compare(0, tag.size(), tag) != 0) throw;
+                out.why = m.substr(7);
+                return out;
+            }
+            const UniValue& rr = find_value(r, "reason");
+            if (find_value(r, "accepted").get_bool() || !rr.isStr() || rr.get_str() != "capacity") break;
+            int h;
+            {
+                LOCK(cs_main);
+                h = chainActive.Height();
+            }
+            if (capH0 < 0) {
+                capH0 = h;
+                LogPrintf("Yugen: the bundler refused deposit %s for capacity (temporary); waiting to submit it again\n", nf1);
+            }
+            if (h >= capH0 + std::max<int64_t>(1, GetArg("-yugenbundlerwait", 8)))
+                throw JSONRPCError(RPC_VERIFY_REJECTED, "Yugen: the pool is at capacity (value cap or note tree; temporary): "
+                                                        "the deposit was not sent, try again later");
+            for (int i = 0; i < 30; i++) {
+                if (isCancelled() || ShutdownRequested()) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: cancelled while the pool was at capacity");
+                MilliSleep(1000);
+            }
         }
         out.bundler = find_value(r, "bundler").get_str();
         const UniValue& reason = find_value(r, "reason");
@@ -6358,17 +6405,17 @@ private:
         CAmount sum = 0;
         std::optional<CScript> changeScript;
         // Item 4 (doc/yugen-bundler-first.md): a bundler takes a deposit of confirmed coins only (the node refuses a
-        // mempool-only one, deposit-unconfirmed), so the bundler route selects coins with one confirmation or more. A
-        // Sapling source pays its hop in a transaction just sent (unconfirmed): it goes as a leaf.
+        // mempool-only one, deposit-unconfirmed), so the bundler route selects coins with one confirmation or more.
+        // Ruling 1 (2026-12-02): a Sapling source pays its hop in a transaction just sent; with a bundler the wallet
+        // waits for the hop coin to confirm (about one block) and then sends the deposit through the bundler, never as
+        // a leaf.
         std::vector<std::string> bundlers = YugenBundlers();
-        if (src_.sapling.has_value() && !bundlers.empty()) {
-            LogPrintf("Yugen: a deposit from Sapling funds is broadcast as a leaf (its hop coin is unconfirmed)\n");
-            bundlers.clear();
-        }
+        const bool saplingViaBundler = src_.sapling.has_value() && !bundlers.empty();
         if (src_.sapling.has_value()) {
             ins.push_back(SaplingHop());
             sum = ins[0].out.nValue;
         }
+        if (saplingViaBundler) WaitHopConfirmed(ins[0]);
         CMutableTransaction mtx;
         UniValue input(UniValue::VOBJ);
         int nextHeight;
@@ -6497,6 +6544,15 @@ private:
                 o.pushKV("route", "bundle");
                 o.pushKV("bundler", bo.bundler);
                 return o;
+            }
+            // Ruling 1: a Sapling-sourced deposit is never a leaf; its coin stays at the wallet's own hop address.
+            if (saplingViaBundler) {
+                CTxDestination hopDest;
+                ExtractDestination(ins[0].out.scriptPubKey, hopDest);
+                throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: the deposit was not mined through a bundler (%s); a deposit from "
+                                                               "Sapling funds is not broadcast as a leaf: its coins are at this wallet's own "
+                                                               "transparent address %s, send it again from there", bo.why,
+                                                               KeyIO(Params()).EncodeDestination(hopDest)));
             }
             // Rule 5: the fallback, at most one leaf, only within the anchor window; re-signed under ZIP-243.
             {
