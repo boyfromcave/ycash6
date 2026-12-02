@@ -6370,7 +6370,19 @@ private:
                 LOCK(cs_main);
                 h = chainActive.Height();
                 const auto& st = yugen::Current(Params());
-                if (st.nfHeight.count(nf)) { out.mined = true; return out; }   // mined, by whichever transaction
+                auto at = st.nfHeight.find(nf);
+                if (at != st.nfHeight.end()) {   // mined, by whichever transaction: its txid from the block record
+                    out.mined = true;
+                    auto rec = st.blocks.find(at->second);
+                    if (rec != st.blocks.end()) {
+                        for (const auto& [txid, bytes] : rec->second.transfers) {
+                            std::string why;
+                            const auto t = yugen::Decode(bytes, why);
+                            if (t && (t->nf[0] == nf || t->nf[1] == nf)) { out.txid = txid.GetHex(); break; }
+                        }
+                    }
+                    return out;
+                }
             }
             if (h >= h0 + wait) { out.why = strprintf("not mined within %d blocks (-yugenbundlerwait)", wait); return out; }
             if (GetTimeMillis() >= nextAsk) {
