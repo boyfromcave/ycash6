@@ -9,7 +9,9 @@ budget submitbundle shares with the template (N-D20). TEST-ONLY stub proofs (-yu
 
 Nodes in a line, 0 - 1 - 2: a bundle submitted on node 0 reaches node 2's mempool through node 1,
 and a block mined on node 2 holds it; every node then agrees on the Yugen root. A bundle that fits
-W5 but not the template's coinbase reserve is refused by submitbundle, loudly.
+W5 but not the template's coinbase reserve is refused by submitbundle, loudly. The proofs are outside
+the txid and wtxid, so a peer's copy padded over that budget must not keep the honest copy out: peer A
+sends the padded copy, peer B then sends the valid one, and the valid one is taken.
 """
 
 import json
@@ -17,11 +19,20 @@ import os
 import time
 
 from test_framework.authproxy import JSONRPCException
+from test_framework.mininode import NetworkThread, NodeConn
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    assert_equal, connect_nodes_bi, start_nodes, sync_blocks,
+    assert_equal, connect_nodes_bi, p2p_port, start_nodes, sync_blocks,
 )
+from tx_expiry_helper import TestNode
 from yugen_bundle import ARGS, YUGEN_BRANCH_ID, ACT, bundle_tx, YugenBundleTest
+from yugen_strip import PROTO, compact, msg_rawtx
+
+
+def relay_msg(tx, pa, pb):
+    """A "tx" message of a bundle with its two proofs after the transaction (N-D19)."""
+    a, b = bytes.fromhex(pa), bytes.fromhex(pb)
+    return msg_rawtx(bytes.fromhex(tx) + compact(2) + compact(len(a)) + a + compact(len(b)) + b)
 
 
 class YugenBundleMempoolRelayTest(BitcoinTestFramework):
@@ -93,6 +104,27 @@ class YugenBundleMempoolRelayTest(BitcoinTestFramework):
             assert_equal(n.yugen_getinfo()['root'], n2.yugen_getinfo()['root'])
             assert_equal(len(n.yugen_getblockdata(n.getblockcount())['bundles']), 1)
             assert_equal(n.getrawmempool(), [])
+
+        # Review 2: a copy of an honest bundle with proofs padded over the template budget is refused,
+        # but as corruption-possible, so the same wtxid with valid proofs from another peer is taken.
+        bad_tx, bad_a, bad_b = self.make_bundle(n0, 7, 1800000, 630000)
+        tx, pa, pb = self.make_bundle(n0, 7, 1500000, 800000)
+        assert_equal(bad_tx, tx)   # same transaction, only the proofs differ
+        peer_a, peer_b = TestNode(), TestNode()
+        peer_a.add_connection(NodeConn('127.0.0.1', p2p_port(0), n0, peer_a, 'regtest', PROTO))
+        peer_b.add_connection(NodeConn('127.0.0.1', p2p_port(0), n0, peer_b, 'regtest', PROTO))
+        NetworkThread().start()
+        peer_a.wait_for_verack()
+        peer_b.wait_for_verack()
+        peer_a.send_message(relay_msg(bad_tx, bad_a, bad_b))
+        peer_a.sync_with_ping()
+        assert_equal(n0.getrawmempool(), [])
+        peer_b.send_message(relay_msg(tx, pa, pb))
+        peer_b.sync_with_ping()
+        end = time.time() + 120
+        while not n0.getrawmempool() and time.time() < end:
+            time.sleep(0.5)
+        assert_equal(len(n0.getrawmempool()), 1)
 
 
 if __name__ == '__main__':

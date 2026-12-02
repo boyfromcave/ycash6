@@ -288,6 +288,8 @@ class CandidateProofsScope {
 public:
     CandidateProofsScope(const uint256& txid, const std::vector<std::vector<unsigned char>>* proofs);
     ~CandidateProofsScope();
+private:
+    bool m_set = false;
 };
 // Template policy (N-D20): the room a template keeps free for the coinbase beside W5's bound.
 // submitbundle, the mempool and the bundler (yugen-bundler fits_block) use the same budget.

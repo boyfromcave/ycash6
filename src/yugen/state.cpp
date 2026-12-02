@@ -326,9 +326,10 @@ static const std::vector<std::vector<unsigned char>>* g_candidateProofs = nullpt
 
 CandidateProofsScope::CandidateProofsScope(const uint256& txid, const std::vector<std::vector<unsigned char>>* proofs)
 {
-    if (proofs) { g_candidateTxid = &txid; g_candidateProofs = proofs; }
+    if (proofs) { g_candidateTxid = &txid; g_candidateProofs = proofs; m_set = true; }
 }
-CandidateProofsScope::~CandidateProofsScope() { g_candidateTxid = nullptr; g_candidateProofs = nullptr; }
+// Clears only what this scope set, so a scope without proofs never wipes another's candidate.
+CandidateProofsScope::~CandidateProofsScope() { if (m_set) { g_candidateTxid = nullptr; g_candidateProofs = nullptr; } }
 
 bool RelayProofsWellFormed(const std::vector<std::vector<unsigned char>>& proofs)
 {
@@ -1736,12 +1737,15 @@ bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChain
     one.vtx.push_back(tx);
     if (tx.IsYugenBundle()) {
         auto p = GetProofs(tx.GetHash());
-        if (!p) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing");
+        // Review 2: the proofs are outside the txid and wtxid, so a refusal for them is corruption-possible
+        // and keeps no honest copy out of recentRejects (main.cpp, N-D7).
+        if (!p) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing", BodyCorruption::Possible);
         one.vYugenProofs.push_back({tx.GetHash(), *p});
         // N-D20: a bundle no template would select is refused here, loudly, for submitbundle too.
         uint64_t pb = 0;
         for (const auto& x : *p) pb += x.size();
-        if (!FitsTemplateBudget(tx, pb)) return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-over-template-budget");
+        if (!FitsTemplateBudget(tx, pb)) return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-over-template-budget",
+                                                    BodyCorruption::Possible);
     }
     const uint256 key = RefusalKey(tx, tx.IsYugenBundle() ? &one.vYugenProofs[0].proofs : nullptr);
     // Only a peer's candidate is answered from the cache: the node's own transaction (sendrawtransaction,

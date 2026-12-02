@@ -79,7 +79,12 @@ full mempool check (verify before relay: proofs A and B through the helper) appl
 keeps the proofs only once the pool accepted the bundle, so a bad copy never overwrites good proofs,
 and the bundle is announced onward only then. A copy without proofs (`bad-yugen-bundle-proofs-missing`)
 is now `BodyCorruption::Possible`: its wtxid stays out of `recentRejects`, so the copy with proofs from
-another peer is still fetched. Refusals remain DoS 0 (they depend on the tip).
+another peer is still fetched. So is `yugen-bundle-over-template-budget` (review 2): the proofs are
+outside the txid and wtxid, so a peer that pads an honest bundle's proofs over the budget would
+otherwise put the honest wtxid in `recentRejects` and censor it for free. Refusals remain DoS 0 (they
+depend on the tip). A bundle is never kept as an orphan (no Yugen transaction enters `mapOrphans`, so
+`ProcessOrphanTx` never verifies proofs outside a `PeerVerifyScope`), so there are no relayed proofs to
+keep with one: a bundle whose inputs are missing is refused, and fetched again once announced.
 Given up: the proofs are sent to every peer that asks, Yugen-aware or not (up to ~2.4 MB a bundle to a
 pre-relay node, which ignores them); a version or service-bit gate would save that bandwidth at the cost
 of a negotiation. Verification stays under `cs_main` (review fixes above). The phase-2 proven-subtree
@@ -97,7 +102,9 @@ Options: (a) drop the reserve from the template (the coinbase could then crowd o
 template fail its own test); (b) keep the reserve and apply it everywhere, refusing loudly.
 Taken: (b). `yugen::FitsTemplateBudget`: transaction bytes + proof bytes + the record run's upper bound
 (`TxRunBytesMax`) + 50,000 <= `BLOCK_WEIGHT_MAX - LEAF_RESERVE`, and transaction bytes + run <=
-`BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE`. The mempool check refuses a bundle over it
+`BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE`. The budget is the default template's: a miner that sets
+`-blockmaxsize` below the default builds smaller templates, so a bundle the
+pool accepted can still be left out of that miner's template (it stays in the pool for others). The mempool check refuses a bundle over it
 (`yugen-bundle-over-template-budget`, DoS 0), so `submitbundle` fails with that reason and no peer
 pools it; the bundler's `fits_block` adds the same reserve. Consensus (W5) is unchanged.
 Given up: 50,000 bytes of W5's room per bundle, which no template could use anyway.
