@@ -9122,14 +9122,10 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
         if (tx.IsYugenBundle() && !vRecv.empty()) {
             std::vector<std::vector<unsigned char>> p;
             try { vRecv >> p; } catch (const std::ios_base::failure&) { p.clear(); }
-            if (!yugen::RelayProofsWellFormed(p)) {
-                // Only a Yugen node writes these bytes, and it writes two proofs of at most PROOF_BYTES_MAX.
-                LOCK(cs_main);
-                Misbehaving(pfrom->GetId(), 20);
-                LogPrint("mempool", "Yugen bundle %s from peer=%d: malformed relayed proofs\n", txid.ToString(), pfrom->id);
-                return true;
-            }
-            yugenRelayProofs = std::move(p);
+            // Bytes that are not two proofs of 1 to PROOF_BYTES_MAX bytes are ignored, as a block's
+            // sidecar is: the bundle is then judged without them (no new ban entry point).
+            if (yugen::RelayProofsWellFormed(p))
+                yugenRelayProofs = std::move(p);
         }
 
         LOCK(cs_main);

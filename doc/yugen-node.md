@@ -70,7 +70,8 @@ the proof store's own). Sent when the store holds both proofs and the message is
 `MAX_PROTOCOL_MESSAGE_LENGTH` (4.25 MiB; the template budget, N-D20, keeps every poolable bundle below
 it), else the transaction goes alone.
 Receiving (DoS rules): trailing bytes that do not read as two proofs of 1 to `PROOF_BYTES_MAX` bytes
-score 20 and the message is dropped (only a Yugen node writes them, so an honest one never does). The
+are ignored, as a block's sidecar is (no new ban entry point; the bundle is then refused as
+proof-less, which keeps no copy out). The
 peer's proofs stand in for the store's while the candidate is judged (`CandidateProofsScope`), so the
 refusal cache (`KnownRefused`, keyed on the proofs too), the per-peer back-off, the shared
 verification budget (`-yugenpeerverifyrate`, the token taken only after the cheap checks) and the
