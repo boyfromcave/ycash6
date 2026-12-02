@@ -24,6 +24,9 @@
 #include <string>
 #include <vector>
 
+class CBlock;
+class CTransaction;
+
 namespace yugenwallet {
 
 //! The engine binary (-yugenwallet, else -yugenprover) is set and Yugen has a height.
@@ -72,6 +75,26 @@ UniValue NoteRows(bool unspentOnly, int minconf, bool includeChange);
 UniValue TxRows();
 //! The Yugen rows of one transaction (gettransaction), or null.
 UniValue TxDetail(const std::string& txid);
+//! Bundle records (doc/yugen-bundler-first.md, "Wallet"). A bundle transaction has no transparent inputs or
+//! outputs of its own: its applied deposits spend their records' coins and its records create outputs at the
+//! bundle's txid, indexed across all records (yugen::RecordPrevouts, yugen::RecordOutputs). The wallet holds a
+//! mined bundle as its record view: vin = the applied records' prevouts, vout = the record outputs (a skipped
+//! record's outputs a zero-value placeholder with an empty script, so the indices never move). The view lives in
+//! memory and in mapValue["yugenview"]; wallet.dat keeps the bundle as mined (empty vin and vout, its txid).
+//! Sets the view of `tx` for the applied mask (no change if the mask does not fit the bundle).
+void SetRecordView(CTransaction& tx, const std::vector<bool>& applied);
+//! Empties vin and vout (the bundle as mined, or disconnected).
+void ClearRecordView(CTransaction& tx);
+//! True for a bundle that carries a record view.
+bool HasRecordView(const CTransaction& tx);
+//! The view's vin and vout, serialized as hex ("" for none), and back (false on a malformed value).
+std::string RecordViewHex(const CTransaction& tx);
+bool LoadRecordView(CTransaction& tx, const std::string& hex);
+//! The view of `tx` as mined in `pblock` (its applied mask read from the block's undo data; takes cs_main, so
+//! never call it with cs_wallet held and cs_main not); `tx` itself unchanged when it is no bundle, `pblock` is
+//! null (a disconnect, the mempool), or the undo data cannot be read.
+CTransaction MinedRecordView(const CTransaction& tx, const CBlock* pblock);
+
 //! The scheduler thread (spec §17.8 item 1, decision Y-16): one sync per 16-block boundary.
 void ThreadScheduledSync();
 

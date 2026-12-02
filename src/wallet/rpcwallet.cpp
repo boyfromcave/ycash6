@@ -6228,13 +6228,13 @@ private:
     // Transparent source: the coins of the from address (or any, for ANY_TADDR), largest first, covering need.
     // §7.9 rule 1c (SPEC-220): the inputs are exactly the change output plus the deposit, so the change is
     // either 0 or an output; a selection whose change would be dust takes the next coin, else is refused.
-    std::vector<Coin> SelectTransparent(CAmount need, CAmount& sum, const CScript& changeScript) {
+    std::vector<Coin> SelectTransparent(CAmount need, CAmount& sum, const CScript& changeScript, int minDepth) {
         AssertLockHeld(cs_main);
         AssertLockHeld(pwalletMain->cs_wallet);
         std::vector<COutput> coins;
         std::set<CTxDestination> only;
         if (src_.taddr.has_value()) only.insert(src_.taddr.value());
-        pwalletMain->AvailableCoins(coins, std::nullopt, minDepth_ > 0, nullptr, false, false, true, minDepth_, only);
+        pwalletMain->AvailableCoins(coins, std::nullopt, minDepth > 0, nullptr, false, false, true, minDepth, only);
         const bool pq = src_.taddr.has_value() && std::holds_alternative<CPQKeyID>(src_.taddr.value());
         const std::string refusal = DropYellowbackCoins(coins, pq);
         std::sort(coins.begin(), coins.end(), [](const COutput& a, const COutput& b) {
@@ -6357,6 +6357,14 @@ private:
         std::vector<Coin> ins;
         CAmount sum = 0;
         std::optional<CScript> changeScript;
+        // Item 4 (doc/yugen-bundler-first.md): a bundler takes a deposit of confirmed coins only (the node refuses a
+        // mempool-only one, deposit-unconfirmed), so the bundler route selects coins with one confirmation or more. A
+        // Sapling source pays its hop in a transaction just sent (unconfirmed): it goes as a leaf.
+        std::vector<std::string> bundlers = YugenBundlers();
+        if (src_.sapling.has_value() && !bundlers.empty()) {
+            LogPrintf("Yugen: a deposit from Sapling funds is broadcast as a leaf (its hop coin is unconfirmed)\n");
+            bundlers.clear();
+        }
         if (src_.sapling.has_value()) {
             ins.push_back(SaplingHop());
             sum = ins[0].out.nValue;
@@ -6385,7 +6393,7 @@ private:
                 } else {
                     changeScript = GetScriptForDestination(pwalletMain->GenerateNewKey(false).GetID());
                 }
-                ins = SelectTransparent(need, sum, changeScript.value());
+                ins = SelectTransparent(need, sum, changeScript.value(), bundlers.empty() ? minDepth_ : std::max(minDepth_, 1));
             }
             for (auto& c : ins) pwalletMain->LockCoin(c.op);
             mtx.fOverwintered = true;
@@ -6461,7 +6469,6 @@ private:
             UniValue o(UniValue::VOBJ);
             o.pushKV("nf1", find_value(b, "nf1"));
             o.pushKV("fee", (int64_t)YUGEN_LEAF_TRANSFER_FEE);
-            const std::vector<std::string> bundlers = YugenBundlers();
             if (bundlers.empty()) {
                 static std::once_flag noBundlerLogged;
                 std::call_once(noBundlerLogged, []() { LogPrintf("Yugen: no -yugenbundler configured; deposits are broadcast as leaf transactions\n"); });
@@ -6484,7 +6491,8 @@ private:
             const std::string nf1 = find_value(b, "nf1").get_str();
             const BundlerOutcome bo = ViaBundler(bundlers, EncodeHexTx(CTransaction(mtx)), nf1);
             if (bo.mined) {
-                // The coins are spent inside the bundle; they stay locked (the wallet does not read bundle records).
+                // The coins are spent inside the bundle: the wallet reads its records once the block reaches it
+                // (yugenwallet::MinedRecordView); they stay locked until then.
                 o.pushKV("txid", bo.txid);
                 o.pushKV("route", "bundle");
                 o.pushKV("bundler", bo.bundler);

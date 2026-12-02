@@ -45,6 +45,8 @@
 #include <utility>
 #include <vector>
 
+#include "wallet/yugenaccount.h"
+
 #include <rust/bridge.h>
 
 #include <boost/shared_ptr.hpp>
@@ -829,7 +831,14 @@ public:
                 mapValue["timesmart"] = strprintf("%u", nTimeSmart);
         }
 
-        READWRITE(*(CMerkleTx*)this);
+        if (!ser_action.ForRead() && yugenwallet::HasRecordView(*this)) {
+            // A bundle's record view is memory and mapValue["yugenview"] only: wallet.dat keeps the bundle as mined.
+            CMerkleTx bare(*this);
+            yugenwallet::ClearRecordView(bare);
+            READWRITE(bare);
+        } else {
+            READWRITE(*(CMerkleTx*)this);
+        }
         std::vector<CMerkleTx> vUnused; //!< Used to be vtxPrev
         READWRITE(vUnused);
         READWRITE(mapValue);
@@ -852,6 +861,7 @@ public:
         {
             ReadOrderPos(nOrderPos, mapValue);
             nTimeSmart = mapValue.count("timesmart") ? (unsigned int)atoi64(mapValue["timesmart"]) : 0;
+            if (mapValue.count("yugenview")) yugenwallet::LoadRecordView(*this, mapValue["yugenview"]);
         }
 
         mapValue.erase("fromaccount");

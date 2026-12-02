@@ -119,11 +119,12 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
 ## Implementation on ycash6
 
 - **`yugen_checktransfer {"tx":hex,"route":"leaf"|"deposit"}`** (`src/rpc/yugen.cpp`): answers
-  `{"ok":true,"nf1":hex}`; a refusal is JSON-RPC error -26 (`RPC_VERIFY_REJECTED`) carrying the node's
-  reject reason (`bad-yugen-proof`, `bad-yugen-nullifier-spent`, `bad-yugen-bundle-deposit-script`, ...),
-  -27 `txn-already-in-mempool`, and -25 `busy` while another check runs (one at a time). Checks, in
+  `{"ok":true,"nf1":hex}`; a refusal is a JSON-RPC error whose message is `<code>: <node reason>`, the
+  code one of the shared set below (-26, -27 for `duplicate`), and -25 `busy` while another check runs
+  (one at a time). Checks, in
   AcceptToMemoryPool's order: `CheckTransaction`, `ContextualCheckTransaction`,
-  `yugen::PreCheckMempoolTx`, expiring-soon, mempool conflicts, the coins in the chain-plus-mempool view;
+  `yugen::PreCheckMempoolTx`, expiring-soon, mempool conflicts, the coins (route `leaf`: the
+  chain-plus-mempool view; route `deposit`: the confirmed UTXO set only, item 4);
   then route `leaf` runs the inputs' scripts (`ContextualCheckInputs`, standard and vault flags) and route
   `deposit` runs `yugen::CheckDepositInputs` (§15.5 with `DepositSignatureChecker`, no coinbase coin,
   P2PKH or TX_PQPKH, SPEC-220 balance) against the transfer hash the verifier helper computes
@@ -141,7 +142,43 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
 - **`yugen-sendbuild submit|status`**: JSON-RPC 2.0 over HTTPS (rustls with ring, the Mozilla roots
   compiled in: the helper had no TLS before, so this adds `rustls`, `webpki-roots` and their
   dependencies to its lock file) or plain HTTP to loopback.
-- **Known gap:** a deposit mined inside a bundle spends its coins and creates its change at the bundle's
-  txid through the bundle's records, which the wallet does not read. The coins stay locked in memory after
-  a bundled deposit, but the wallet's balance does not show the spend or the change until it learns to read
-  record outputs (and a restart unlocks the coins, whose spend is then refused by the node).
+- **Wallet reads bundle records** (`src/wallet/yugenaccount.cpp`, `yugenwallet::MinedRecordView`): a bundle
+  has no transparent inputs or outputs of its own; its applied deposits spend their records' coins and its
+  records create outputs at the bundle's txid, indexed across all records. When a block connects (and on a
+  rescan) the wallet reads each bundle's applied mask from the block's undo data (`yugen::UndoMask`) and
+  holds the bundle as its record view: vin = the applied records' prevouts (`yugen::RecordPrevouts`), vout
+  = the record outputs (`yugen::RecordOutputs`, a skipped record's slot a zero-value placeholder). So the
+  balance shows the deposit's spend and the change, and the change is spendable. The view is kept in
+  `mapValue["yugenview"]` (wallet.dat keeps the bundle as mined, so its txid reads back and no chain state
+  is needed on load); a disconnect clears it (the coins are the wallet's again) and a reconnect sets it
+  again. The inputs a bundled deposit spends stay locked in memory until the block reaches the wallet.
+- **Item 4:** route `deposit` refuses an input that is not unspent in the confirmed UTXO set
+  (`deposit-unconfirmed` for a mempool-only output, `spent` for a missing one, `conflict` for one a pooled
+  transaction spends), and the wallet's bundler route selects coins with one confirmation or more. A
+  Sapling source pays its hop in a transaction just sent, so with `-yugenbundler` set it is broadcast as a
+  leaf (logged).
+
+### Refusal codes (shared: ycash6 #173, kogany #58, yugen-bundler #2)
+
+A refusal's message is exactly `<code>` or `<code>: <detail>`; the code is the text before the first
+": " (or the whole message) and is one of the closed set below. Clients match the code exactly (never a
+substring); an unknown code is treated as `malformed`. The node maps its reject reason to the code by an
+explicit table (`YugenRefusalCode`, kogany `refusal_code`); a reason not in it is `malformed`.
+
+| code                | error | meaning                                                    | bundler TransferRefusal |
+|---------------------|-------|------------------------------------------------------------|-------------------------|
+| busy                | -25   | another check is running                                   | Busy                    |
+| not-active          | -26   | Yugen not active at the next block                         | Busy                    |
+| node-fault          | -26   | the verifier helper / pool state failed (not a verdict)    | Busy                    |
+| malformed           | -26   | decode, structure, size, reserved flags, any other reason  | Malformed               |
+| wrong-route         | -26   | LEAFFEE/route mismatch, not a deposit on route deposit     | WrongRoute              |
+| fee-too-low         | -26   | fee below the class or admission rule                      | FeeTooLow               |
+| anchor-window       | -26   | anchor outside the window / expiring soon                  | AnchorWindow            |
+| spent               | -26   | a nullifier spent on chain, or an input missing or spent   | Spent                   |
+| conflict            | -26   | conflicts with the mempool (nullifier or input)            | Conflict                |
+| duplicate           | -27   | the transaction is already in the mempool                  | Conflict                |
+| bad-proof           | -26   | proof A or B does not verify                               | BadProof                |
+| deposit-unconfirmed | -26   | a deposit input is not a confirmed coin (mempool-only)     | Spent                   |
+| deposit-coin        | -26   | a deposit input is coinbase or not P2PKH/TX_PQPKH          | Malformed               |
+| deposit-script      | -26   | a deposit scriptSig fails under spec 15.5 dep_sighash      | Malformed               |
+| deposit-balance     | -26   | inputs != deposit + outputs (SPEC-220)                     | Malformed               |
