@@ -44,11 +44,63 @@ with the run term; since spec 0.5.4 the VB records (N-D10: B1's record rules, B1
 coins and scripts, record outputs, sigops, B9), S3 (the pool cap) and for a leaf the cap rule
 (N-D11). Since spec 0.6.0 nothing limits a withdrawal but the turnstile: there is no per-withdrawal
 maximum, no window, no classification, no maturity, no queue and no lock (N-D11), and the record run
-is paid unscaled (the coinbase claims all applied Yugen fees). Not built: peer relay of bundle proofs.
+is paid unscaled (the coinbase claims all applied Yugen fees). Peer relay of a finished bundle with its
+proofs: N-D19.
 Test-only: `-yugenteststubproofs` (regtest only, refused elsewhere) accepts stub proofs that bind
 `bstmt`; the helper's `testbundle` builds bundles of random transfers with them. Real bundle proofs are
 not yet run through the node in its tests: System B root verification needs a 9.6 GB memory footprint,
 and no real bundle proved over a regtest anchor exists yet.
+
+## Decision N-D19: peer relay of a mempool bundle with its proofs (2026-12-02)
+Problem: a bundle's two root proofs were kept only by the node `submitbundle` was called on
+(`PutProofs`); every peer refused the relayed transaction with `bad-yugen-bundle-proofs-missing`, so
+only a miner on the bundler's own node could mine a bundle.
+Options: (a) a new P2P message (`ybundle`: transaction and proofs) announced and fetched beside `tx`;
+(b) the proofs fetched on their own by hash (`getyproofs`/`yproofs`) after the `tx` arrives; (c) the
+`tx` message of a bundle carries the proofs after the transaction, exactly as the `block` message
+carries its sidecar (N-D4).
+Taken: (c). One round trip, no new message, inv type or service bit; a bundle and its proofs cannot
+be split by a peer; the receiver reads them with the code that reads a block's sidecar; a node that
+does not know them ignores trailing bytes as upstream does (both C++ lines and kogany read `tx` so).
+(b) costs a second round trip and a window in which the transaction is held without its proofs; (a)
+duplicates the `tx` path (inv, AlreadyHave, AskFor, the Yugen back-off) for one transaction kind.
+Wire format: `tx || CompactSize(2) || CompactSize(len_A) || proof_A || CompactSize(len_B) || proof_B`,
+only for a transaction whose Yugen field is a bundle (the encoding of `std::vector<std::vector<uint8_t>>`,
+the proof store's own). Sent when the store holds both proofs and the message is at most
+`MAX_PROTOCOL_MESSAGE_LENGTH` (4.25 MiB; the template budget, N-D20, keeps every poolable bundle below
+it), else the transaction goes alone.
+Receiving (DoS rules): trailing bytes that do not read as two proofs of 1 to `PROOF_BYTES_MAX` bytes
+score 20 and the message is dropped (only a Yugen node writes them, so an honest one never does). The
+peer's proofs stand in for the store's while the candidate is judged (`CandidateProofsScope`), so the
+refusal cache (`KnownRefused`, keyed on the proofs too), the per-peer back-off, the shared
+verification budget (`-yugenpeerverifyrate`, the token taken only after the cheap checks) and the
+full mempool check (verify before relay: proofs A and B through the helper) apply unchanged; the store
+keeps the proofs only once the pool accepted the bundle, so a bad copy never overwrites good proofs,
+and the bundle is announced onward only then. A copy without proofs (`bad-yugen-bundle-proofs-missing`)
+is now `BodyCorruption::Possible`: its wtxid stays out of `recentRejects`, so the copy with proofs from
+another peer is still fetched. Refusals remain DoS 0 (they depend on the tip).
+Given up: the proofs are sent to every peer that asks, Yugen-aware or not (up to ~2.4 MB a bundle to a
+pre-relay node, which ignores them); a version or service-bit gate would save that bandwidth at the cost
+of a negotiation. Verification stays under `cs_main` (review fixes above). The phase-2 proven-subtree
+relay of the specification's Appendix B (`NODE_BUNDLE`, `bninv`/`getbn`/`bnode`/`notbn`) is a different
+thing, for unfinished subtrees between bundlers, and is not built.
+Reverse if: the bandwidth to old nodes matters (gate on a service bit), or Appendix B's phase 2 lands
+and subsumes finished bundles.
+Status: proposed (2026-12-02), kogany carries the same format.
+
+## Decision N-D20: one template budget for the template, the mempool, submitbundle and the bundler (2026-12-02)
+The template (`miner.cpp`) keeps `TEMPLATE_COINBASE_RESERVE` (50,000 bytes) free for the coinbase beside
+W5's weight bound, but the bundler's `fits_block` (yugen-bundler `statement.rs`) and `submitbundle`
+checked W5 alone: a bundle within 50,000 bytes of the bound was pooled and relayed and never mined.
+Options: (a) drop the reserve from the template (the coinbase could then crowd out the bundle, or the
+template fail its own test); (b) keep the reserve and apply it everywhere, refusing loudly.
+Taken: (b). `yugen::FitsTemplateBudget`: transaction bytes + proof bytes + the record run's upper bound
+(`TxRunBytesMax`) + 50,000 <= `BLOCK_WEIGHT_MAX - LEAF_RESERVE`, and transaction bytes + run <=
+`BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE`. The mempool check refuses a bundle over it
+(`yugen-bundle-over-template-budget`, DoS 0), so `submitbundle` fails with that reason and no peer
+pools it; the bundler's `fits_block` adds the same reserve. Consensus (W5) is unchanged.
+Given up: 50,000 bytes of W5's room per bundle, which no template could use anyway.
+Status: proposed (2026-12-02).
 
 ## Decision N-D6: the turnstile B, seeded at 0 (review H-3; spec 0.5.2 §7.9 rule 4, §13.3.2)
 `PoolState::balance` is B. Each applied leaf or bundled transfer debits `vb + fee`
