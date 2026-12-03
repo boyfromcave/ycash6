@@ -149,16 +149,24 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
             time.sleep(0.5)
         raise AssertionError('deposit %s: %s, not %s' % (nf1, node.yugen_depositstatus(nf1), state))
 
+    def wait_wallet(self, cond, timeout=60):
+        t0 = time.time()
+        while not cond():
+            assert time.time() - t0 < timeout, 'wallet did not catch up'
+            time.sleep(0.5)
+
     def locked(self):
         return sorted((c['txid'], c['vout']) for c in self.nodes[0].listlockunspent())
 
     def run_test(self):
         node = self.nodes[0]
         node.generate(140)
+        self.wait_wallet(lambda: node.getbalance() > 50)   # the wallet learns of blocks asynchronously
         ta = [node.getnewaddress() for _ in range(3)]
         for a, amt in zip(ta, (3, 4, 5)):
             node.sendtoaddress(a, amt)
         node.generate(1)
+        self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 3)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
 
@@ -173,7 +181,7 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), h0)
         assert_equal(node.getrawmempool(), [])   # bundler first: no leaf reaches the mempool
         for op in ops:
-            assert_equal(st[op]['status'], 'success')
+            assert_equal(st[op]['status'], 'success', str(st[op]))
         deps = [st[op]['result'] for op in ops[:2]]
         for r in deps:
             assert_equal(r['route'], 'bundle')
