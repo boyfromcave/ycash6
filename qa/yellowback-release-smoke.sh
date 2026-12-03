@@ -93,6 +93,11 @@ if [ -d "$(cd "$(dirname "$0")/.." && pwd)/src/yugen" ]; then
     case $rc in 1|2) ;; *) echo "$h: expected its usage exit (1 or 2) with no arguments, got $rc"; exit 1 ;; esac
     echo "$h: starts (usage exit $rc)"
   done
+  # System B's root verifier ships beside them (-yugenb2verify; its plan is not packaged).
+  [ -x "$dir/b2verify" ] || { echo "missing or not executable: $dir/b2verify"; exit 1; }
+  set +e; "$dir/b2verify" </dev/null >/dev/null 2>&1; rc=$?; set -e
+  [ "$rc" = 2 ] || { echo "b2verify: expected its usage exit 2 with no arguments, got $rc"; exit 1; }
+  echo "b2verify: starts (usage exit 2)"
   "$cli" "${rpc[@]}" stop >/dev/null
   wait $pid || true
   yugen_h=128   # a multiple of 16 (spec 0.5.1 §2), past the vault height and the tip
