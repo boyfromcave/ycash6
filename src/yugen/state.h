@@ -273,6 +273,8 @@ void TipChanged();
 // The bundle proof store: sidecar data kept beside the block files (<datadir>/yugen/proofs).
 void PutProofs(const uint256& txid, const std::vector<std::vector<unsigned char>>& proofs);
 std::optional<std::vector<std::vector<unsigned char>>> GetProofs(const uint256& txid);
+// The two proofs' sizes the store holds, without copying them (RPC: the yugen object).
+std::optional<std::pair<size_t, size_t>> GetProofSizes(const uint256& txid);
 void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus);   // at receipt, from UPGRADE_YUGEN
 void AttachSidecar(CBlock& block);
 void DropSidecar(const uint256& block);   // a body reset (review C-2)
@@ -311,7 +313,8 @@ bool TemplateRefused(const uint256& txid);
 // RPC (yugen_getblockdata): a bundle's root statement bstmt (hex32) in a block at h with the given
 // applied mask, through the helper (proofs not checked); nullopt if the helper cannot say.
 std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const std::vector<bool>& applied,
-                                           const CChainParams& params);
+                                           const CChainParams& params,
+                                           const std::vector<std::vector<unsigned char>>* proofs = nullptr);
 
 // Review H-2: a pooled Yugen tx that the next block (nextHeight) cannot hold: an anchor out of the
 // window, an anchor at or above a disconnected height (disconnectedHeight >= 0), or a spent nullifier.

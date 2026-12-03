@@ -5,7 +5,14 @@
 #ifndef YCASH_RPC_YUGEN_JSON_H
 #define YCASH_RPC_YUGEN_JSON_H
 
+#include "primitives/block.h"
 #include "primitives/transaction.h"
+
+#include <map>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <univalue.h>
 
@@ -15,6 +22,21 @@
 // the statement and the skipped fees are read from the pool state); `chain`: false for
 // decoderawtransaction, which reads nothing beyond the bytes (no anchor height, no proof store, no
 // prevout lookup). A transaction that is not Yugen gets NullUniValue.
-UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain);
+// `block`: the block at `height`, when the caller has it (getblock), so it is not read again.
+UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain, const CBlock* block = nullptr);
+
+// What the node knows beyond the bytes (kogany's YugenContext): anchors resolve at `at` (-1: none)
+// with the activation height; a bundle's applied mask and statement; its two proofs' sizes; the coins
+// its deposits spent, by (txid, index): address ("" if none) and value.
+struct YugenTxContext {
+    int activation{-1};
+    int at{-1};
+    std::optional<std::vector<bool>> mask;
+    std::optional<std::string> statement;
+    std::optional<std::pair<size_t, size_t>> proofs;
+    std::map<std::pair<uint256, uint32_t>, std::pair<std::string, int64_t>> coins;
+};
+// The object from the bytes and a context (a pure function; the shared vector's context cases).
+UniValue YugenTxToJSONCore(const CTransaction& tx, const YugenTxContext& ctx);
 
 #endif

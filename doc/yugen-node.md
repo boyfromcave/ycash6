@@ -950,12 +950,17 @@ active chain), "fee_zat" (the applied transfers' fees; all of them while the mas
 "records": [ {"index", "kind" ("transfer" | "deposit" | "withdrawal"), "applied" (bool; null
 unless mined), <transfer fields>, "outputs": [ {"value_zat", "script" (hex), "address" (null if
 the script has none)} ], "inputs" (a deposit's coins): [ {"txid", "vout", "scriptsig_bytes",
-"address", "value_zat" (both null unless the node finds the spent coin's transaction: mempool or
-`-txindex`; never from `decoderawtransaction`)} ]} ]}`.
+"address", "value_zat" (both null unless the node finds the spent coin's transaction in the mempool
+or through `-txindex`, never by a block scan, at most 64 coins a call; never from
+`decoderawtransaction`)} ]} ]}`. A mined bundle's proofs are read from its block's sidecar (they
+outlive the proof store's pruning), a pooled one's from the store. The statement does not depend on
+the applied mask: the helper computes bstmt (mode 0) before the mask, which only decides the pay. A
+block off the active chain gives anchors at its height and its proofs, never a mask or statement.
 
 A Yugen field that does not decode (never in a valid block) gives `{"kind": "invalid", "reason",
-"field_bytes"}`; the reason text is the node's own and differs between ycashd and kogany. Key order
-is as listed. rpcversion: unchanged here; the field is additive to stock calls, so it is counted in
+"field_bytes"}`; the reason text is the node's own and differs between ycashd and kogany. ycashd
+writes the keys in the order listed; kogany's JSON may order them differently, so a client reads
+them by name (the shared vector compares values). rpcversion: unchanged here; the field is additive to stock calls, so it is counted in
 the beta6 step at integration, as B3-D5 counted beta3's (one step per run, not per change).
 
 ## Bundling is optional (rule; walk m4, 2026-11-25)

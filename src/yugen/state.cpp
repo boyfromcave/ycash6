@@ -351,6 +351,20 @@ std::optional<std::vector<std::vector<unsigned char>>> GetProofs(const uint256& 
     return v;
 }
 
+std::optional<std::pair<size_t, size_t>> GetProofSizes(const uint256& txid)
+{
+    const std::vector<std::vector<unsigned char>>* p = nullptr;
+    if (g_candidateTxid && *g_candidateTxid == txid) p = g_candidateProofs;
+    else p = g_proofs.get(txid);
+    if (p) {
+        if (p->size() != 2) return std::nullopt;
+        return std::make_pair((*p)[0].size(), (*p)[1].size());
+    }
+    auto v = GetProofs(txid);
+    if (!v || v->size() != 2) return std::nullopt;
+    return std::make_pair((*v)[0].size(), (*v)[1].size());
+}
+
 static fs::path SidecarPath(const uint256& block) { return GetDataDir() / "yugen" / "proofs" / ("blk-" + block.GetHex() + ".bin"); }
 
 void DropSidecar(const uint256& block)
@@ -917,7 +931,8 @@ static HelperResult BundleHelper(const CTransaction& tx, const std::vector<std::
 }
 
 std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const std::vector<bool>& applied,
-                                           const CChainParams& params)
+                                           const CChainParams& params,
+                                           const std::vector<std::vector<unsigned char>>* given)
 {
     // RPC only (B-RPC-2): bstmt through the helper with proofs unchecked (they were when the block
     // connected); the mask is always given, so the cached entry is never mistaken for a proof check.
@@ -926,7 +941,8 @@ std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const 
     std::vector<int> heights;
     for (const auto& e : BundleAnchors(tx)) heights.push_back(ResolveAnchor(e.slot, h, act));
     std::vector<std::vector<unsigned char>> proofs{{}, {}};
-    if (auto p = GetProofs(tx.GetHash()); p && p->size() == 2) proofs = *p;
+    if (given && given->size() == 2) proofs = *given;
+    else if (auto p = GetProofs(tx.GetHash()); p && p->size() == 2) proofs = *p;
     Pay pay;
     auto hr = BundleHelper(tx, proofs, h, heights, applied, params, pay);
     if (hr.kind != HelperResult::OK || pay.stmt.empty()) return std::nullopt;

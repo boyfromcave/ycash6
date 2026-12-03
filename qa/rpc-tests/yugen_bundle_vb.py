@@ -205,6 +205,13 @@ class YugenBundleVbTest(YugenBundleTest):
             msg = e.error['message']
         self.check('a coin a pooled bundle deposits is not spent again in the pool', 'bad-yugen-bundle-deposit-in-mempool' in msg, msg)
 
+        # The pooled bundle's yugen object: anchors at the next block, the submitted proofs, no mask.
+        h_next = n0.getblockcount() + 1
+        y = n0.getrawtransaction(txid, 1)['yugen']
+        got = (y['applied'], y['statement'], y['skipped_fee_zat'], y['proof_a_bytes'], y['proof_b_bytes'],
+               y['records'][0]['applied'], y['records'][0]['anchor_height'], y['fee_zat'])
+        want = (None, None, None, len(pa) // 2, len(pb) // 2, None, (h_next - 1) // 16 * 16, 2 * FEE)
+        self.check('yugen object of a pooled bundle', got == want, str((got, want)))
         t = n0.getblocktemplate()
         assert txid in [e['hash'] for e in t['transactions']]
         before = n0.yugen_getinfo()['pool_balance_zat']
@@ -250,6 +257,14 @@ class YugenBundleVbTest(YugenBundleTest):
 
         # B9: disconnecting the bundle's block restores the coin and removes the outputs.
         n0.invalidateblock(tip)
+        # Off the active chain: anchors at the block's height, its proofs, no applied mask.
+        side = n0.getrawtransaction(txid, 1, tip)
+        y = side['yugen']
+        got = (side['in_active_chain'], y['applied'], y['statement'], y['records'][0]['applied'],
+               y['records'][0]['anchor_height'], y['proof_a_bytes'])
+        hb = n0.getblockheader(tip)['height']
+        want = (False, None, None, None, (hb - 1) // 16 * 16, len(pa) // 2)
+        self.check('yugen object in a block off the active chain', got == want, str((got, want)))
         restored = n0.gettxout(coin[0], coin[1], True)
         self.check('disconnect: the deposited coin is back', restored is not None, str(restored))
         self.check('disconnect: the outputs are gone', n0.gettxout(txid, 0, False) is None)
