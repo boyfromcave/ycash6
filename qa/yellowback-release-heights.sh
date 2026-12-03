@@ -69,8 +69,8 @@ if [ -n "$relver" ]; then
     echo "refusing to release: $relver is not a release version (6.22.N, 6.22.N-rcM, 6.22.N-betaM) ($where)"
     exit 1
   fi
-  # The Yugen line (src/yugen/ in the tree read) releases 6.23.x and carries the same Vault rules.
-  if [ -d "$root/src/yugen" ]; then want=6.23; wline="the Yugen release line"; else want=6.22; wline="the vault release line"; fi
+  # The Yugen line (src/yugen/ in the tree read) releases 6.24.x (6.23.x until beta5) and carries the same Vault rules.
+  if [ -d "$root/src/yugen" ]; then want=6.24; wline="the Yugen release line"; else want=6.22; wline="the vault release line"; fi
   case "$found" in
     "$want "*) ;;
     *)

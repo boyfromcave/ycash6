@@ -1,5 +1,5 @@
 diff --git a/qa/test_yellowback_release_heights.py b/qa/test_yellowback_release_heights.py
-index dbddcd4bb..97f25176a 100644
+index dbddcd4bb..1712af906 100644
 --- a/qa/test_yellowback_release_heights.py
 +++ b/qa/test_yellowback_release_heights.py
 @@ -341,7 +341,18 @@ class ReleaseHeights(unittest.TestCase):
@@ -7,17 +7,17 @@ index dbddcd4bb..97f25176a 100644
          code, out = run(["--warn", "--release-version", "6.21.4-rc1"])
          self.assertEqual(code, 1, out)
 -        self.assertIn("not 6.22.x", out)
-+        # REPO's own line: 6.23.x on the Yugen line (src/yugen/), else 6.22.x.
-+        self.assertIn("not 6.23.x" if os.path.isdir(os.path.join(REPO, "src", "yugen")) else "not 6.22.x", out)
++        # REPO's own line: 6.24.x on the Yugen line (src/yugen/), else 6.22.x.
++        self.assertIn("not 6.24.x" if os.path.isdir(os.path.join(REPO, "src", "yugen")) else "not 6.22.x", out)
 +
-+    def test_yugen_tree_releases_6_23(self):
++    def test_yugen_tree_releases_6_24(self):
 +        root = os.path.join(self.tmp, "yugen")
 +        write_tree(root)
 +        os.makedirs(os.path.join(root, "src", "yugen"))
 +        code, out = run(["--warn", "--root", root, "--release-version", "6.22.0-beta4"])
 +        self.assertEqual(code, 1, out)
-+        self.assertIn("not 6.23.x (the Yugen release line)", out)
-+        code, out = run(["--warn", "--root", root, "--release-version", "6.23.0-beta4"])
++        self.assertIn("not 6.24.x (the Yugen release line)", out)
++        code, out = run(["--warn", "--root", root, "--release-version", "6.24.0-beta6"])
 +        self.assertEqual(code, 0, out)
  
      def rc_tree(self, name, **kw):

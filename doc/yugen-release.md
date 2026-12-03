@@ -1,13 +1,13 @@
-# Yugen release build (6.23.x)
+# Yugen release build (6.24.x)
 
-The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.23.x** (first: 6.23.0-beta4,
-`_CLIENT_VERSION_BUILD 3`). It builds as the vault line does (`doc/yellowback-release.md`,
+The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.24.x** from 6.24.0-beta6 (`_CLIENT_VERSION_BUILD 5`); 6.23.0-beta4 and -beta5 were
+6.23.x. It builds as the vault line does (`doc/yellowback-release.md`,
 `.github/workflows/yellowback-release.yml`), plus the three Yugen helpers
 (`src/Makefile.yugen.include`, `doc/yugen-node.md` "Helper build").
 
 ## Version guard
 
-- The release workflow's version step selects the line from the tree: `src/yugen/` gives 6.23,
+- The release workflow's version step selects the line from the tree: `src/yugen/` gives 6.24,
   else `src/vault/` gives 6.22, else 6.21. A tag must equal configure.ac's version and lie on the
   line; otherwise it is refused (a strict proving run likewise).
 - `qa/yellowback-release-heights.sh --release-version` applies the same rule to the tree it reads
@@ -37,11 +37,15 @@ line packages the native builds only:
 
 No Windows and no Ubuntu 18.04 package (the version job renders the matrix per line). Each package
 holds `ycashd`, `ycash-cli`, `ycash-tx`, `ycashd-wallet-tool`, `yugen-leafverify`, `yugen-sendbuild`,
-`yewd-yugen` and `COPYING`; ycashd takes the first two from its own directory as the defaults of
+`yewd-yugen`, `b2verify` and `COPYING`; ycashd takes the first two from its own directory as the defaults of
 `-yugenverifier` and `-yugenbuilder`, and `-yugenprover=<dir>/yewd-yugen` turns on the wallet's Yugen
-account. The signing job refuses a package without the three helpers. Not packaged: System B's
-`b2verify` and its verifying plan (`-yugenb2verify`, `-yugenbplan`), which only a node verifying real
-bundle proofs needs; regtest runs without them (a warning). A fastnet node, which has a Yugen height, needs them.
+account. The signing job refuses a package without the three helpers and `b2verify`. `b2verify` is System B's
+root verifier (`-yugenb2verify`), built since 6.24.0-beta6 from yugen-proof-b2 at the commit in
+`contrib/yugen-leafverify/PINS` with the features its `docs/b2verify.md` names (`cat1t,blake3`), with
+that repository's own toolchain and its own `Cargo.lock` (fetched online in the release job; it is not
+part of the offline vendored build). Not packaged: its verifying plan (`-yugenbplan`, about 6.9 GB),
+which only a node verifying real bundle proofs needs; regtest runs without them (a warning). A fastnet
+node, which has a Yugen height, needs both.
 
 The smoke test (`qa/yellowback-release-smoke.sh`) also starts each helper (usage exit), restarts the
 node with `-nuparams=59474e30:<h>`, and checks that Yugen activates with the packaged verifier

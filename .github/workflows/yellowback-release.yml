@@ -26,7 +26,7 @@
 #   push of a tag v*            build, smoke-test, sign, create a draft release (a prerelease when
 #                               the version has -rc/-beta).
 #                               The tag must equal configure.ac's version, the version must be the
-#                               line's (6.21.x harden, 6.22.x upgrade, 6.23.x Yugen; O-7), and the release rules of
+#                               line's (6.21.x harden, 6.22.x upgrade, 6.24.x Yugen since beta6, 6.23.x before; O-7), and the release rules of
 #                               the stage the version names must hold (qa/yellowback-release-heights.sh
 #                               --release-version; testnet plan §5.1: a beta needs no release
 #                               parameters but, from 6.22.0-beta3 on, the fast testnet's YDF mandate
@@ -74,9 +74,9 @@
 #   ubuntu_18.04_x86_64   tier 2  contrib/legacy-glibc-build (Ubuntu 18.04 image, LEGACY_GLIBC=1)
 #   macos_x86_64          tier 2  macos-15-intel native; native_clang.mk notes x86_64-apple-darwin
 #                                 "is being abandoned" upstream
-# The Yugen line (src/yugen/, 6.23.x) builds the native four only (linux_x86_64, linux_aarch64,
-# macos_aarch64, macos_x86_64): each package also holds yugen-leafverify, yugen-sendbuild and
-# yewd-yugen, built from the public repositories at the commits in contrib/yugen-*/PINS, and the
+# The Yugen line (src/yugen/, 6.24.x) builds the native four only (linux_x86_64, linux_aarch64,
+# macos_aarch64, macos_x86_64): each package also holds yugen-leafverify, yugen-sendbuild,
+# yewd-yugen and System B's root verifier b2verify, built from the public repositories at the commits in contrib/yugen-*/PINS, and the
 # helpers are not cross-built (doc/yugen-release.md). The version job renders the matrix.
 #
 # Binaries are not code-signed, as upstream's are not: macOS needs `xattr -d com.apple.quarantine`,
@@ -145,9 +145,9 @@ jobs:
           fi
           # One release line per node line (upgrade plan O-7): the harden line (no src/vault/)
           # releases 6.21.x, the network-upgrade line (src/vault/ present) 6.22.x, the Yugen line
-          # (src/yugen/ present, upgrade/yugen) 6.23.x. A tag on the wrong line's version is refused,
+          # (src/yugen/ present, upgrade/yugen) 6.24.x (6.23.x until beta5). A tag on the wrong line's version is refused,
           # and so is a strict proving run's; a proving run with strict=false only warns.
-          if [ -d src/yugen ]; then line=yugen; want=6.23
+          if [ -d src/yugen ]; then line=yugen; want=6.24
           elif [ -d src/vault ]; then line=upgrade; want=6.22; else line=harden; want=6.21; fi
           if [ "$maj.$min" != "$want" ]; then
             msg="the $line line releases $want.x, but configure.ac says $maj.$min.$rev"
@@ -233,7 +233,7 @@ jobs:
             qa/yellowback-release-heights.sh --release-version "$VERSION" --other-json "$RUNNER_TEMP/vault-params-other.json"
           else
             # A proving run with strict=false: the version's own stage when it renders as a 6.22
-            # (or, on the Yugen line, 6.23) release, else final; warnings only.
+            # (or, on the Yugen line, 6.24) release, else final; warnings only.
             relver=(); python3 qa/yellowback-vault-params.py stage "$VERSION" | grep -q '^6\.2[23] ' && relver=(--release-version "$VERSION")
             if git fetch --depth 1 "$url" "+refs/heads/upgrade/vault:refs/remotes/ycash-dd/upgrade-vault"; then
               python3 qa/yellowback-vault-params.py extract --git-ref refs/remotes/ycash-dd/upgrade-vault > "$RUNNER_TEMP/vault-params-other.json"
@@ -321,6 +321,24 @@ jobs:
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' contrib/yugen-leafverify/rust-toolchain.toml)
           rustup toolchain install "$tc" --profile minimal
 
+      - name: System B's root verifier b2verify (the Yugen line)
+        # A node with a Yugen height (fastnet) needs b2verify for -yugenb2verify. It is built from
+        # yugen-proof-b2 at the commit in contrib/yugen-leafverify/PINS, with the features its
+        # docs/b2verify.md names (a verifier built without them refuses the plan), with that
+        # repository's own rust-toolchain.toml. Its verifying plan (-yugenbplan, about 6.9 GB) is not
+        # packaged (doc/yugen-release.md).
+        if: hashFiles('src/yugen/leaf.cpp') != ''
+        run: |
+          sh contrib/yugen-leafverify/scripts/deps.sh >/dev/null
+          d=contrib/yugen-leafverify/deps/yugen-proof-b2
+          want=$(awk '$1=="yugen-proof-b2"{print $3}' contrib/yugen-leafverify/PINS)
+          [ "$(git -C "$d" rev-parse HEAD)" = "$want" ] || { echo "yugen-proof-b2 is not at its pin $want"; exit 1; }
+          tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$d/rust-toolchain.toml")
+          rustup toolchain install "$tc" --profile minimal
+          (cd "$d" && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
+            cargo build --release --locked --features cat1t,blake3 --bin b2verify --target-dir target)
+          mkdir -p b2out && cp "$d/target/release/b2verify" b2out/
+
       - name: Number of cores
         id: nproc
         run: echo "count=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)" >> "$GITHUB_OUTPUT"
@@ -358,12 +376,13 @@ jobs:
             ext=; [ "$PLATFORM" = windows ] && ext=.exe
             for b in ycashd ycash-cli ycash-tx ycashd-wallet-tool; do cp "stage/bin/$b$ext" "dist/$PKG/"; done
           fi
-          # The Yugen line ships its three helpers next to ycashd (ycashd finds them there; without
+          # The Yugen line ships its three helpers and b2verify next to ycashd (ycashd finds them there; without
           # yewd-yugen a wallet keeps no Yugen account). They are built for the runner's own target
           # only, so a cross or legacy package of this line is refused rather than shipped without them.
           if [ -d src/yugen ]; then
             if [ "$KIND" != native ]; then echo "the Yugen line packages only native builds (the helpers are not cross-built)"; exit 1; fi
             for b in yugen-leafverify yugen-sendbuild yewd-yugen; do cp "src/$b" "dist/$PKG/"; strip "dist/$PKG/$b"; done
+            cp b2out/b2verify "dist/$PKG/"; strip "dist/$PKG/b2verify"
           fi
           cp COPYING "dist/$PKG/"
           ls -l "dist/$PKG"
@@ -454,9 +473,9 @@ jobs:
             [ -f "ycashd_v${VERSION}_$p.tar.gz" ] || { echo "missing tier-1 asset $p"; exit 1; }
           done
           if [ "$LINE" = yugen ]; then
-            # Every package of the Yugen line carries the three helpers next to ycashd.
+            # Every package of the Yugen line carries the three helpers and b2verify next to ycashd.
             for pkg in ycashd_v"${VERSION}"_*.tar.gz; do
-              for b in yugen-leafverify yugen-sendbuild yewd-yugen; do
+              for b in yugen-leafverify yugen-sendbuild yewd-yugen b2verify; do
                 tar -tzf "$pkg" | grep -qx "${pkg%.tar.gz}/$b" || { echo "$pkg lacks $b"; exit 1; }
               done
             done
