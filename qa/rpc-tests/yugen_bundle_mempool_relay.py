@@ -107,9 +107,11 @@ class YugenBundleMempoolRelayTest(BitcoinTestFramework):
 
         # Review 2: a copy of an honest bundle with proofs padded over the template budget is refused,
         # but as corruption-possible, so the same wtxid with valid proofs from another peer is taken.
-        bad_tx, bad_a, bad_b = self.make_bundle(n0, 7, 1800000, 630000)
+        # The bundle commits to its proofs' hashes, so the copy is the honest transaction with the padded
+        # proofs of a twin bundle built with other padding: the same transaction, only the proofs differ.
+        _, bad_a, bad_b = self.make_bundle(n0, 7, 1800000, 630000)
         tx, pa, pb = self.make_bundle(n0, 7, 1500000, 800000)
-        assert_equal(bad_tx, tx)   # same transaction, only the proofs differ
+        bad_tx = tx
         peer_a, peer_b = TestNode(), TestNode()
         peer_a.add_connection(NodeConn('127.0.0.1', p2p_port(0), n0, peer_a, 'regtest', PROTO))
         peer_b.add_connection(NodeConn('127.0.0.1', p2p_port(0), n0, peer_b, 'regtest', PROTO))
