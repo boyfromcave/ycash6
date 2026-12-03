@@ -321,8 +321,27 @@ void PutProofs(const uint256& txid, const std::vector<std::vector<unsigned char>
     if (!f.IsNull()) f << proofs;
 }
 
+static const uint256* g_candidateTxid = nullptr;
+static const std::vector<std::vector<unsigned char>>* g_candidateProofs = nullptr;
+
+CandidateProofsScope::CandidateProofsScope(const uint256& txid, const std::vector<std::vector<unsigned char>>* proofs)
+{
+    if (proofs) { g_candidateTxid = &txid; g_candidateProofs = proofs; m_set = true; }
+}
+// Clears only what this scope set, so a scope without proofs never wipes another's candidate.
+CandidateProofsScope::~CandidateProofsScope() { if (m_set) { g_candidateTxid = nullptr; g_candidateProofs = nullptr; } }
+
+bool RelayProofsWellFormed(const std::vector<std::vector<unsigned char>>& proofs)
+{
+    if (proofs.size() != 2) return false;
+    for (const auto& p : proofs)
+        if (p.empty() || p.size() > PROOF_BYTES_MAX) return false;
+    return true;
+}
+
 std::optional<std::vector<std::vector<unsigned char>>> GetProofs(const uint256& txid)
 {
+    if (g_candidateTxid && *g_candidateTxid == txid) return *g_candidateProofs;
     if (const auto* p = g_proofs.get(txid)) return *p;
     CAutoFile f(fsbridge::fopen(ProofPath(txid), "rb"), SER_DISK, CLIENT_VERSION);
     if (f.IsNull()) return std::nullopt;
@@ -387,6 +406,15 @@ uint64_t TxProofBytes(const CTransaction& tx)
     uint64_t n = 0;
     if (auto p = GetProofs(tx.GetHash())) for (const auto& x : *p) n += x.size();
     return n;
+}
+
+bool FitsTemplateBudget(const CTransaction& tx, uint64_t proofBytes)
+{
+    if (!tx.IsYugenBundle()) return true;
+    const uint64_t size = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+    const uint64_t run = TxRunBytesMax(tx);
+    return size + proofBytes + run + TEMPLATE_COINBASE_RESERVE <= BLOCK_WEIGHT_MAX - LEAF_RESERVE &&
+           size + run <= BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE;
 }
 
 uint64_t TxRunBytesMax(const CTransaction& tx)
@@ -1616,8 +1644,10 @@ bool PreCheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CCh
             if ((c && !BundleCoversLeaf(ts, *c)) || (d && *d != tx))
                 return state.Invalid(false, REJECT_DUPLICATE, "bad-yugen-bundle-deposit-in-mempool");
         }
+    // N-D19: a copy that came without its proofs (from a node that does not relay them) must not keep
+    // out the copy that brings them, so its wtxid stays out of recentRejects.
     if (tx.IsYugenBundle() && !GetProofs(tx.GetHash()))
-        return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing");
+        return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing", BodyCorruption::Possible);
     return true;
 }
 
@@ -1707,8 +1737,15 @@ bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChain
     one.vtx.push_back(tx);
     if (tx.IsYugenBundle()) {
         auto p = GetProofs(tx.GetHash());
-        if (!p) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing");
+        // Review 2: the proofs are outside the txid and wtxid, so a refusal for them is corruption-possible
+        // and keeps no honest copy out of recentRejects (main.cpp, N-D7).
+        if (!p) return state.DoS(0, false, REJECT_INVALID, "bad-yugen-bundle-proofs-missing", BodyCorruption::Possible);
         one.vYugenProofs.push_back({tx.GetHash(), *p});
+        // N-D20: a bundle no template would select is refused here, loudly, for submitbundle too.
+        uint64_t pb = 0;
+        for (const auto& x : *p) pb += x.size();
+        if (!FitsTemplateBudget(tx, pb)) return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-over-template-budget",
+                                                    BodyCorruption::Possible);
     }
     const uint256 key = RefusalKey(tx, tx.IsYugenBundle() ? &one.vYugenProofs[0].proofs : nullptr);
     // Only a peer's candidate is answered from the cache: the node's own transaction (sendrawtransaction,

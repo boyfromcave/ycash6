@@ -277,6 +277,27 @@ void SaveSidecar(const CBlock& block, int height, const Consensus::Params& conse
 void AttachSidecar(CBlock& block);
 void DropSidecar(const uint256& block);   // a body reset (review C-2)
 uint64_t TxProofBytes(const CTransaction& tx);
+// Peer relay of bundle proofs (doc/yugen-node.md N-D19): a "tx" message whose transaction is a Yugen
+// bundle carries its two root proofs after the transaction, serialized as the proof store keeps them
+// (CompactSize(2), then each proof as a byte vector), as a "block" message carries its sidecar.
+// Bytes that do not read so are ignored, as upstream ignores trailing bytes.
+bool RelayProofsWellFormed(const std::vector<std::vector<unsigned char>>& proofs);
+// While a scope lives, GetProofs(txid) answers the peer's proofs, not the store's: a candidate from a
+// peer is checked and verified with the proofs it came with, and the store keeps them only once the
+// pool accepts it (main.cpp). Under cs_main.
+class CandidateProofsScope {
+public:
+    CandidateProofsScope(const uint256& txid, const std::vector<std::vector<unsigned char>>* proofs);
+    ~CandidateProofsScope();
+private:
+    bool m_set = false;
+};
+// Template policy (N-D20): the room a template keeps free for the coinbase beside W5's bound.
+// submitbundle, the mempool and the bundler (yugen-bundler fits_block) use the same budget.
+static const uint64_t TEMPLATE_COINBASE_RESERVE = 50000;
+// A bundle with these proof bytes fits a template on its own: W5's weight bound less the coinbase
+// reserve, and W5's byte bound, its record run's upper bound (TxRunBytesMax) included.
+bool FitsTemplateBudget(const CTransaction& tx, uint64_t proofBytes);
 // Template policy: the most bytes a bundle's records can add to the coinbase (its payee table: each entry a
 // transaction output as serialized, 8 bytes, the script's compact size and the script, and 2 bytes for the
 // output count's compact size growing past 252), and the most legacy signature operations those outputs
