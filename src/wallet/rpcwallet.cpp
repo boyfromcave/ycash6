@@ -6099,7 +6099,7 @@ struct YugenDeposit {
     std::vector<COutPoint> ins;
     int64_t amount{0}, created{0}, updated{0};
     int since{-1}, capSince{-1}, retrySince{-1}, expiry{0}, minDepth{1};
-    bool sapling{false};
+    bool sapling{false}, mayBeHeld{false};   // mayBeHeld: a submission went out that a bundler may hold
     int64_t nextAsk{0}, backoff{0};   // not persisted
 };
 static std::mutex yugenDepMutex;
@@ -6156,6 +6156,7 @@ static UniValue YugenDepositJSON(const YugenDeposit& d, bool full)
         o.pushKV("retry_since", d.retrySince);
         o.pushKV("min_depth", d.minDepth);
         o.pushKV("sapling", d.sapling);
+        o.pushKV("may_be_held", d.mayBeHeld);
     }
     return o;
 }
@@ -6221,6 +6222,7 @@ static void YugenDepositLoad()
             d.expiry = num("expiry_height", 0); d.minDepth = num("min_depth", 1);
             d.created = num("created", 0); d.updated = num("updated", 0);
             d.sapling = find_value(v, "sapling").isTrue();
+            d.mayBeHeld = find_value(v, "may_be_held").isTrue();
             const UniValue& ins = find_value(v, "inputs");
             if (ins.isArray()) for (const auto& i : ins.getValues()) {
                 const std::string x = i.get_str();
@@ -6326,6 +6328,10 @@ static YugenSubmitResult YugenSubmitDeposit(const std::vector<std::string>& bund
 // true if the caller must run rule 5's fallback (the transport retries ran out); a verdict sets "failed".
 static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r, int h, bool first)
 {
+    struct MarkHeld {
+        YugenDeposit& d; bool on;
+        ~MarkHeld() { if (on) d.mayBeHeld = true; }
+    } mark{d, r.kind == YugenSubmitResult::ACCEPTED || r.kind == YugenSubmitResult::TRANSPORT};
     switch (r.kind) {
     case YugenSubmitResult::ACCEPTED:
         d.state = "submitted";
@@ -6339,7 +6345,11 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
         d.state = "capacity-wait";
         d.bundler = r.bundler;
         d.nextAsk = GetTimeMillis() + 30000;
-        if (h >= d.capSince + YugenBundlerWait()) {
+        if (h >= d.capSince + YugenBundlerWait() && d.mayBeHeld) {
+            // an earlier submission went out (accepted, or no answer): a bundler may still mine it (review F1)
+            d.state = "unsent";
+            d.why = "the pool is at capacity (value cap or note tree; temporary); an earlier submission may still be mined";
+        } else if (h >= d.capSince + YugenBundlerWait()) {
             // never taken by a bundler, refused by the node for the same reason as a leaf: not mineable as sent
             d.state = "failed";
             d.why = "the pool is at capacity (value cap or note tree; temporary): the deposit was not sent, try again later";
@@ -6357,7 +6367,7 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
         LogPrintf("Yugen: no bundler took deposit %s (%s); submitted again with a back-off\n", d.nf1, r.reason);
         return h >= d.retrySince + YugenBundlerWait();
     case YugenSubmitResult::VERDICT:
-        if (!first) {
+        if (!first || d.mayBeHeld) {
             // Review F1: a refusal of a resubmission (spent, conflict, ...) may mean an earlier copy is on its way
             // into a block: kept open until it can no longer be mined.
             d.state = "unsent";

@@ -34,6 +34,7 @@ import sys
 import time
 from decimal import Decimal
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     VAULT_BRANCH_ID, assert_equal, bitcoind_processes, nuparams, start_node, stop_node, wait_bitcoinds,
@@ -121,7 +122,7 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
             '-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
             '-yugenverifier=' + LEAFVERIFY, '-yugenbuilder=' + os.path.join(self.stub, 'builder'),
             '-yugenprover=' + os.path.join(self.stub, 'engine'), '-yugenbundler=http://127.0.0.1:1',
-            '-yugenbundlerwait=%d' % WAIT, '-yugensyncdelay=0', '-experimentalfeatures', '-debug=yugen']
+            '-yugenbundlerwait=%d' % WAIT, '-yugencheckrate=2', '-yugensyncdelay=0', '-experimentalfeatures', '-debug=yugen']
         self.nodes = [start_node(0, self.options.tmpdir, self.args)]
         self.is_network_split = False
 
@@ -167,11 +168,11 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         node = self.nodes[0]
         node.generate(140)
         self.wait_wallet(lambda: node.getbalance() > 50)   # the wallet learns of blocks asynchronously
-        ta = [node.getnewaddress() for _ in range(5)]
-        for a, amt in zip(ta, (3, 4, 5, 6, 7)):
+        ta = [node.getnewaddress() for _ in range(6)]
+        for a, amt in zip(ta, (3, 4, 5, 6, 7, 8)):
             node.sendtoaddress(a, amt)
         node.generate(1)
-        self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 5)
+        self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 6)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
 
@@ -207,6 +208,19 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         assert_equal(len(sends), 1)
         assert_equal(sends[0]['bundlers'], 'http://127.0.0.1:1')
         assert '-yugenbundlerwait=%d' % WAIT in sends[0]['argv']
+
+        # 1b. yugen_checktransfer has its own budget (-yugencheckrate=2): the third call within the minute is busy
+        recs = json.load(open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'yugen-deposits.json')))
+        dep = recs[0]['dep_tx']
+        codes = []
+        for _ in range(3):
+            try:
+                node.yugen_checktransfer({'tx': dep, 'route': 'deposit'})
+                codes.append(0)
+            except JSONRPCException as e:
+                codes.append((e.error['code'], e.error['message']) if e.error['code'] == -25 else e.error['code'])
+        assert_equal(codes[2], (-25, 'busy'))
+        assert codes[0] != (-25, 'busy') and codes[1] != (-25, 'busy'), codes
 
         # 2. the bundler's "mined" status names the bundle's txid
         btx = 'ab' * 32
@@ -266,13 +280,24 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         assert_equal(len(self.locked()), 5)
         all_nfs = nfs + [nf4, nf5, nf3]
 
+        # 4b. a capacity refusal after an earlier acceptance ends "unsent", not "failed": the bundler may still mine it
+        op = node.z_sendmany(ta[5], [{'address': DEST, 'amount': Decimal('1')}], 1)
+        nf6 = self.wait_ops([op], 60)[op]['result']['nf1']
+        self.control({'submit': 'capacity', 'status': {nf6: {'status': 'dropped'}}})
+        self.wait_state(nf6, 'capacity-wait', 60)
+        node.generate(WAIT)
+        ds = self.wait_state(nf6, 'unsent', 90)
+        assert 'may still be mined' in ds['reason'], ds
+        self.control({})
+        all_nfs.append(nf6)
+
         # 5. not mined within -yugenbundlerwait blocks: the leaf fallback is tried (refused here: stub proofs). F1: a
         # deposit that may still be mined is never failed: "unsent", coins locked, until expiry + the reorg margin.
         node.generate(WAIT + 1)
         for nf in all_nfs:
             ds = self.wait_state(nf, 'unsent', 60)
             assert ds['reason'], ds
-        assert_equal(len(self.locked()), 5)
+        assert_equal(len(self.locked()), 6)
         log = open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')).read()
         for nf in nfs:
             assert 'deposit %s falls back to a leaf broadcast: not mined within %d blocks' % (nf, WAIT) in log, nf
