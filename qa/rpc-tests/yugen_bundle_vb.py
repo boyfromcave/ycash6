@@ -121,6 +121,52 @@ class YugenBundleVbTest(YugenBundleTest):
         assert hashes2 == hashes   # the transfer hash does not cover the script signatures
         return b, pa, pb
 
+    def check_yugen_object(self, node, tip, txid, coin, change_addr, payee_addr, pa, pb):
+        """The read-only `yugen` object (doc/yugen-node.md Y-RPC-TX) of the mined bundle and of the pool's
+        funding leaf: getrawtransaction and getblock 2 agree and carry what the node knows; decoderawtransaction
+        reads the bytes only."""
+        h = node.getblock(tip)['height']
+        bd = [x for x in node.yugen_getblockdata(h)['bundles'] if x['txid'] == txid][0]
+        raw = node.getrawtransaction(txid, 1)
+        y = raw['yugen']
+        yb = [t for t in node.getblock(tip, 2)['tx'] if t['txid'] == txid][0]['yugen']
+        yd = node.decoderawtransaction(raw['hex'])['yugen']
+        self.check('yugen object: getblock 2 equals getrawtransaction', yb == y, str((yb, y)))
+        dep, wd = y['records']
+        got = (y['kind'], y['transfers'], y['applied'], y['skipped_fee_zat'], y['fee_zat'], y['statement'],
+               y['proof_a_bytes'], y['proof_b_bytes'], y['weight'])
+        want = ('bundle', 2, 2, 0, bd['fee_zat'], bd['stmt'], bd['proof_a_bytes'], bd['proof_b_bytes'],
+                raw['size'] + bd['proof_a_bytes'] + bd['proof_b_bytes'])
+        self.check('yugen object: the bundle as yugen_getblockdata has it', got == want, str((got, want)))
+        self.check('yugen object: the proofs as submitted', (y['proof_a_bytes'], y['proof_b_bytes']) == (len(pa) // 2, len(pb) // 2),
+                   str((y['proof_a_bytes'], y['proof_b_bytes'], len(pa) // 2, len(pb) // 2)))
+        got = (dep['kind'], dep['applied'], dep['amount_zat'], dep['anchor_height'], dep['nullifiers'][0],
+               [(i['txid'], i['vout'], i['address'], i['value_zat']) for i in dep['inputs']],
+               [(o['value_zat'], o['address']) for o in dep['outputs']])
+        want = ('deposit', True, 250000000 - FEE, (h - 1) // 16 * 16, bd['nf1'][0],
+                [(coin[0], coin[1], self.coin_addr, 3 * COIN)], [(50000000, change_addr)])
+        self.check('yugen object: the deposit record, its coin and its change', got == want, str((got, want)))
+        got = (wd['kind'], wd['amount_zat'], [(o['value_zat'], o['address']) for o in wd['outputs']], wd['inputs'])
+        self.check('yugen object: the withdrawal record', got == ('withdrawal', 100000000, [(100000000, payee_addr)], []), str(got))
+        got = (yd['statement'], yd['applied'], yd['skipped_fee_zat'], yd['proof_a_bytes'], yd['weight'],
+               yd['records'][0]['anchor_height'], yd['records'][0]['inputs'][0]['address'], yd['records'][0]['applied'])
+        self.check('decoderawtransaction: the bytes only', got == (None,) * 8, str(got))
+        self.check('decoderawtransaction: the same records otherwise',
+                   [r['nullifiers'] for r in yd['records']] == [r['nullifiers'] for r in y['records']])
+        # The funding leaf deposit (fund_pool), mined in an earlier block.
+        leaf = None
+        for bh in range(h - 1, h - 6, -1):
+            for t in node.getblock(str(bh), 2)['tx']:
+                if 'yugen' in t:
+                    leaf = t
+        lt = node.getrawtransaction(leaf['txid'], 1)
+        lh = lt['height']
+        y = lt['yugen']
+        got = (y['kind'], y['weight'], y['anchor_height'] is not None and y['anchor_height'] % 16 == 0 and y['anchor_height'] < lh,
+               y['amount_zat'] == -y['value_balance_zat'] - y['fee_zat'], y['proof_a_bytes'] > 0, y == leaf['yugen'])
+        self.check('yugen object: the funding leaf deposit', got == ('leaf-deposit', lt['size'], True, True, True, True), str(got))
+        self.check('a transaction that is not Yugen has no yugen object', 'yugen' not in node.getrawtransaction(coin[0], 1))
+
     @staticmethod
     def pubkey(secret):
         from test_framework.vault import pubkey_of
@@ -159,6 +205,13 @@ class YugenBundleVbTest(YugenBundleTest):
             msg = e.error['message']
         self.check('a coin a pooled bundle deposits is not spent again in the pool', 'bad-yugen-bundle-deposit-in-mempool' in msg, msg)
 
+        # The pooled bundle's yugen object: anchors at the next block, the submitted proofs, no mask.
+        h_next = n0.getblockcount() + 1
+        y = n0.getrawtransaction(txid, 1)['yugen']
+        got = (y['applied'], y['statement'], y['skipped_fee_zat'], y['proof_a_bytes'], y['proof_b_bytes'],
+               y['records'][0]['applied'], y['records'][0]['anchor_height'], y['fee_zat'])
+        want = (None, None, None, len(pa) // 2, len(pb) // 2, None, (h_next - 1) // 16 * 16, 2 * FEE)
+        self.check('yugen object of a pooled bundle', got == want, str((got, want)))
         t = n0.getblocktemplate()
         assert txid in [e['hash'] for e in t['transactions']]
         before = n0.yugen_getinfo()['pool_balance_zat']
@@ -179,6 +232,7 @@ class YugenBundleVbTest(YugenBundleTest):
         assert_equal(n1.yugen_getinfo()['pool_balance_zat'], after)
         assert_equal(n1.yugen_getinfo()['root'], n0.yugen_getinfo()['root'])
         self.check('deposit and withdrawal applied: coin spent, outputs 0 and 1 created on both nodes', True)
+        self.check_yugen_object(n1, tip, txid, coin, change_addr, payee_addr, pa, pb)
         # The address index (node 1, -insightexplorer) sees the bundle's coin movements.
         got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr), self.balance(n1, payee_addr))
         self.check('address index: the deposit debited, the record outputs credited',
@@ -203,6 +257,14 @@ class YugenBundleVbTest(YugenBundleTest):
 
         # B9: disconnecting the bundle's block restores the coin and removes the outputs.
         n0.invalidateblock(tip)
+        # Off the active chain: anchors at the block's height, its proofs, no applied mask.
+        side = n0.getrawtransaction(txid, 1, tip)
+        y = side['yugen']
+        got = (side['in_active_chain'], y['applied'], y['statement'], y['records'][0]['applied'],
+               y['records'][0]['anchor_height'], y['proof_a_bytes'])
+        hb = n0.getblockheader(tip)['height']
+        want = (False, None, None, None, (hb - 1) // 16 * 16, len(pa) // 2)
+        self.check('yugen object in a block off the active chain', got == want, str((got, want)))
         restored = n0.gettxout(coin[0], coin[1], True)
         self.check('disconnect: the deposited coin is back', restored is not None, str(restored))
         self.check('disconnect: the outputs are gone', n0.gettxout(txid, 0, False) is None)

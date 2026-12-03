@@ -19,6 +19,7 @@
 #include "primitives/transaction.h"
 #include "rpc/server.h"
 #include "yugen/state.h"
+#include "rpc/yugen_json.h"
 #include "streams.h"
 #include "sync.h"
 #include "util/system.h"
@@ -286,12 +287,15 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
     UniValue txs(UniValue::VARR);
     txs.reserve(block.vtx.size());
     std::map<uint256, CTransaction> prevTxs;   // post-quantum inputs' parents, read once (SpentInfoDestination)
+    // The Yugen sidecar, read once for the block's yugen objects (doc/yugen-node.md Y-RPC-TX).
+    const std::vector<YugenProofEntry> sidecar = txDetails ? yugen::BlockSidecar(block) : std::vector<YugenProofEntry>();
     for (const CTransaction&tx : block.vtx)
     {
         if(txDetails)
         {
             UniValue objTx(UniValue::VOBJ);
             TxToJSON(tx, uint256(), objTx, &prevTxs);
+            if (tx.IsYugen()) objTx.pushKV("yugen", YugenTxToJSON(tx, blockindex->nHeight, chainActive.Contains(blockindex), true, &sidecar));
             txs.push_back(std::move(objTx));
         }
         else

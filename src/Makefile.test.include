@@ -58,7 +58,8 @@ JSON_TEST_FILES = \
   test/data/pq_address_vectors.json \
   test/data/unified_addrs.json \
   test/data/unified_full_viewing_keys.json \
-  test/data/zip0244.json
+  test/data/zip0244.json \
+  test/data/yugen_rpc_decode.json
 
 RAW_TEST_FILES =
 
