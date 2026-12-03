@@ -11,6 +11,7 @@
 #include "init.h"
 #include "deprecation.h"
 #include "key_io.h"
+#include "rpc/yugen_json.h"
 #include "keystore.h"
 #include "main.h"
 #include "merkleblock.h"
@@ -547,6 +548,7 @@ UniValue getrawtransaction(const UniValue& params, bool fHelp)
             "  },\n"
             "  \"joinSplitPubKey\" : \"hex\",      (string, optional) An encoding of a JoinSplitSig public validating key\n"
             "  \"joinSplitSig\" : \"hex\",         (string, optional) The Sprout binding signature\n"
+            "  \"yugen\" : { ... },              (object, optional) A Yugen transaction's leaf or bundle fields (doc/yugen-node.md Y-RPC-TX)\n"
             "  \"blockhash\" : \"hash\",           (string) the block hash\n"
             "  \"height\" : n,                   (numeric) the block height\n"
             "  \"confirmations\" : n,            (numeric) The confirmations\n"
@@ -610,6 +612,15 @@ UniValue getrawtransaction(const UniValue& params, bool fHelp)
     if (blockindex) result.pushKV("in_active_chain", in_active_chain);
     result.pushKV("hex", strHex);
     TxToJSON(tx, hash_block, result);
+    if (tx.IsYugen()) {
+        int h = -1;
+        bool active = false;
+        if (!hash_block.IsNull()) {
+            auto mi = mapBlockIndex.find(hash_block);
+            if (mi != mapBlockIndex.end() && mi->second) { h = mi->second->nHeight; active = chainActive.Contains(mi->second); }
+        }
+        result.pushKV("yugen", YugenTxToJSON(tx, h, active, true));
+    }
     return result;
 }
 
@@ -951,6 +962,7 @@ UniValue decoderawtransaction(const UniValue& params, bool fHelp)
 
     UniValue result(UniValue::VOBJ);
     TxToJSON(tx, uint256(), result);
+    if (tx.IsYugen()) result.pushKV("yugen", YugenTxToJSON(tx, -1, false, false));
 
     return result;
 }

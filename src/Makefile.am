@@ -301,6 +301,7 @@ BITCOIN_CORE_H = \
   rpc/common.h \
   rpc/protocol.h \
   rpc/server.h \
+  rpc/yugen_json.h \
   rpc/yellowbackrpc.h \
   rpc/register.h \
   scheduler.h \
