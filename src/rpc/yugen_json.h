@@ -22,8 +22,10 @@
 // the statement and the skipped fees are read from the pool state); `chain`: false for
 // decoderawtransaction, which reads nothing beyond the bytes (no anchor height, no proof store, no
 // prevout lookup). A transaction that is not Yugen gets NullUniValue.
-// `block`: the block at `height`, when the caller has it (getblock), so it is not read again.
-UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain, const CBlock* block = nullptr);
+// `sidecar`: the block's sidecar when the caller has read it once for the whole block (getblock,
+// yugen::BlockSidecar), so it is not read again per transaction.
+UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain,
+                       const std::vector<YugenProofEntry>* sidecar = nullptr);
 
 // What the node knows beyond the bytes (kogany's YugenContext): anchors resolve at `at` (-1: none)
 // with the activation height; a bundle's applied mask and statement; its two proofs' sizes; the coins

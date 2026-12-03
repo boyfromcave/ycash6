@@ -277,6 +277,8 @@ std::optional<std::vector<std::vector<unsigned char>>> GetProofs(const uint256& 
 std::optional<std::pair<size_t, size_t>> GetProofSizes(const uint256& txid);
 void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus);   // at receipt, from UPGRADE_YUGEN
 void AttachSidecar(CBlock& block);
+// The sidecar a block connected with (its own, else AttachSidecar's), read once (RPC: getblock).
+std::vector<YugenProofEntry> BlockSidecar(const CBlock& block);
 void DropSidecar(const uint256& block);   // a body reset (review C-2)
 uint64_t TxProofBytes(const CTransaction& tx);
 // Peer relay of bundle proofs (doc/yugen-node.md N-D19): a "tx" message whose transaction is a Yugen

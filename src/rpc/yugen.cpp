@@ -437,7 +437,12 @@ UniValue YugenTxToJSONCore(const CTransaction& tx, const YugenTxContext& ctx)
 // The most deposit coins one call looks up (each a transaction-index read).
 static const size_t YUGEN_RPC_COIN_LOOKUPS_MAX = 64;
 
-UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain, const CBlock* blockIn)
+// Statements already computed, by (txid, height): the helper runs at most once per mined bundle
+// (bounded; cleared when full). Under cs_main.
+static std::map<std::pair<uint256, int>, std::optional<std::string>> g_statements;
+
+UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain,
+                       const std::vector<YugenProofEntry>* sidecar)
 {
     if (!tx.IsYugen()) return NullUniValue;
     YugenTxContext ctx;
@@ -456,26 +461,27 @@ UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, b
     std::string why;
     if (!yugen::DecodeBundleTransfers(tx.yugen.transfer, ts, slots, why, &raw)) return YugenTxToJSONCore(tx, ctx);
     const uint256 txid = tx.GetHash();
-    // The proofs: a mined bundle's from its block's sidecar (the stored file, else the store; they
-    // outlive the store's pruning), a pooled one's from the store.
-    std::optional<std::vector<std::vector<unsigned char>>> proofs;
-    if (height >= 0) {
-        CBlock read;
-        const CBlockIndex* bi = inActiveChain && height <= chainActive.Height() ? chainActive[height] : nullptr;
-        if (blockIn && !blockIn->vYugenProofs.empty()) {
-            read.vYugenProofs = blockIn->vYugenProofs;
-        } else if (blockIn) {
-            read.vtx = blockIn->vtx;
-            *(CBlockHeader*)&read = *(const CBlockHeader*)blockIn;
-            yugen::AttachSidecar(read);
-        } else if (bi && ReadBlockFromDisk(read, bi, params.GetConsensus())) {
-            yugen::AttachSidecar(read);
-        }
-        for (const auto& e : read.vYugenProofs)
-            if (e.txid == txid && e.proofs.size() == 2) { proofs = e.proofs; break; }
-    }
+    // The proofs: a mined bundle's from its block's sidecar (they outlive the store's pruning), a
+    // pooled one's from the store. Sizes only, unless the statement must be computed.
+    const std::vector<std::vector<unsigned char>>* proofs = nullptr;
+    std::vector<YugenProofEntry> read;
+    auto fromSidecar = [&](const std::vector<YugenProofEntry>& entries) {
+        for (const auto& e : entries)
+            if (e.txid == txid && e.proofs.size() == 2) { proofs = &e.proofs; return; }
+    };
+    if (sidecar) fromSidecar(*sidecar);
     if (proofs) ctx.proofs = std::make_pair((*proofs)[0].size(), (*proofs)[1].size());
     else ctx.proofs = yugen::GetProofSizes(txid);
+    const CBlockIndex* bi = height >= 0 && inActiveChain && height <= chainActive.Height() ? chainActive[height] : nullptr;
+    auto readSidecar = [&]() {
+        if (proofs || sidecar || !bi) return;
+        CBlock block;
+        if (!ReadBlockFromDisk(block, bi, params.GetConsensus())) return;
+        read = yugen::BlockSidecar(block);
+        fromSidecar(read);
+        if (proofs && !ctx.proofs) ctx.proofs = std::make_pair((*proofs)[0].size(), (*proofs)[1].size());
+    };
+    if (!ctx.proofs) readSidecar();
     // The applied mask of a bundle on the active chain (as yugen_getblockdata reads it), the pool
     // state's transfers of this txid taken once.
     if (height >= 0 && inActiveChain) {
@@ -491,7 +497,16 @@ UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, b
             }
             ctx.mask = mask;
             // The statement does not depend on the mask (the helper computes bstmt before applying it).
-            ctx.statement = yugen::BundleStatement(tx, height, mask, params, proofs ? &*proofs : nullptr);
+            const auto key = std::make_pair(txid, height);
+            auto c = g_statements.find(key);
+            if (c != g_statements.end()) {
+                ctx.statement = c->second;
+            } else {
+                readSidecar();
+                ctx.statement = yugen::BundleStatement(tx, height, mask, params, proofs);
+                if (g_statements.size() >= 10000) g_statements.clear();
+                g_statements.emplace(key, ctx.statement);
+            }
         }
     }
     // A bundled deposit's coins: read through the transaction index (or the mempool) only, never by a

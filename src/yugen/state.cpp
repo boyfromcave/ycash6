@@ -360,9 +360,32 @@ std::optional<std::pair<size_t, size_t>> GetProofSizes(const uint256& txid)
         if (p->size() != 2) return std::nullopt;
         return std::make_pair((*p)[0].size(), (*p)[1].size());
     }
-    auto v = GetProofs(txid);
-    if (!v || v->size() != 2) return std::nullopt;
-    return std::make_pair((*v)[0].size(), (*v)[1].size());
+    // A miss reads the file's lengths only (CompactSize(2), then each proof's CompactSize and bytes).
+    FILE* file = fsbridge::fopen(ProofPath(txid), "rb");
+    if (!file) return std::nullopt;
+    CAutoFile f(file, SER_DISK, CLIENT_VERSION);
+    try {
+        if (ReadCompactSize(f) != 2) return std::nullopt;
+        size_t a = ReadCompactSize(f);
+        if (fseek(f.Get(), (long)a, SEEK_CUR) != 0) return std::nullopt;
+        size_t b = ReadCompactSize(f);
+        if (fseek(f.Get(), 0, SEEK_END) != 0) return std::nullopt;
+        return std::make_pair(a, b);
+    } catch (const std::exception&) { return std::nullopt; }
+}
+
+std::vector<YugenProofEntry> BlockSidecar(const CBlock& block)
+{
+    if (!block.vYugenProofs.empty()) return block.vYugenProofs;
+    std::vector<YugenProofEntry> out;
+    bool any = false;
+    for (const auto& tx : block.vtx) any = any || tx.IsYugenBundle();
+    if (!any) return out;
+    CBlock copy;
+    *(CBlockHeader*)&copy = *(const CBlockHeader*)&block;
+    copy.vtx = block.vtx;
+    AttachSidecar(copy);
+    return std::move(copy.vYugenProofs);
 }
 
 static fs::path SidecarPath(const uint256& block) { return GetDataDir() / "yugen" / "proofs" / ("blk-" + block.GetHex() + ".bin"); }
@@ -940,11 +963,13 @@ std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const 
     int act = ActivationHeight(params);
     std::vector<int> heights;
     for (const auto& e : BundleAnchors(tx)) heights.push_back(ResolveAnchor(e.slot, h, act));
-    std::vector<std::vector<unsigned char>> proofs{{}, {}};
-    if (given && given->size() == 2) proofs = *given;
-    else if (auto p = GetProofs(tx.GetHash()); p && p->size() == 2) proofs = *p;
+    static const std::vector<std::vector<unsigned char>> none{{}, {}};
+    std::optional<std::vector<std::vector<unsigned char>>> stored;
+    const std::vector<std::vector<unsigned char>>* proofs = &none;
+    if (given && given->size() == 2) proofs = given;
+    else if ((stored = GetProofs(tx.GetHash())) && stored->size() == 2) proofs = &*stored;
     Pay pay;
-    auto hr = BundleHelper(tx, proofs, h, heights, applied, params, pay);
+    auto hr = BundleHelper(tx, *proofs, h, heights, applied, params, pay);
     if (hr.kind != HelperResult::OK || pay.stmt.empty()) return std::nullopt;
     return pay.stmt;
 }
