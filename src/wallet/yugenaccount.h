@@ -64,7 +64,8 @@ bool ResetChainState(std::string& err);
 //! The recovery step for a ResetChainState error, worded per cause (locked, another seed, malformed, not on disk).
 std::string RescanRecovery(const std::string& err);
 //! Balances in zatoshis: spendable (anchored, unspent), pending (found, not yet anchored, or change of a
-//! spend not yet mined), outgoing (queued payments to short addresses).
+//! spend not yet mined), outgoing (queued payments to short addresses, and the notes held by sends not yet mined:
+//! at a bundler or as a leaf in the mempool; their change returns once mined).
 struct Balances { int64_t spendable{0}, pending{0}, outgoing{0}; };
 Balances GetBalances();
 //! Note rows (z_listunspent / z_listreceivedbyaddress shape, "pool": "yugen"); `unspentOnly` drops spent

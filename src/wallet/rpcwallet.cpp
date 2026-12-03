@@ -6449,8 +6449,22 @@ private:
                                          "deposit (amount + the Yugen transfer fee %s); send an amount that leaves no change or more",
                                          FormatMoney(sum - need), FormatMoney(YUGEN_LEAF_TRANSFER_FEE)));
         if (sum < need) {
+            // beta6: coinbase coins are not deposit inputs (the selection above leaves them out); say so when
+            // they are what the source holds, rather than a bare "have 0.00".
+            std::vector<COutput> withCoinbase;
+            pwalletMain->AvailableCoins(withCoinbase, std::nullopt, minDepth_ > 0, nullptr, false, true, true, minDepth_, only);
+            CAmount coinbase = 0;
+            for (const COutput& c : withCoinbase)
+                if (c.tx->IsCoinBase()) coinbase += c.tx->vout[c.i].nValue;
             std::string m = strprintf("Insufficient funds: have %s, need %s (amount + the Yugen transfer fee %s)",
                                       FormatMoney(sum), FormatMoney(need), FormatMoney(YUGEN_LEAF_TRANSFER_FEE));
+            if (coinbase > 0 && sum + coinbase >= need)
+                m = strprintf("Coinbase outputs can't be deposited into Yugen; shield or spend them first "
+                              "(this source holds %s in coinbase outputs and %s otherwise, need %s)",
+                              FormatMoney(coinbase), FormatMoney(sum), FormatMoney(need));
+            else if (coinbase > 0)
+                m += strprintf("; coinbase outputs (%s here) can't be deposited into Yugen; shield or spend them first",
+                               FormatMoney(coinbase));
             if (!refusal.empty()) m += "; " + refusal;
             throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, m);
         }

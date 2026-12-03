@@ -764,6 +764,9 @@ Balances GetBalances()
         const int64_t v = n["amountZat"].get_int64();
         if (n["spendable"].isTrue()) r.spendable += v;
         else if (!n["pending"].isTrue()) r.pending += v;
+        // beta6: a note held by a send not yet mined (at a bundler, or its leaf in the mempool) is outgoing-pending,
+        // so an in-flight send never shows as a 0 balance with nothing pending (its change returns once mined).
+        else r.outgoing += v;
     }
     const UniValue st = ReadStore();
     const UniValue& ps = find_value(st, "pending_sends");
