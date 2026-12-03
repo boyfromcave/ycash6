@@ -19,6 +19,7 @@
 #include "primitives/transaction.h"
 #include "rpc/server.h"
 #include "yugen/state.h"
+#include "rpc/yugen_json.h"
 #include "streams.h"
 #include "sync.h"
 #include "util/system.h"
@@ -292,6 +293,7 @@ UniValue blockToJSON(const CBlock& block, const CBlockIndex* blockindex, bool tx
         {
             UniValue objTx(UniValue::VOBJ);
             TxToJSON(tx, uint256(), objTx, &prevTxs);
+            if (tx.IsYugen()) objTx.pushKV("yugen", YugenTxToJSON(tx, blockindex->nHeight, chainActive.Contains(blockindex), true));
             txs.push_back(std::move(objTx));
         }
         else

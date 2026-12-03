@@ -7,9 +7,12 @@
 #include "chainparams.h"
 #include "consensus/upgrades.h"
 #include "core_io.h"
+#include "key_io.h"
 #include "main.h"
 #include "txmempool.h"
 #include "rpc/server.h"
+#include "rpc/yugen_json.h"
+#include "script/standard.h"
 #include "sync.h"
 #include "util/strencodings.h"
 #include "yugen/state.h"
@@ -289,4 +292,175 @@ void RegisterYugenRPCCommands(CRPCTable &tableRPC)
 {
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++)
         tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
+}
+
+// ---- The `yugen` object of a verbose transaction (doc/yugen-node.md, Y-RPC-TX) ----
+// The same fields as the explorer's decoder (Inzyght src/yugen/YugenDecode.h) and kogany's
+// (kogany-rpc yugen_json.rs); the shared vector is src/test/data/yugen_rpc_decode.json.
+
+static const char* YugenTransferKind(const yugen::Transfer& t)
+{
+    if (t.flags & (yugen::CANARY | yugen::CANARY_A | yugen::CANARY_B)) return "canary";
+    return t.valueBalance < 0 ? "deposit" : t.valueBalance > 0 ? "withdrawal" : "transfer";
+}
+
+// One transfer's own fields (§7.1). `anchorHeight` -1: unknown (null).
+static void PushYugenTransfer(UniValue& o, const yugen::Transfer& t, int anchorHeight)
+{
+    o.pushKV("fee_class", (int)t.feeClass);
+    o.pushKV("fee_zat", (int64_t)t.Fee());
+    o.pushKV("value_balance_zat", t.valueBalance);
+    // What crosses the pool's edge, where public: a deposit's credit to the pool (its transparent
+    // value less the fee), a withdrawal's payout; null for a shielded transfer.
+    if (t.valueBalance < 0) o.pushKV("amount_zat", -t.valueBalance - (int64_t)t.Fee());
+    else if (t.valueBalance > 0) o.pushKV("amount_zat", t.valueBalance);
+    else o.pushKV("amount_zat", NullUniValue);
+    o.pushKV("scheme", (t.flags & yugen::SCHEME2) ? "FN-DSA-512" : "SLH-DSA-SHA2-128s");
+    UniValue nfs(UniValue::VARR);
+    for (const auto& nf : t.nf) nfs.push_back(HexStr(nf.begin(), nf.end()));
+    o.pushKV("nullifiers", nfs);
+    o.pushKV("anchor_slot", (int)t.anchorSlot);
+    o.pushKV("anchor_height", anchorHeight >= 0 ? UniValue(anchorHeight) : NullUniValue);
+    int packages = 0, memos = 0;
+    for (int j = 0; j < 2; j++) {
+        if (!(t.flags & (j == 0 ? yugen::PKG1 : yugen::PKG2))) continue;
+        packages++;
+        if (t.flags & (j == 0 ? yugen::PKG1_MEMO : yugen::PKG2_MEMO)) memos++;
+    }
+    o.pushKV("packages", packages);
+    o.pushKV("memos", memos);
+}
+
+static std::string YugenScriptAddress(const CScript& script)
+{
+    txnouttype type;
+    std::vector<CTxDestination> dests;
+    int nRequired;
+    if (!ExtractDestinations(script, type, dests, nRequired) || dests.size() != 1) return "";
+    return KeyIO(Params()).EncodeDestination(dests[0]);
+}
+
+UniValue YugenTxToJSON(const CTransaction& tx, int height, bool inActiveChain, bool chain)
+{
+    if (!tx.IsYugen()) return NullUniValue;
+    LOCK(cs_main);
+    const CChainParams& params = Params();
+    const int act = params.GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight;
+    // The height anchors resolve at: the block's, or for a pooled transaction the next block's.
+    int at = -1;
+    if (chain && act != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        at = height >= 0 ? height : chainActive.Height() + 1;
+    auto anchor = [&](uint8_t slot) { return at >= 0 ? yugen::ResolveAnchor(slot, at, act) : -1; };
+    const uint64_t txBytes = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION);
+    const auto& b = tx.yugen.transfer;
+    UniValue o(UniValue::VOBJ);
+
+    if (!tx.IsYugenBundle()) {
+        std::string why;
+        auto t = yugen::Decode(b, why);
+        if (!t) {
+            o.pushKV("kind", "invalid");
+            o.pushKV("reason", why);
+            o.pushKV("field_bytes", (int64_t)b.size());
+            return o;
+        }
+        o.pushKV("kind", std::string("leaf-") + YugenTransferKind(*t));
+        o.pushKV("field_bytes", (int64_t)b.size());
+        PushYugenTransfer(o, *t, anchor(t->anchorSlot));
+        o.pushKV("proof_a_bytes", (int64_t)tx.yugen.proofA.size());
+        o.pushKV("proof_b_bytes", (int64_t)tx.yugen.proofB.size());
+        o.pushKV("weight", (int64_t)txBytes);   // a leaf's proofs travel inline
+        return o;
+    }
+
+    std::vector<yugen::Transfer> ts;
+    std::vector<uint8_t> slots;
+    std::vector<std::vector<unsigned char>> raw;
+    std::string why;
+    if (!yugen::DecodeBundleTransfers(b, ts, slots, why, &raw)) {
+        o.pushKV("kind", "invalid");
+        o.pushKV("reason", why);
+        o.pushKV("field_bytes", (int64_t)b.size());
+        return o;
+    }
+    // The applied mask of a bundle on the active chain (as yugen_getblockdata reads it).
+    std::vector<bool> applied;
+    if (chain && height >= 0 && inActiveChain) {
+        const auto& st = yugen::Current(params);
+        auto it = st.blocks.find(height);
+        if (it != st.blocks.end()) {
+            applied.assign(ts.size(), false);
+            for (size_t k = 0; k < ts.size(); k++)
+                for (const auto& e : it->second.transfers)
+                    if (e.first == tx.GetHash() && e.second == raw[k]) { applied[k] = true; break; }
+        }
+    }
+    const bool known = !applied.empty();
+    o.pushKV("kind", "bundle");
+    o.pushKV("field_bytes", (int64_t)b.size());
+    std::optional<std::string> stmt;
+    if (known) stmt = yugen::BundleStatement(tx, height, applied, params);
+    o.pushKV("statement", stmt ? UniValue(*stmt) : NullUniValue);
+    o.pushKV("anchors", (int64_t)slots.size());
+    const size_t po = 2 + 129 * slots.size();
+    o.pushKV("payees", (int64_t)(b[po] | (b[po + 1] << 8)));
+    o.pushKV("transfers", (int64_t)ts.size());
+    int64_t fee = 0, skipped = 0, napplied = 0;
+    KeyIO keyIO(params);
+    UniValue recs(UniValue::VARR);
+    for (size_t k = 0; k < ts.size(); k++) {
+        const auto& t = ts[k];
+        UniValue r(UniValue::VOBJ);
+        r.pushKV("index", (int64_t)k);
+        r.pushKV("kind", YugenTransferKind(t));
+        r.pushKV("applied", known ? UniValue((bool)applied[k]) : NullUniValue);
+        PushYugenTransfer(r, t, anchor(t.anchorSlot));
+        if (!known || applied[k]) { fee += (int64_t)t.Fee(); napplied++; } else skipped += (int64_t)t.Fee();
+        UniValue outs(UniValue::VARR);
+        for (const auto& out : t.vout) {
+            UniValue e(UniValue::VOBJ);
+            e.pushKV("value_zat", (int64_t)out.value);
+            e.pushKV("script", HexStr(out.script.begin(), out.script.end()));
+            std::string a = YugenScriptAddress(CScript(out.script.begin(), out.script.end()));
+            e.pushKV("address", a.empty() ? NullUniValue : UniValue(a));
+            outs.push_back(e);
+        }
+        r.pushKV("outputs", outs);
+        UniValue ins(UniValue::VARR);
+        for (const auto& in : t.vin) {
+            uint256 prev;
+            std::copy(in.txid.begin(), in.txid.end(), prev.begin());
+            UniValue e(UniValue::VOBJ);
+            e.pushKV("txid", prev.GetHex());
+            e.pushKV("vout", (int64_t)in.index);
+            e.pushKV("scriptsig_bytes", (int64_t)in.scriptSig.size());
+            UniValue addr = NullUniValue, value = NullUniValue;
+            CTransaction ptx;
+            uint256 pblock;
+            if (chain && GetTransaction(prev, ptx, params.GetConsensus(), pblock, true) && in.index < ptx.vout.size()) {
+                value = UniValue(ptx.vout[in.index].nValue);
+                std::string a = YugenScriptAddress(ptx.vout[in.index].scriptPubKey);
+                if (!a.empty()) addr = UniValue(a);
+            }
+            e.pushKV("address", addr);
+            e.pushKV("value_zat", value);
+            ins.push_back(e);
+        }
+        r.pushKV("inputs", ins);
+        recs.push_back(r);
+    }
+    o.pushKV("applied", known ? UniValue(napplied) : NullUniValue);
+    o.pushKV("fee_zat", fee);
+    o.pushKV("skipped_fee_zat", known ? UniValue(skipped) : NullUniValue);
+    o.pushKV("proof_hash_a", HexStr(b.end() - 64, b.end() - 32));
+    o.pushKV("proof_hash_b", HexStr(b.end() - 32, b.end()));
+    std::optional<std::vector<std::vector<unsigned char>>> proofs;
+    if (chain) proofs = yugen::GetProofs(tx.GetHash());
+    const bool held = proofs && proofs->size() == 2;
+    o.pushKV("proof_a_bytes", held ? UniValue((int64_t)(*proofs)[0].size()) : NullUniValue);
+    o.pushKV("proof_b_bytes", held ? UniValue((int64_t)(*proofs)[1].size()) : NullUniValue);
+    // W5's weight of the bundle: its bytes and its two sidecar proofs (null while the proofs are not held).
+    o.pushKV("weight", held ? UniValue((int64_t)(txBytes + (*proofs)[0].size() + (*proofs)[1].size())) : NullUniValue);
+    o.pushKV("records", recs);
+    return o;
 }

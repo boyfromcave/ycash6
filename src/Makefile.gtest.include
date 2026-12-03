@@ -52,6 +52,7 @@ ycash_gtest_SOURCES = \
 	gtest/test_txid.cpp \
 	gtest/test_upgrades.cpp \
 	gtest/test_yugen.cpp \
+	gtest/test_yugen_rpc.cpp \
 	gtest/test_util_string.cpp \
 	gtest/test_validation.cpp \
 	gtest/test_valuepools.cpp \
@@ -110,3 +111,6 @@ ycash-gtest_check: ycash-gtest FORCE
 
 ycash-gtest-expected-failures: ycash-gtest FORCE
 	./ycash-gtest --gtest_filter=*DISABLED_* --gtest_also_run_disabled_tests
+
+# The shared Yugen RPC vector (gtest/test_yugen_rpc.cpp) is generated from test/data/ like test_bitcoin's.
+gtest/ycash_gtest-test_yugen_rpc.$(OBJEXT): test/data/yugen_rpc_decode.json.h
