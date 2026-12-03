@@ -551,7 +551,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenprover=<path>", "Yugen: the wallet prover binary (yewd-yugen, run as `prove a|b`) the builder uses");
         strUsage += HelpMessageOpt("-yugenbundler=<url>[,<url>...]", "Yugen: bundlers z_sendmany hands a deposit to first (doc/yugen-bundler-first.md), tried in order; https://, or http:// to a loopback address; unset: the deposit is broadcast as a leaf");
         strUsage += HelpMessageOpt("-yugenbundlerwait=<n>", "Yugen: blocks to wait for a bundler-accepted deposit to be mined before it is broadcast as a leaf (default: 8)");
-        strUsage += HelpMessageOpt("-yugenhosts=<host:port,host:port>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8)");
+        strUsage += HelpMessageOpt("-yugenhosts=<url,url>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8), each https://host[:port] (a public host), or http://host[:port] or host:port (a local test host); the short address commits to one spelling per host (https://host, :port only when not 443; plain HTTP as host:port; lowercase)");
         strUsage += HelpMessageOpt("-yugenwallet=<path>", "Yugen: the wallet engine (yewd-yugen) of the wallet's Yugen account (default: -yugenprover)");
         strUsage += HelpMessageOpt("-yugensyncdelay=<n>", "Yugen: the largest random delay in seconds after a 16-block boundary before the account's scheduled host sync (default: 60)");
         strUsage += HelpMessageOpt("-yugenprovetimeout=<n>", "Yugen: seconds before a z_sendmany build and prove is abandoned (default: 1800)");
@@ -922,6 +922,9 @@ void ThreadImport(std::vector<fs::path> vImportFiles, const CChainParams& chainp
             LoadExternalBlockFile(chainparams, file, &pos);
             nFile++;
         }
+        // Write the reindexed block index before the flag goes: a node stopped hard between the two
+        // would otherwise restart with no reindex to resume and an empty block index.
+        FlushStateToDisk();
         pblocktree->WriteReindexing(false);
         fReindex = false;
         nSizeReindexed = 0;
