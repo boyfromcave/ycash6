@@ -24,13 +24,19 @@ transfer hash the helper reports, and signed with the key of a P2PKH coin of nod
 - node 1 runs -insightexplorer: its address index debits the deposited coin's address and credits the
   record outputs' addresses (getaddressbalance), and a disconnect undoes both;
 - node 1, restarted without its Yugen state file, replays the chain (the applied masks come from
-  the block undo data) to the same pool state.
+  the block undo data) to the same pool state;
+- node 0's wallet reads the bundle's records (doc/yugen-bundler-first.md, "Wallet"): the deposited coin
+  is spent and the change and the withdrawal are its coins; a disconnect gives the coin back and
+  removes them, a reconnect and a restart (the view kept in wallet.dat) show them again, and the
+  change is spent by a transaction the wallet signs;
+- yugen_checktransfer's shared refusal codes for what needs no leaf proofs: `malformed`.
 """
 
 import hashlib
 import json
 import os
 import struct
+import time
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.util import assert_equal, start_node, stop_node, connect_nodes_bi, sync_blocks, sync_mempools
@@ -38,6 +44,17 @@ from test_framework.vault import ecdsa_sign_der
 from test_framework.yellowback_model import base58check_decode
 
 from yugen_bundle import ACT, ARGS, YUGEN_BRANCH_ID, YugenBundleTest, bundle_tx, compact
+
+
+def wallet_coins(node, want=None):
+    """The wallet's unspent transparent coins {(txid, n): amount}; with `want`, polled until want(coins) holds
+    (the wallet reads a block on its notifier thread) or 20 s pass."""
+    for _ in range(80):
+        coins = {(u['txid'], u['vout']): u['amount'] for u in node.listunspent(0)}
+        if want is None or want(coins):
+            break
+        time.sleep(0.25)
+    return coins
 
 COIN = 100000000
 FEE = 100000   # fee class 0 (BASE_FEE), no LEAFFEE in a bundle
@@ -232,6 +249,19 @@ class YugenBundleVbTest(YugenBundleTest):
         assert_equal(n1.yugen_getinfo()['pool_balance_zat'], after)
         assert_equal(n1.yugen_getinfo()['root'], n0.yugen_getinfo()['root'])
         self.check('deposit and withdrawal applied: coin spent, outputs 0 and 1 created on both nodes', True)
+        mined = lambda u: (coin[0], coin[1]) not in u and (txid, 0) in u and (txid, 1) in u
+        u = wallet_coins(n0, mined)
+        self.check('wallet: the deposited coin spent, the change and the withdrawal its coins', mined(u), str(u))
+        self.check('wallet: the bundle is a wallet transaction', n0.gettransaction(txid)['txid'] == txid)
+
+        # yugen_checktransfer: refusals carry the shared codes (`<code>: <reason>`).
+        for hexed, want in (('00', 'malformed: TX decode failed'), (bundle_tx(b), 'malformed: not a Yugen leaf transaction')):
+            try:
+                n0.yugen_checktransfer({'tx': hexed, 'route': 'deposit'})
+                got = None
+            except JSONRPCException as e:
+                got = (e.error['code'], e.error['message'])
+            self.check('checktransfer refusal code: ' + want, got == (-26, want), str(got))
         self.check_yugen_object(n1, tip, txid, coin, change_addr, payee_addr, pa, pb)
         # The address index (node 1, -insightexplorer) sees the bundle's coin movements.
         got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr), self.balance(n1, payee_addr))
@@ -254,6 +284,8 @@ class YugenBundleVbTest(YugenBundleTest):
         sync_blocks([n0, n1])
         assert n1.gettxout(txid, 1) is None and n1.getrawtransaction(spend, 1)['confirmations'] == 1
         self.check('the withdrawal output is spent by an ordinary transaction', True)
+        u = wallet_coins(n0, lambda u: (txid, 1) not in u)
+        self.check('wallet: the withdrawal output spent', (txid, 1) not in u and (txid, 0) in u, str(u))
 
         # B9: disconnecting the bundle's block restores the coin and removes the outputs.
         n0.invalidateblock(tip)
@@ -268,11 +300,17 @@ class YugenBundleVbTest(YugenBundleTest):
         restored = n0.gettxout(coin[0], coin[1], True)
         self.check('disconnect: the deposited coin is back', restored is not None, str(restored))
         self.check('disconnect: the outputs are gone', n0.gettxout(txid, 0, False) is None)
+        back = lambda u: (coin[0], coin[1]) in u and (txid, 0) not in u
+        u = wallet_coins(n0, back)
+        self.check('wallet after a disconnect: the coin back, the change gone', back(u), str(u))
         assert_equal(n0.yugen_getinfo()['pool_balance_zat'], before)
         n0.reconsiderblock(tip)
         sync_blocks([n0, n1])
         self.check('reconnect: the outputs are back', n0.gettxout(txid, 0) is not None and n0.gettxout(coin[0], coin[1]) is None)
         assert_equal(n0.yugen_getinfo()['pool_balance_zat'], n1.yugen_getinfo()['pool_balance_zat'])
+        again = lambda u: (coin[0], coin[1]) not in u and (txid, 0) in u
+        u = wallet_coins(n0, again)
+        self.check('wallet after a reconnect: the coin spent, the change back', again(u), str(u))
 
         # Node 1's address index: a disconnect of the bundle's block undoes the bundle's entries.
         n1.invalidateblock(tip)
@@ -294,6 +332,20 @@ class YugenBundleVbTest(YugenBundleTest):
         self.check('replay without the state file: the same pool state',
                    (again['pool_balance_zat'], again['root'], again['tree_size']) ==
                    (info['pool_balance_zat'], info['root'], info['tree_size']), str((info, again)))
+
+        # Node 0's wallet keeps the bundle's record view across a restart, and its change is spendable.
+        stop_node(n0, 0)
+        self.nodes[0] = n0 = start_node(0, self.options.tmpdir, ARGS)
+        connect_nodes_bi(self.nodes, 0, 1)
+        u = wallet_coins(n0)
+        self.check('wallet after a restart: the coin spent, the change its coin', again(u), str(u))
+        raw = n0.createrawtransaction([{'txid': txid, 'vout': 0}], {n0.getnewaddress(): 0.4999})
+        signed = n0.signrawtransaction(raw)
+        self.check('wallet: the change is signed from the wallet alone', signed['complete'], str(signed))
+        spend = n0.sendrawtransaction(signed['hex'])
+        n0.generate(1)
+        u = wallet_coins(n0, lambda u: (txid, 0) not in u)
+        self.check('wallet: the change spent', (txid, 0) not in u and n0.gettransaction(spend)['confirmations'] == 1, str(u))
 
         failed = [n for n, ok in self.results if not ok]
         assert not failed, 'failed: %s' % failed

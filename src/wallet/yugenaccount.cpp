@@ -3,6 +3,9 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 #include "wallet/yugenaccount.h"
+#include "clientversion.h"
+#include "undo.h"
+#include "yugen/state.h"
 #include "yugen/spawn.h"
 
 #include "chainparams.h"
@@ -455,6 +458,7 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
         argv.push_back("-rpccookiefile=" + c.string());
     }
     if (!GetArg("-yugenhosts", "").empty()) argv.push_back("-yugenhosts=" + GetArg("-yugenhosts", ""));
+    if (mapArgs.count("-yugenbundlerwait")) argv.push_back(strprintf("-yugenbundlerwait=%d", GetArg("-yugenbundlerwait", 8)));
     // N-A5: the seed lives in wallet.dat only; the engine gets it per call on fd 3, never argv, env or a file.
     CKeyingMaterial seed;
     try {
@@ -888,6 +892,83 @@ void ThreadScheduledSync()
     } catch (const boost::thread_interrupted&) {
         throw;
     }
+}
+
+// --- Bundle records (the record view) -----------------------------------------------------------------------
+
+void SetRecordView(CTransaction& tx, const std::vector<bool>& applied)
+{
+    if (!tx.IsYugenBundle() || applied.size() != tx.GetYugenTransfers().size()) return;
+    std::vector<CTxIn> vin;
+    for (const COutPoint& p : yugen::RecordPrevouts(tx, applied)) vin.push_back(CTxIn(p, CScript(), CTxIn::SEQUENCE_FINAL));
+    std::vector<CTxOut> vout = yugen::RecordOutputs(tx, applied);
+    for (CTxOut& o : vout)
+        if (o.IsNull()) o = CTxOut(0, CScript());
+    // vin and vout only: the txid (wtxid) is the bundle's, as CTransaction::operator= assigns them.
+    *const_cast<std::vector<CTxIn>*>(&tx.vin) = vin;
+    *const_cast<std::vector<CTxOut>*>(&tx.vout) = vout;
+}
+
+void ClearRecordView(CTransaction& tx)
+{
+    if (!tx.IsYugenBundle()) return;
+    *const_cast<std::vector<CTxIn>*>(&tx.vin) = std::vector<CTxIn>();
+    *const_cast<std::vector<CTxOut>*>(&tx.vout) = std::vector<CTxOut>();
+}
+
+bool HasRecordView(const CTransaction& tx)
+{
+    return tx.IsYugenBundle() && !(tx.vin.empty() && tx.vout.empty());
+}
+
+std::string RecordViewHex(const CTransaction& tx)
+{
+    if (!HasRecordView(tx)) return "";
+    CDataStream ss(SER_DISK, CLIENT_VERSION);
+    ss << tx.vin << tx.vout;
+    return HexStr(ss.begin(), ss.end());
+}
+
+bool LoadRecordView(CTransaction& tx, const std::string& hex)
+{
+    if (!tx.IsYugenBundle() || !IsHex(hex)) return false;
+    const std::vector<unsigned char> b = ParseHex(hex);
+    std::vector<CTxIn> vin;
+    std::vector<CTxOut> vout;
+    try {
+        CDataStream ss(b, SER_DISK, CLIENT_VERSION);
+        ss >> vin >> vout;
+        if (!ss.empty()) return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+    *const_cast<std::vector<CTxIn>*>(&tx.vin) = vin;
+    *const_cast<std::vector<CTxOut>*>(&tx.vout) = vout;
+    return true;
+}
+
+CTransaction MinedRecordView(const CTransaction& tx, const CBlock* pblock)
+{
+    CTransaction view(tx);
+    if (!tx.IsYugenBundle() || !pblock) return view;
+    size_t i = 0;
+    while (i < pblock->vtx.size() && pblock->vtx[i].GetHash() != tx.GetHash()) i++;
+    if (i == 0 || i == pblock->vtx.size()) return view;
+    std::vector<bool> mask;
+    {
+        LOCK(cs_main);
+        auto mi = mapBlockIndex.find(pblock->GetHash());
+        CBlockUndo undo;
+        if (mi == mapBlockIndex.end() || !mi->second || !mi->second->pprev || !ReadBlockUndo(undo, mi->second) ||
+            undo.vtxundo.size() < i) {
+            LogPrintf("Yugen wallet: no undo data for bundle %s in block %s; its records are not read\n",
+                      tx.GetHash().ToString(), pblock->GetHash().ToString());
+            return view;
+        }
+        mask = yugen::UndoMask(undo.vtxundo[i - 1]);
+    }
+    SetRecordView(view, mask);
+    return view;
 }
 
 } // namespace yugenwallet

@@ -17,6 +17,11 @@ yewd-yugen = { path = "deps/clones/yew/yewd/yugen/wallet", default-features = fa
 serde_json = "1"
 hex = "0.4"
 getrandom = "0.2"
+base64 = "0.22"
+# The bundler route (doc/yugen-bundler-first.md rule 4): HTTPS to a bundler, ring as the crypto
+# provider (no cmake/aws-lc), the Mozilla root set compiled in (no platform verifier).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 # yugen-ref names yugen-falcon by its public git URL; the build takes the pinned checkout (offline).
 [patch."https://github.com/boyfromcave/yugen-falcon.git"]

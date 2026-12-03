@@ -311,6 +311,8 @@ static const CRPCConvertTable rpcCvtTable =
     { "gettransferstatus",           {{s}, {}} },
     { "submittransfer",              {{o}, {}} },
     { "submitbundle",                {{o}, {}} },
+    { "yugen_checktransfer",         {{o}, {}} },
+    { "yugen_depositstatus",         {{}, {s}} },
     // end yugen
 };
 

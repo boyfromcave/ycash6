@@ -2935,3 +2935,187 @@ TEST(Yugen, StaleStateFileIsToldApart) {
     EXPECT_TRUE(fs::exists(path.string() + ".stale"));
     EXPECT_FALSE(yugen::StaleStateFile().has_value());
 }
+
+// doc/yugen-bundler-first.md rule 6: the wallet signs a deposit's inputs over dep_sighash (§15.5,
+// yugen::SignDepositInputs) and yugen_checktransfer's route "deposit" verifies them with the consensus
+// DepositSignatureChecker (yugen::CheckDepositInputs): a round trip, and each refusal it gives.
+#include "keystore.h"
+#include "policy/policy.h"
+#include "script/sign.h"
+#include "script/standard.h"
+#include "yugen/state.h"
+TEST(Yugen, DepositSighashSigningRoundTrip) {
+    SelectParams(CBaseChainParams::REGTEST);
+    const CChainParams& params = Params();
+    const int h = 100;
+    const uint32_t branchId = CurrentEpochBranchId(h, params.GetConsensus());
+    CBasicKeyStore ks;
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    ASSERT_TRUE(ks.AddKey(key));
+    const CScript spk = GetScriptForDestination(key.GetPubKey().GetID());
+    const CAmount d = 5 * COIN, change = COIN;
+    CCoinsViewDummy base;
+    CCoinsViewCache view(&base);
+    const uint256 prev = uint256S("0b");
+    auto putCoin = [&](CAmount v, bool coinbase) {
+        CCoinsModifier c = view.ModifyCoins(prev);
+        c->vout.assign(1, CTxOut(v, spk));
+        c->nHeight = 1;
+        c->fCoinBase = coinbase;
+    };
+    putCoin(d + change, false);
+    std::array<uint8_t, 48> th;
+    th.fill(0x5a);
+    auto signedTx = [&](const std::array<uint8_t, 48>& signTh, CAmount coinValue) {
+        CMutableTransaction m = LeafWithVb(-d, {change});
+        m.vin.assign(1, CTxIn(COutPoint(prev, 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        EXPECT_TRUE(yugen::SignDepositInputs(ks, m, {CTxOut(coinValue, spk)}, signTh, branchId, params, STANDARD_SCRIPT_VERIFY_FLAGS));
+        return CTransaction(m);
+    };
+    auto check = [&](const CTransaction& tx, const std::array<uint8_t, 48>& checkTh) {
+        CValidationState st;
+        return yugen::CheckDepositInputs(tx, view, checkTh, h, params, st) ? std::string("ok") : st.GetRejectReason();
+    };
+    const CTransaction good = signedTx(th, d + change);
+    EXPECT_EQ(check(good, th), "ok");
+    // Another transfer hash (a signature for some other transfer): the script fails.
+    std::array<uint8_t, 48> other = th;
+    other[0] ^= 1;
+    EXPECT_EQ(check(good, other), "bad-yugen-bundle-deposit-script");
+    // Signed for another amount (dep_sighash commits to it).
+    EXPECT_EQ(check(signedTx(th, d + change + 1), th), "bad-yugen-bundle-deposit-script");
+    // A ZIP-243 signature is not a §15.5 one: the leaf signer's output fails the deposit rule.
+    {
+        CMutableTransaction m = LeafWithVb(-d, {change});
+        m.vin.assign(1, CTxIn(COutPoint(prev, 0), CScript(), CTxIn::SEQUENCE_FINAL));
+        const CTransaction c(m);
+        const PrecomputedTransactionData txdata(c, {CTxOut(d + change, spk)});
+        SignatureData sd;
+        ASSERT_TRUE(ProduceSignature(TransactionSignatureCreator(&ks, &c, txdata, 0, d + change, SIGHASH_ALL), spk, sd, branchId));
+        UpdateTransaction(m, 0, sd);
+        EXPECT_EQ(check(CTransaction(m), th), "bad-yugen-bundle-deposit-script");
+    }
+    // SPEC-220: the coin pays the deposit and the change exactly.
+    putCoin(d + change + 1, false);
+    EXPECT_EQ(check(signedTx(th, d + change + 1), th), "bad-yugen-bundle-deposit-balance");
+    // N-D13: no coinbase coin in a bundle.
+    putCoin(d + change, true);
+    EXPECT_EQ(check(signedTx(th, d + change), th), "bad-yugen-bundle-deposit-coin");
+    // A spent (absent) coin.
+    {
+        CCoinsModifier c = view.ModifyCoins(prev);
+        c->Spend(0);
+    }
+    EXPECT_EQ(check(good, th), "bad-txns-inputs-spent");
+}
+
+// doc/yugen-bundler-first.md, "Wallet": the wallet holds a mined bundle as its record view (its applied records'
+// prevouts as vin, the record outputs at the bundle's txid as vout), keeps it in mapValue["yugenview"], and
+// writes the bundle to wallet.dat as mined.
+#include "wallet/wallet.h"
+#include "wallet/yugenaccount.h"
+TEST(Yugen, WalletBundleRecordView) {
+    YugenChain c("accept");
+    VbBundle vb;
+    CMutableTransaction fund;
+    fund.vout.assign(1, CTxOut(vb.coinValue, vb.Spk()));
+    const CTransaction fundTx(fund);
+    vb.coin = COutPoint(fundTx.GetHash(), 0);
+    const CTransaction bundle = vb.Tx(c.h0);
+    ASSERT_TRUE(bundle.IsYugenBundle());
+    ASSERT_TRUE(bundle.vin.empty() && bundle.vout.empty());
+
+    // Both records applied: the deposit's coin is spent, the change (0) and the withdrawal (1) are created.
+    CTransaction view(bundle);
+    yugenwallet::SetRecordView(view, {true, true});
+    EXPECT_EQ(view.GetHash(), bundle.GetHash());
+    ASSERT_EQ(view.vin.size(), 1u);
+    EXPECT_EQ(view.vin[0].prevout, vb.coin);
+    ASSERT_EQ(view.vout.size(), 2u);
+    EXPECT_EQ(view.vout[0], CTxOut(vb.change, vb.Spk()));
+    EXPECT_EQ(view.vout[1], CTxOut(vb.withdrawal, vb.Spk()));
+    EXPECT_TRUE(yugenwallet::HasRecordView(view));
+    // The deposit skipped: nothing spent, its change a zero placeholder (the withdrawal keeps index 1).
+    {
+        CTransaction skipped(bundle);
+        yugenwallet::SetRecordView(skipped, {false, true});
+        EXPECT_TRUE(skipped.vin.empty());
+        ASSERT_EQ(skipped.vout.size(), 2u);
+        EXPECT_EQ(skipped.vout[0], CTxOut(0, CScript()));
+        EXPECT_EQ(skipped.vout[1].nValue, vb.withdrawal);
+        // A mask that does not fit the bundle changes nothing.
+        CTransaction odd(bundle);
+        yugenwallet::SetRecordView(odd, {true});
+        EXPECT_FALSE(yugenwallet::HasRecordView(odd));
+    }
+    // The mapValue form round-trips; clearing gives the bundle as mined.
+    {
+        CTransaction back(bundle);
+        ASSERT_TRUE(yugenwallet::LoadRecordView(back, yugenwallet::RecordViewHex(view)));
+        EXPECT_TRUE(back.vin == view.vin && back.vout == view.vout);
+        EXPECT_FALSE(yugenwallet::LoadRecordView(back, "zz"));
+        yugenwallet::ClearRecordView(back);
+        EXPECT_FALSE(yugenwallet::HasRecordView(back));
+        EXPECT_EQ(yugenwallet::RecordViewHex(back), "");
+    }
+
+    CWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    ASSERT_TRUE(wallet.AddKey(vb.key));
+    CWalletTx wtx(&wallet, view);
+    wtx.mapValue["yugenview"] = yugenwallet::RecordViewHex(view);
+    // wallet.dat: the bundle as mined (its txid reads back), the view restored from mapValue.
+    {
+        CDataStream ss(SER_DISK, CLIENT_VERSION);
+        ss << wtx;
+        CDataStream bare(ss);
+        CMerkleTx asMined;
+        bare >> asMined;
+        EXPECT_EQ(asMined.GetHash(), bundle.GetHash());
+        EXPECT_TRUE(asMined.vin.empty() && asMined.vout.empty());
+        CWalletTx loaded;
+        ss >> loaded;
+        EXPECT_EQ(loaded.GetHash(), bundle.GetHash());
+        EXPECT_TRUE(loaded.vin == view.vin && loaded.vout == view.vout);
+    }
+    // The wallet: the deposited coin spent, the record outputs its own.
+    wallet.LoadWalletTx(CWalletTx(&wallet, fundTx));
+    EXPECT_FALSE(wallet.IsSpent(fundTx.GetHash(), 0, std::nullopt));
+    wallet.LoadWalletTx(wtx);
+    EXPECT_TRUE(wallet.IsSpent(fundTx.GetHash(), 0, std::nullopt));
+    EXPECT_TRUE(wallet.IsFromMe(wtx));
+    EXPECT_EQ(wallet.GetDebit(wtx, ISMINE_ALL), vb.coinValue);
+    EXPECT_EQ(wallet.GetCredit(wtx, ISMINE_ALL), vb.change + vb.withdrawal);
+    EXPECT_FALSE(wallet.IsSpent(bundle.GetHash(), 0, std::nullopt));
+}
+
+// The shared refusal codes of yugen_checktransfer (doc/yugen-bundler-first.md; kogany refusal_code).
+std::string YugenRefusalCode(const std::string& reason);
+TEST(Yugen, CheckTransferRefusalCodes) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"bad-yugen-tx-before-activation", "not-active"},
+        {"yugen-verifier-failed", "node-fault"},
+        {"yugen-state-unavailable", "node-fault"},
+        {"not-a-deposit", "wrong-route"},
+        {"bad-yugen-leaf-without-leaffee", "wrong-route"},
+        {"bad-yugen-transfer-fee-class", "fee-too-low"},
+        {"bad-yugen-anchor", "anchor-window"},
+        {"tx-expiring-soon", "anchor-window"},
+        {"bad-yugen-nullifier-spent", "spent"},
+        {"bad-yugen-bundle-deposit-missing", "spent"},
+        {"bad-yugen-nullifier-in-mempool", "conflict"},
+        {"bad-yugen-bundle-deposit-in-mempool", "conflict"},
+        {"txn-already-in-mempool", "duplicate"},
+        {"bad-yugen-proof", "bad-proof"},
+        {"bad-yugen-bundle-deposit-unconfirmed", "deposit-unconfirmed"},
+        {"bad-yugen-bundle-deposit-coin", "deposit-coin"},
+        {"bad-yugen-bundle-deposit-script", "deposit-script"},
+        {"bad-yugen-bundle-deposit-balance", "deposit-balance"},
+        {"bad-yugen-value-cap", "capacity"},
+        {"bad-yugen-tree-full", "capacity"},
+        {"TX decode failed", "malformed"},
+        {"bad-yugen-turnstile", "malformed"},
+        {"", "malformed"},
+    };
+    for (const auto& [reason, code] : cases) EXPECT_EQ(YugenRefusalCode(reason), code) << reason;
+}

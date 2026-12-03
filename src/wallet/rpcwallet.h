@@ -14,6 +14,12 @@ class CRPCTable;
 
 void RegisterWalletRPCCommands(CRPCTable &tableRPC);
 
+/** doc/yugen-bundler-first.md "Deposit tracking": follows the bundled Yugen deposits after their z_sendmany operation
+ *  ended (the block, the capacity resubmission, the leaf fallback); records in <datadir>/yugen-deposits.json. */
+void ThreadYugenDeposits();
+/** Reads <datadir>/yugen-deposits.json (if any) and locks the open deposits' coins again; true if one is open. */
+bool YugenDepositsInit();
+
 /**
  * Refuse (RPC_INVALID_ADDRESS_OR_KEY) a payment to a post-quantum destination (sq…/tq…/rq…, D-Q-20) that the
  * next block could not accept as standard: a TX_PQPKH output before UPGRADE_VAULT is active at the next block,

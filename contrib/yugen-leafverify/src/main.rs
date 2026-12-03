@@ -9,6 +9,11 @@
 //!   yugen-leafverify root <commitments file> -> "<size> <root hex>": the note-tree root (§6, T1)
 //!                                               with cm* at leaf 0 (§13.2), then each line's cm
 //!   yugen-leafverify regroot                 -> the empty exit-registry root (§13.1.4)
+//!   yugen-leafverify transferhash <request.json> -> the §7.3 transfer hash (hex48) of the request's
+//!                                               transfer under its context (the `verify` request,
+//!                                               proofs not needed; exit 10 if it does not decode):
+//!                                               what a deposit's inputs sign under §15.5 (dep_sighash),
+//!                                               for ycashd's yugen_checktransfer (doc/yugen-bundler-first.md)
 //!   yugen-leafverify bundle <request.json>   -> "ACCEPT <json>" | "REJECT {"proofs_bound":b,"reason":r}"
 //!                                               (exit 10): §15.6 B1, B3 to B5
 //!                                               (and the B8 pay of the applied mask); B2's chain
@@ -58,6 +63,20 @@ fn fail<T>(r: Result<T, String>) -> Result<T, String> { r.map_err(|e| format!("F
 /// The exit code of a helper run whose result is `r` (see the module comment).
 const EXIT_REJECT: i32 = 10;
 const EXIT_FAIL: i32 = 3;
+
+fn transfer_hash_of(req: &Value) -> Result<[u8; 48], String> {
+    let t = Transfer::decode(&fail(bytes(req, "transfer"))?).map_err(|e| format!("decode {e:?}"))?;
+    let num = |k: &str| fail(req[k].as_u64().ok_or(k.to_string()));
+    let ctx = TxContext {
+        branch_id: num("branch_id")? as u32,
+        network: num("network")? as u8,
+        anchor_height: num("anchor_height")? as u32,
+        anchor_root: fail(field(req, "anchor_root"))?,
+        anchor_block_hash: fail(field(req, "anchor_block_hash"))?,
+        vout: fail(bytes(req, "vout"))?,
+    };
+    Ok(transfer_hash(&t, &ctx))
+}
 
 fn verify(req: &Value) -> Result<(), String> {
     let t = Transfer::decode(&fail(bytes(req, "transfer"))?).map_err(|e| format!("decode {e:?}"))?;
@@ -419,6 +438,11 @@ fn main() {
         Some("testbundle") if args.len() == 3 => match testbundle(&read_req(&args[2])) {
             Ok(v) => println!("{v}"),
             Err(e) => { println!("FAIL {e}"); exit(3) }
+        },
+        Some("transferhash") if args.len() == 3 => match transfer_hash_of(&read_req(&args[2])) {
+            Ok(th) => println!("{}", hx(&th)),
+            Err(e) if e.starts_with("FAIL") => { println!("{}", e.replace('\n', " ")); exit(EXIT_FAIL) }
+            Err(e) => { println!("REJECT {}", e.replace('\n', " ")); exit(EXIT_REJECT) }
         },
         Some("regroot") => println!("{}", hx(&yugen_ref::registry::Registry::default().root())),
         _ => { eprintln!("usage: yugen-leafverify verify <request.json> | root <file> | regroot"); exit(2) }

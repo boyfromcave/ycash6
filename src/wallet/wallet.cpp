@@ -5037,6 +5037,26 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, CWalletDB* pwalletdb, const in
                 wtx.fFromMe = wtxIn.fFromMe;
                 fUpdated = true;
             }
+            // A Yugen bundle's record view (yugenwallet::SetRecordView): set when its block connects, cleared when
+            // it disconnects (the coins its deposits spent are the wallet's again, its record outputs gone).
+            if (wtxIn.IsYugenBundle() && !(wtxIn.vin == wtx.vin && wtxIn.vout == wtx.vout))
+            {
+                for (const CTxIn& txin : wtx.vin) {
+                    auto range = mapTxSpends.equal_range(txin.prevout);
+                    for (auto it = range.first; it != range.second;) {
+                        if (it->second == hash) it = mapTxSpends.erase(it); else ++it;
+                    }
+                    auto prev = mapWallet.find(txin.prevout.hash);
+                    if (prev != mapWallet.end()) prev->second.MarkDirty();
+                }
+                static_cast<CTransaction&>(wtx) = static_cast<const CTransaction&>(wtxIn);
+                AddToSpends(hash);
+                fUpdated = true;
+            }
+        }
+        if (wtx.IsYugenBundle()) {
+            if (yugenwallet::HasRecordView(wtx)) wtx.mapValue["yugenview"] = yugenwallet::RecordViewHex(wtx);
+            else wtx.mapValue.erase("yugenview");
         }
 
         //// debug print
@@ -5370,14 +5390,17 @@ void WalletBatchScanner::SyncTransaction(
         }
     }
 
+    // A Yugen bundle is read as its record view (its applied records' coins and outputs; cs_main before cs_wallet).
+    const CTransaction view = yugenwallet::MinedRecordView(tx, pblock);
+
     LOCK(pwallet->cs_wallet);
     pwallet->VaultCheckJoins(tx, pblock);   // S3: an imported key's SET_JOIN sets the restore marker (07/F-5)
 
-    if (!AddToWalletIfInvolvingMe(Params().GetConsensus(), tx, pblock, nHeight, true)) {
+    if (!AddToWalletIfInvolvingMe(Params().GetConsensus(), view, pblock, nHeight, true)) {
         return; // Not one of ours
     }
 
-    pwallet->MarkAffectedTransactionsDirty(tx);
+    pwallet->MarkAffectedTransactionsDirty(view);
 }
 
 BatchScanner* CWallet::GetBatchScanner()
@@ -6691,7 +6714,7 @@ std::optional<int> CWallet::ScanForWalletTransactions(
             batchScanner.Flush();
             for (CTransaction& tx : block.vtx)
             {
-                if (batchScanner.AddToWalletIfInvolvingMe(consensus, tx, &block, pindex->nHeight, fUpdate)) {
+                if (batchScanner.AddToWalletIfInvolvingMe(consensus, yugenwallet::MinedRecordView(tx, &block), &block, pindex->nHeight, fUpdate)) {
                     myTxHashes.push_back(tx.GetHash());
                     myTransactionsFound++;
                     // -forcebirthday companion diagnostic: on the first wallet
@@ -6791,7 +6814,7 @@ std::optional<int> CWallet::ScanForWalletTransactions(
                         continue;
                     }
                     // NoteLegacyTKeysUsed/NotePQKeysUsed run inside, as in the main pass.
-                    if (AddToWalletIfInvolvingMe(consensus, tx, &block, p->nHeight, WalletDecryptedNotes(), false)) {
+                    if (AddToWalletIfInvolvingMe(consensus, yugenwallet::MinedRecordView(tx, &block), &block, p->nHeight, WalletDecryptedNotes(), false)) {
                         myTxHashes.push_back(tx.GetHash());
                         myTransactionsFound++;
                         added++;

@@ -57,6 +57,7 @@
 #ifdef ENABLE_WALLET
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
+#include "wallet/rpcwallet.h"
 #endif
 #include "warnings.h"
 #include "zip317.h"
@@ -548,6 +549,8 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenverifier=<path>", "Yugen: the yugen-leafverify helper (contrib/yugen-leafverify); required when Yugen has a height");
         strUsage += HelpMessageOpt("-yugenbuilder=<path>", "Yugen: the yugen-sendbuild helper (contrib/yugen-sendbuild) z_sendmany runs to pay a Yugen address");
         strUsage += HelpMessageOpt("-yugenprover=<path>", "Yugen: the wallet prover binary (yewd-yugen, run as `prove a|b`) the builder uses");
+        strUsage += HelpMessageOpt("-yugenbundler=<url>[,<url>...]", "Yugen: bundlers z_sendmany hands a deposit to first (doc/yugen-bundler-first.md), tried in order; https://, or http:// to a loopback address; unset: the deposit is broadcast as a leaf");
+        strUsage += HelpMessageOpt("-yugenbundlerwait=<n>", "Yugen: blocks to wait for a bundler-accepted deposit to be mined before it is broadcast as a leaf (default: 8)");
         strUsage += HelpMessageOpt("-yugenhosts=<url,url>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8), each https://host[:port] (a public host), or http://host[:port] or host:port (a local test host); the short address commits to one spelling per host (https://host, :port only when not 443; plain HTTP as host:port; lowercase)");
         strUsage += HelpMessageOpt("-yugenwallet=<path>", "Yugen: the wallet engine (yewd-yugen) of the wallet's Yugen account (default: -yugenprover)");
         strUsage += HelpMessageOpt("-yugensyncdelay=<n>", "Yugen: the largest random delay in seconds after a 16-block boundary before the account's scheduled host sync (default: 60)");
@@ -1288,6 +1291,15 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (!GetBoolArg("-checkpoints", DEFAULT_CHECKPOINTS_ENABLED)) {
             return InitError(_("-ibdskiptxverification requires checkpoints to be enabled; it is incompatible with flags that disable checkpoints"));
         }
+    }
+
+    // doc/yugen-bundler-first.md rule 4: the Yugen account's transfers go to the same bundlers. The list rides in the
+    // engine's environment (the engine refuses it on the command line, where every local user reads it); set here,
+    // before any thread starts (review F5).
+    if (mapMultiArgs.count("-yugenbundler")) {
+        std::string list;
+        for (const auto& u : mapMultiArgs.at("-yugenbundler")) list += (list.empty() ? "" : ",") + u;
+        setenv("YEWD_YUGEN_BUNDLERS", list.c_str(), 1);
     }
 
     // ********************************************************* Step 3: parameter-to-internal-flags
@@ -2775,6 +2787,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
 
     // ********************************************************* Step 12: finished
 
+#ifdef ENABLE_WALLET
+    // Review F4: the open Yugen deposits' coins are locked again before the first RPC, with or without -yugenbuilder.
+    const bool yugenDepositsOpen = pwalletMain && YugenDepositsInit();
+#endif
     SetRPCWarmupFinished();
     uiInterface.InitMessage(_("Done loading"));
 
@@ -2785,6 +2801,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
 
         // Run a thread to flush wallet periodically
         threadGroup.create_thread(boost::bind(&ThreadFlushWalletDB, boost::ref(pwalletMain->strWalletFile)));
+
+        // doc/yugen-bundler-first.md "Deposit tracking": bundled deposits are followed after their operation ends.
+        if (!GetArg("-yugenbuilder", "").empty() || yugenDepositsOpen) threadGroup.create_thread(&ThreadYugenDeposits);
 
         // The Yugen account (doc/yugen-node.md N-A1): -rescan rebuilds its chain state; one sync per 16 blocks.
         if (yugenwallet::Configured()) {
