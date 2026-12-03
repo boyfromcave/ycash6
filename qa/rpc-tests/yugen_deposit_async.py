@@ -28,6 +28,7 @@ Needs yugen-leafverify (the pool tree), as the other yugen_* scripts.
 
 import json
 import os
+import signal
 import stat
 import sys
 import time
@@ -35,7 +36,7 @@ from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    VAULT_BRANCH_ID, assert_equal, nuparams, start_node, stop_node, wait_bitcoinds,
+    VAULT_BRANCH_ID, assert_equal, bitcoind_processes, nuparams, start_node, stop_node, wait_bitcoinds,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
@@ -71,6 +72,10 @@ if mode == 'submit':
     s = ctl.get('submit', 'accept')
     if s == 'transport':
         out({'error': 'transport: every bundler failed'})
+    if ctl.get('submit_sleep'):
+        time.sleep(ctl['submit_sleep'])
+    if s == 'lie':
+        out({'accepted': True, 'bundler': b, 'nf1': 'ff' * 32})
     if s == 'capacity':
         out({'accepted': False, 'bundler': b, 'reason': 'capacity'})
     out({'accepted': True, 'bundler': b})
@@ -162,11 +167,11 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         node = self.nodes[0]
         node.generate(140)
         self.wait_wallet(lambda: node.getbalance() > 50)   # the wallet learns of blocks asynchronously
-        ta = [node.getnewaddress() for _ in range(3)]
-        for a, amt in zip(ta, (3, 4, 5)):
+        ta = [node.getnewaddress() for _ in range(5)]
+        for a, amt in zip(ta, (3, 4, 5, 6, 7)):
             node.sendtoaddress(a, amt)
         node.generate(1)
-        self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 3)
+        self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 5)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
 
@@ -211,12 +216,41 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
             assert time.time() - t0 < 30, node.yugen_depositstatus(nfs[1])
             time.sleep(0.5)
 
-        # 3. a restart keeps the records and the locks
+        # 2b. a bundler that accepts under another nf1 did not take ours: retried, never "submitted"
+        self.control({'submit': 'lie'})
+        op = node.z_sendmany(ta[3], [{'address': DEST, 'amount': Decimal('1')}], 1)
+        r = self.wait_ops([op], 60)[op]
+        assert_equal(r['status'], 'success', str(r))
+        assert_equal(r['result']['state'], 'retry')
+        nf4 = r['result']['nf1']
+        self.control({})
+        self.wait_state(nf4, 'submitted', 60)
+
+        # 3. a restart keeps the records and the locks; the coins are locked before any RPC reads the records (F4)
+        locked = self.locked()
+        assert_equal(len(locked), 3)
         self.restart()
         node = self.nodes[0]
-        assert_equal([d['state'] for d in node.yugen_depositstatus()], ['submitted', 'submitted'])
-        assert_equal(node.yugen_depositstatus(nfs[1])['txid'], btx)
         assert_equal(self.locked(), locked)
+        assert_equal([d['state'] for d in node.yugen_depositstatus()], ['submitted'] * 3)
+        assert_equal(node.yugen_depositstatus(nfs[1])['txid'], btx)
+
+        # 3b. a crash while the bundler is called: the "submitting" record written before the call is submitted again
+        self.control({'submit_sleep': 30})
+        op = node.z_sendmany(ta[4], [{'address': DEST, 'amount': Decimal('1')}], 1)
+        t0 = time.time()
+        while not [d for d in node.yugen_depositstatus() if d['state'] == 'submitting']:
+            assert time.time() - t0 < 60
+            time.sleep(0.5)
+        nf5 = [d for d in node.yugen_depositstatus() if d['state'] == 'submitting'][0]['nf1']
+        bitcoind_processes[0].send_signal(signal.SIGKILL)
+        bitcoind_processes[0].wait()
+        del bitcoind_processes[0]
+        self.control({})
+        self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
+        node = self.nodes[0]
+        assert_equal(len(self.locked()), 4)
+        self.wait_state(nf5, 'submitted', 60)
 
         # 4. a capacity refusal ends the operation; the background task submits again
         self.control({'submit': 'capacity'})
@@ -226,21 +260,43 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         assert_equal(r['result']['state'], 'capacity-wait')
         nf3 = r['result']['nf1']
         assert_equal(node.yugen_depositstatus(nf3)['state'], 'capacity-wait')
-        self.control({'submit': 'accept'})
+        self.control({})
         ds = self.wait_state(nf3, 'submitted', 60)
         assert_equal(ds['bundler'], 'http://127.0.0.1:1')
-        assert_equal(len(self.locked()), 3)
+        assert_equal(len(self.locked()), 5)
+        all_nfs = nfs + [nf4, nf5, nf3]
 
-        # 5. not mined within -yugenbundlerwait blocks: the leaf fallback (refused here: stub proofs), coins freed
+        # 5. not mined within -yugenbundlerwait blocks: the leaf fallback is tried (refused here: stub proofs). F1: a
+        # deposit that may still be mined is never failed: "unsent", coins locked, until expiry + the reorg margin.
         node.generate(WAIT + 1)
-        for nf in nfs + [nf3]:
-            ds = self.wait_state(nf, 'failed', 60)
+        for nf in all_nfs:
+            ds = self.wait_state(nf, 'unsent', 60)
             assert ds['reason'], ds
-        assert_equal(self.locked(), [])
+        assert_equal(len(self.locked()), 5)
         log = open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')).read()
-        for nf in nfs + [nf3]:
+        for nf in nfs:
             assert 'deposit %s falls back to a leaf broadcast: not mined within %d blocks' % (nf, WAIT) in log, nf
+        expiry = max(node.yugen_depositstatus(nf)['expiry_height'] for nf in all_nfs)
+        node.generate(expiry + 10 - node.getblockcount())
+        assert_equal(node.yugen_depositstatus(all_nfs[0])['state'], 'unsent')   # at expiry + margin, not past it
+        node.generate(1)
+        for nf in all_nfs:
+            self.wait_state(nf, 'failed', 60)
+        assert_equal(self.locked(), [])
 
+        # 6. a damaged record file: a bad record is skipped, the others read; an empty file starts empty
+        stop_node(self.nodes[0], 0)
+        wait_bitcoinds()
+        path = os.path.join(self.options.tmpdir, 'node0', 'regtest', 'yugen-deposits.json')
+        recs = json.load(open(path))
+        json.dump(recs + [{'nf1': 5}, 'junk'], open(path, 'w'))
+        self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
+        assert_equal(len(self.nodes[0].yugen_depositstatus()), len(recs))
+        stop_node(self.nodes[0], 0)
+        wait_bitcoinds()
+        open(path, 'w').close()
+        self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
+        assert_equal(self.nodes[0].yugen_depositstatus(), [])
 
 if __name__ == '__main__':
     YugenDepositAsyncTest().main()

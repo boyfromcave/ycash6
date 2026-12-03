@@ -157,29 +157,54 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
   `"txid":"pending"`; `"route":"leaf-fallback"` (with `fallback_reason`; logged) when every bundler failed
   at the transport level; unset `-yugenbundler`: no `route` field, today's leaf. The bundle's txid and
   any later fallback are read with `yugen_depositstatus` (below).
-- **Deposit tracking** (defect found by the beta6 end-to-end run, 2026-12-02): ycashd runs one async
-  operation at a time (`-rpcasyncthreads`, default 1), and a bundled deposit's operation used to wait
-  until the deposit was mined, so a second deposit, or any `z_*` call, waited up to `-yugenbundlerwait`
-  blocks behind it. The operation now ends once a bundler has the deposit (accepted, or refused for
-  `capacity`); a background wallet thread (`ThreadYugenDeposits`, started with `-yugenbuilder`) follows
-  it, as yewd's signature log does: it watches for the nullifier on chain (its own Yugen state; the
-  txid from the block record), asks the bundler `gettransferstatus` every 5 s, submits a
-  `capacity-wait` deposit again every 30 s (up to `-yugenbundlerwait` blocks, then `failed`), and runs
-  rule 5's fallback (the pre-signed leaf, once, within its anchor window; a Sapling source is
-  `failed` with its hop address, ruling 1). The records live in `<datadir>/yugen-deposits.json`
-  (written atomically); a restart reads them and locks the open deposits' coins again; a deposit's
-  coins stay locked until its outcome (`mined` once the block reached the wallet, `leaf-fallback`,
-  `failed`). **`yugen_depositstatus ( "nf1" )`** answers one record or all of them: `state`
-  (`capacity-wait`, `submitted`, `mined`, `leaf-fallback`, `failed`), `route`, `txid` (the bundle's
-  once known, the leaf's after a fallback, else `pending`), `bundler`, `operationid`,
-  `accepted_height`, `fallback_reason`, `reason`, `hop_address`. The account's own transfers
-  (`z_sendmany` from the Yugen account) already ended at the bundler's acceptance (the engine keeps
-  them in its state), but ycashd never gave the engine its bundlers: it now passes `-yugenbundler` in
-  the engine's environment (`YEWD_YUGEN_BUNDLERS`; the engine refuses it on the command line) and
-  `-yugenbundlerwait` as an argument. Still blocking: a Sapling source's hop confirmation (ruling 1,
-  about one block) runs inside the operation. Test: `qa/rpc-tests/yugen_deposit_async.py` (stub
-  builder and engine; two deposits and an account transfer back to back on one async worker, restart,
-  capacity, fallback).
+- **Deposit tracking** (defect found by the beta6 end-to-end run, 2026-12-02; revised after the two
+  reviews, 2026-12-03): ycashd runs one async operation at a time (`-rpcasyncthreads`, default 1), and a
+  bundled deposit's operation used to wait until the deposit was mined, so a second deposit, or any `z_*`
+  call, waited up to `-yugenbundlerwait` blocks behind it. The operation now ends after the first
+  bundler call; a background wallet thread (`ThreadYugenDeposits`) follows every deposit, as yewd's
+  signature log does. One record per deposit (by nf1) in `<datadir>/yugen-deposits.json`, written to a
+  temporary file, synced, renamed (checked) and the directory synced; each record is read on its own (a
+  damaged one is logged and skipped, an unreadable file is kept as `.bad`). The file is read at startup
+  whenever it exists, before the first RPC, and the open deposits' coins are locked again, with or
+  without `-yugenbuilder`. States:
+  - `hop-wait`: a Sapling source paid its hop (ruling 1); the thread, not the async worker, waits for
+    the hop coin to confirm, then builds the deposit and hands it to the bundler under the same operation
+    id (the hop record ends `forwarded`; if the hop does not confirm within `-yugenbundlerwait` blocks it
+    is `failed` with the hop address, the coins being the wallet's own);
+  - `submitting`: written before the bundler is called, so a crash between the call and the answer
+    leaves a record the thread submits again;
+  - `retry`: every bundler failed at the transport level or was busy (the helper already moves past a
+    busy bundler), a bundler accepted under another nf1 (compared with ours), or the bundler answered
+    `dropped` or `unknown` (a restarted bundler): submitted again with a back-off (5 s doubling to 120 s),
+    and only after `-yugenbundlerwait` blocks of that does rule 5's leaf fallback run;
+  - `capacity-wait`: refused for `capacity` (ruling 2), submitted again every 30 s for up to
+    `-yugenbundlerwait` blocks, then `failed` (never taken, not mineable as sent);
+  - `submitted`: a bundler holds it; `gettransferstatus` every 5 s (a `mined` answer is advisory: it
+    names the txid, the record ends only when the nullifier is on this node's chain); after
+    `-yugenbundlerwait` blocks, the fallback;
+  - `leaf-fallback`: the pre-signed leaf (ZIP-243, signed with the deposit so no key is needed later) was
+    accepted by the node;
+  - `unsent`: no leaf could be sent (a Sapling source, ruling 1; the anchor window closing; the node
+    refusing the leaf; a resubmission refused after an earlier acceptance). **No deposit is `failed` while
+    it can still be mined** (review F1): `unsent`, `submitted` and `leaf-fallback` stay open, coins
+    locked, until the nullifier is on chain (`mined`, coins released once the block reached the wallet)
+    or the tip is past the transaction's expiry height plus 10 blocks, then `failed` and released;
+  - a verdict at the first submission is final: the operation fails with it and the coins are released.
+  **`yugen_depositstatus ( "nf1" )`** answers one record or all of them: `state`, `route`, `txid` (the
+  bundle's once known, the leaf's after a fallback, else `pending`), `bundler`, `operationid`,
+  `accepted_height`, `expiry_height`, `fallback_reason`, `reason`, `hop_address`. The account's own
+  transfers (`z_sendmany` from the Yugen account) end at the bundler's acceptance in the engine (yew
+  #70); ycashd gives the engine its bundlers in its environment (`YEWD_YUGEN_BUNDLERS`, set at startup
+  before any thread runs; the engine refuses it on the command line) and `-yugenbundlerwait` as an
+  argument. `yugen_checktransfer` releases the mempool lock before the proof step; `cs_main` stays held
+  through it, as in AcceptToMemoryPool, because the verifier trial reads the pool state it guards (so
+  the tip and the nullifiers cannot move under the check, and no re-check is needed). Test:
+  `qa/rpc-tests/yugen_deposit_async.py` (stub builder, stub bundler and stub engine: two deposits and an
+  account transfer back to back on one async worker, an advisory `mined`, a bundler answering another
+  nf1, restart with the locks checked before any RPC, a crash during the bundler call, capacity, the
+  fallback refused leading to `unsent` and `failed` only past expiry + margin, a damaged and an empty
+  record file). Not covered by the stubs (their proofs are not valid): a deposit actually mined in a
+  bundle and a leaf fallback the node accepts; the real-proof end-to-end run covers the first.
 - **`yugen-sendbuild submit|status`**: JSON-RPC 2.0 over HTTPS (rustls with ring, the Mozilla roots
   compiled in: the helper had no TLS before, so this adds `rustls`, `webpki-roots` and their
   dependencies to its lock file) or plain HTTP to loopback.

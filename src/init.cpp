@@ -1290,6 +1290,15 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
     }
 
+    // doc/yugen-bundler-first.md rule 4: the Yugen account's transfers go to the same bundlers. The list rides in the
+    // engine's environment (the engine refuses it on the command line, where every local user reads it); set here,
+    // before any thread starts (review F5).
+    if (mapMultiArgs.count("-yugenbundler")) {
+        std::string list;
+        for (const auto& u : mapMultiArgs.at("-yugenbundler")) list += (list.empty() ? "" : ",") + u;
+        setenv("YEWD_YUGEN_BUNDLERS", list.c_str(), 1);
+    }
+
     // ********************************************************* Step 3: parameter-to-internal-flags
 
     fDebug = !mapMultiArgs["-debug"].empty();
@@ -2775,6 +2784,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
 
     // ********************************************************* Step 12: finished
 
+#ifdef ENABLE_WALLET
+    // Review F4: the open Yugen deposits' coins are locked again before the first RPC, with or without -yugenbuilder.
+    const bool yugenDepositsOpen = pwalletMain && YugenDepositsInit();
+#endif
     SetRPCWarmupFinished();
     uiInterface.InitMessage(_("Done loading"));
 
@@ -2787,7 +2800,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         threadGroup.create_thread(boost::bind(&ThreadFlushWalletDB, boost::ref(pwalletMain->strWalletFile)));
 
         // doc/yugen-bundler-first.md "Deposit tracking": bundled deposits are followed after their operation ends.
-        if (!GetArg("-yugenbuilder", "").empty()) threadGroup.create_thread(&ThreadYugenDeposits);
+        if (!GetArg("-yugenbuilder", "").empty() || yugenDepositsOpen) threadGroup.create_thread(&ThreadYugenDeposits);
 
         // The Yugen account (doc/yugen-node.md N-A1): -rescan rebuilds its chain state; one sync per 16 blocks.
         if (yugenwallet::Configured()) {
@@ -2796,14 +2809,6 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError(strprintf(_("Yugen account: -rescan refused (%s). %s"), yerr, yugenwallet::RescanRecovery(yerr)));
             yerr.clear();  // N-A5: a seed left in the state file moves into wallet.dat (a locked wallet: at walletpassphrase)
             if (!yugenwallet::MigrateLegacySeed(yerr)) LogPrintf("Yugen account: seed migration deferred: %s\n", yerr);
-            // doc/yugen-bundler-first.md rule 4: the account's transfers go to the same bundlers. The list rides in the
-            // engine's environment (the engine refuses it on the command line, where every local user reads it);
-            // set once here, before any engine call.
-            if (mapMultiArgs.count("-yugenbundler")) {
-                std::string list;
-                for (const auto& u : mapMultiArgs.at("-yugenbundler")) list += (list.empty() ? "" : ",") + u;
-                setenv("YEWD_YUGEN_BUNDLERS", list.c_str(), 1);
-            }
             threadGroup.create_thread(&yugenwallet::ThreadScheduledSync);
         }
     }

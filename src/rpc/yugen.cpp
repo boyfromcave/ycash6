@@ -13,6 +13,7 @@
 #include "policy/policy.h"
 #include "txmempool.h"
 #include "rpc/server.h"
+#include <optional>
 #include "sync.h"
 #include "util/strencodings.h"
 #include "vault/node.h"
@@ -383,7 +384,12 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
 
     const CChainParams& chainparams = Params();
     const auto& consensus = chainparams.GetConsensus();
-    LOCK2(cs_main, mempool.cs);
+    // Review F3: cs_main is held through the proof step, as AcceptToMemoryPool holds it (the pool state the
+    // verifier trial reads is guarded by it, so the tip and the nullifiers cannot move under the check); the
+    // mempool lock is released before the proofs, so mempool readers do not wait on them.
+    LOCK(cs_main);
+    std::optional<DebugLock<decltype(mempool.cs)>> poolLock;
+    poolLock.emplace(mempool.cs, "mempool.cs", __FILE__, __LINE__);
     const int h = chainActive.Height() + 1;
     if (!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) throw Refusal("bad-yugen-tx-before-activation");
     if (mempool.exists(tx.GetHash())) throw Refusal("txn-already-in-mempool");
@@ -435,6 +441,7 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         }
     }
     // The proofs, last (the expensive check), as AcceptToMemoryPool orders them (review M-1).
+    poolLock.reset();
     if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     UniValue o(UniValue::VOBJ);
     o.pushKV("ok", true);
