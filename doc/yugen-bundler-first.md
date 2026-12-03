@@ -190,13 +190,16 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
     locked, until the nullifier is on chain (`mined`, coins released once the block reached the wallet)
     or the tip is past the transaction's expiry height plus 10 blocks, then `failed` and released;
   - a verdict at the first submission is final: the operation fails with it and the coins are released.
+    A submission that went out and may be held (accepted, or no answer) marks the record `may_be_held`;
+    after that a capacity timeout or a verdict leaves it `unsent`, not `failed` (review follow-up).
   **`yugen_depositstatus ( "nf1" )`** answers one record or all of them: `state`, `route`, `txid` (the
   bundle's once known, the leaf's after a fallback, else `pending`), `bundler`, `operationid`,
   `accepted_height`, `expiry_height`, `fallback_reason`, `reason`, `hop_address`. The account's own
   transfers (`z_sendmany` from the Yugen account) end at the bundler's acceptance in the engine (yew
   #70); ycashd gives the engine its bundlers in its environment (`YEWD_YUGEN_BUNDLERS`, set at startup
   before any thread runs; the engine refuses it on the command line) and `-yugenbundlerwait` as an
-  argument. `yugen_checktransfer` releases the mempool lock before the proof step; `cs_main` stays held
+  argument. `yugen_checktransfer` has its own token-bucket budget (`-yugencheckrate`, calls per minute,
+  default 60; empty: `busy`, -25) and releases the mempool lock before the proof step; `cs_main` stays held
   through it, as in AcceptToMemoryPool, because the verifier trial reads the pool state it guards (so
   the tip and the nullifiers cannot move under the check, and no re-check is needed). Test:
   `qa/rpc-tests/yugen_deposit_async.py` (stub builder, stub bundler and stub engine: two deposits and an

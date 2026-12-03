@@ -384,6 +384,21 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
 
     std::unique_lock<std::mutex> one(g_checkTransferMutex, std::try_to_lock);
     if (!one.owns_lock()) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
+    // Its own budget (review follow-up): -yugencheckrate checks per minute (a token bucket, burst the same); an empty
+    // bucket answers "busy" as the slot does, so a bundler backs off.
+    {
+        static std::mutex m;
+        static double tokens = -1;
+        static int64_t last = 0;
+        std::lock_guard<std::mutex> g(m);
+        const double rate = std::max<int64_t>(1, GetArg("-yugencheckrate", 60));
+        const int64_t now = GetTimeMicros();
+        if (tokens < 0) tokens = rate;
+        tokens = std::min(rate, tokens + (now - last) * rate / 60e6);
+        last = now;
+        if (tokens < 1) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
+        tokens -= 1;
+    }
 
     const CChainParams& chainparams = Params();
     const auto& consensus = chainparams.GetConsensus();
