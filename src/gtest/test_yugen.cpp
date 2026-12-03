@@ -956,6 +956,38 @@ TEST(Yugen, PartialSidecarIsServedWhole) {
     EXPECT_EQ(served.vYugenProofs[1].proofs, (std::vector<std::vector<unsigned char>>{{7}, {8, 9}}));
 }
 
+// N-D19: a candidate's relayed proofs stand in for the store's only while its scope lives, and the
+// store is untouched; RelayProofsWellFormed takes two proofs of 1 to PROOF_BYTES_MAX bytes.
+TEST(Yugen, CandidateProofsScopeAndRelayForm) {
+    YugenChain c("accept");
+    const CTransaction b = AnchoredBundle(c.h0);
+    yugen::PutProofs(b.GetHash(), {{1}, {2}});
+    const std::vector<std::vector<unsigned char>> peer{{7, 7}, {8}};
+    {
+        yugen::CandidateProofsScope scope(b.GetHash(), &peer);
+        EXPECT_EQ(*yugen::GetProofs(b.GetHash()), peer);
+        EXPECT_EQ(yugen::TxProofBytes(b), 3u);
+    }
+    EXPECT_EQ(*yugen::GetProofs(b.GetHash()), (std::vector<std::vector<unsigned char>>{{1}, {2}}));
+    { yugen::CandidateProofsScope none(b.GetHash(), nullptr); EXPECT_EQ(yugen::GetProofs(b.GetHash())->size(), 2u); }
+    EXPECT_TRUE(yugen::RelayProofsWellFormed(peer));
+    EXPECT_FALSE(yugen::RelayProofsWellFormed({{1}}));
+    EXPECT_FALSE(yugen::RelayProofsWellFormed({{1}, {}}));
+    EXPECT_FALSE(yugen::RelayProofsWellFormed({{1}, std::vector<unsigned char>(yugen::PROOF_BYTES_MAX + 1)}));
+}
+
+// N-D20: the template budget is W5 less TEMPLATE_COINBASE_RESERVE, the record run's bound included.
+TEST(Yugen, TemplateBudgetKeepsTheCoinbaseReserve) {
+    YugenChain c("accept");
+    const CTransaction b = AnchoredBundle(c.h0);
+    const uint64_t size = ::GetSerializeSize(b, SER_NETWORK, PROTOCOL_VERSION);
+    const uint64_t room = yugen::BLOCK_WEIGHT_MAX - yugen::LEAF_RESERVE - yugen::TEMPLATE_COINBASE_RESERVE - size - yugen::TxRunBytesMax(b);
+    EXPECT_TRUE(yugen::FitsTemplateBudget(b, room));
+    EXPECT_FALSE(yugen::FitsTemplateBudget(b, room + 1));
+    EXPECT_FALSE(yugen::FitsTemplateBudget(b, room + yugen::TEMPLATE_COINBASE_RESERVE));   // within W5 alone
+    EXPECT_TRUE(yugen::FitsTemplateBudget(YugenChain::Leaf(6, 7), 1u << 30));              // a leaf: not a bundle
+}
+
 // A malformed ACCEPT from the bundle helper (a record whose script is not a string) is a helper
 // failure (yugen-verifier-failed), not an exception out of the parser.
 TEST(Yugen, BundleMalformedAcceptIsAHelperFailure) {

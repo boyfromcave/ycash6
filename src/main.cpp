@@ -8340,6 +8340,24 @@ bool static AlreadyHave(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(cs_main)
     return true;
 }
 
+// Yugen (N-D19): a bundle goes out with its two root proofs after it, when the store holds them and
+// the message stays within MAX_PROTOCOL_MESSAGE_LENGTH (the template budget, N-D20, keeps it there).
+static void PushYugenTx(CNode* pfrom, const CTransaction& tx)
+{
+    AssertLockHeld(cs_main);
+    if (tx.IsYugenBundle()) {
+        if (auto p = yugen::GetProofs(tx.GetHash()); p && yugen::RelayProofsWellFormed(*p)) {
+            const size_t n = ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) + ::GetSerializeSize(*p, SER_NETWORK, PROTOCOL_VERSION);
+            if (n <= MAX_PROTOCOL_MESSAGE_LENGTH) {
+                pfrom->PushMessage("tx", tx, *p);
+                return;
+            }
+            LogPrint("net", "Yugen bundle %s: %u bytes with its proofs, sent without them\n", tx.GetHash().ToString(), n);
+        }
+    }
+    pfrom->PushMessage("tx", tx);
+}
+
 void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParams)
 {
     int currentHeight = GetHeight();
@@ -8470,7 +8488,7 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                     // Ensure we only reply with a transaction if it is exactly what the
                     // peer requested from us. Otherwise we add it to vNotFound below.
                     if (inv.hashAux == mi->second->GetAuthDigest()) {
-                        pfrom->PushMessage("tx", *mi->second);
+                        PushYugenTx(pfrom, *mi->second);
                         push = true;
                     }
                 } else if (pfrom->timeLastMempoolReq) {
@@ -8489,7 +8507,7 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                         // the peer requested from us. Otherwise we add it to vNotFound
                         // below.
                         if (inv.hashAux == txinfo.tx->GetAuthDigest()) {
-                            pfrom->PushMessage("tx", *txinfo.tx);
+                            PushYugenTx(pfrom, *txinfo.tx);
                             push = true;
                         }
                     }
@@ -9098,7 +9116,20 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
         const uint256& txid = tx.GetHash();
         const WTxId& wtxid = tx.GetWTxId();
 
+        // Yugen (N-D19): a bundle's two root proofs follow the transaction. They stand in for the
+        // proof store's while the candidate is judged, and are kept only if the pool accepts it.
+        std::optional<std::vector<std::vector<unsigned char>>> yugenRelayProofs;
+        if (tx.IsYugenBundle() && !vRecv.empty()) {
+            std::vector<std::vector<unsigned char>> p;
+            try { vRecv >> p; } catch (const std::ios_base::failure&) { p.clear(); }
+            // Bytes that are not two proofs of 1 to PROOF_BYTES_MAX bytes are ignored, as a block's
+            // sidecar is: the bundle is then judged without them (no new ban entry point).
+            if (yugen::RelayProofsWellFormed(p))
+                yugenRelayProofs = std::move(p);
+        }
+
         LOCK(cs_main);
+        yugen::CandidateProofsScope yugenCandidate(txid, yugenRelayProofs ? &*yugenRelayProofs : nullptr);
 
         pfrom->AddKnownWTxId(wtxid);
 
@@ -9145,6 +9176,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
             AcceptToMemoryPool(chainparams, mempool, state, tx, true, &fMissingInputs))
         {
             mempool.check(pcoinsTip);
+            if (yugenRelayProofs) yugen::PutProofs(txid, *yugenRelayProofs);   // N-D19: verified with the pool's check
             RelayTransaction(tx);
             for (unsigned int i = 0; i < tx.vout.size(); i++) {
                 auto it_by_prev = mapOrphanTransactionsByPrev.find(COutPoint(txid, i));
