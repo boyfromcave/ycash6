@@ -627,7 +627,7 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
         return false;
 
     // Yugen (spec 0.5.1 §16.2 W3, W5; review H-2): anchors in the window and nullifiers unspent at
-    // nHeight, and room in the weight. 50,000 bytes stay free for the coinbase record run.
+    // nHeight, and room in the weight. TEMPLATE_COINBASE_RESERVE (50,000) bytes stay free for the coinbase (N-D20).
     // Review H-2: the record run the template's bundles may add to the coinbase (nYugenRunBytes, an upper
     // bound from their payee tables) and their sidecar bytes count against the block size (W2) and the
     // weight (W3) for every transaction added after them, Yugen or not.
@@ -642,13 +642,23 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     const uint64_t yugenRun = yugen::TxRunBytesMax(iter->GetTx());
     if (nYugenRunBytes + yugenRun > 0 && nBlockSize + iter->GetTxSize() + nYugenRunBytes + yugenRun >= nBlockMaxSize) return false;
     if (nYugenProofBytes > 0 && !iter->GetTx().IsYugen() &&
-        nBlockSize + iter->GetTxSize() + nYugenProofBytes + nYugenRunBytes + 50000 > yugen::BLOCK_WEIGHT_MAX) return false;
+        nBlockSize + iter->GetTxSize() + nYugenProofBytes + nYugenRunBytes + yugen::TEMPLATE_COINBASE_RESERVE > yugen::BLOCK_WEIGHT_MAX) return false;
     if (iter->GetTx().IsYugen()) {
+        // Mining policy, no consensus rule (-yugenleafwait=<seconds>, default 0: off): a leaf transfer a
+        // bundler may carry stays out of the template for its first seconds in the pool, so that the bundle
+        // superseding it is mined and not the leaf before it (a bundle one of whose transfers was mined as
+        // a leaf is refused whole). A leaf deposit is never held: its input signatures sign the leaf
+        // transaction, so no bundle record can carry it (spec §15.5).
+        if (!iter->GetTx().IsYugenBundle()) {
+            const int64_t nLeafWait = GetArg("-yugenleafwait", yugen::DEFAULT_LEAF_WAIT);
+            const auto leaf = iter->GetTx().GetYugenTransfer();
+            if (nLeafWait > 0 && leaf && leaf->valueBalance >= 0 && GetTime() < iter->GetTime() + nLeafWait) return false;
+        }
         if (yugen::StaleInPool(iter->GetTx(), nHeight, -1, chainparams)) return false;
         const uint64_t pb = yugen::TxProofBytes(iter->GetTx());
-        if (nBlockSize + iter->GetTxSize() + nYugenProofBytes + pb + nYugenRunBytes + yugenRun + 50000 > yugen::BLOCK_WEIGHT_MAX) return false;
+        if (nBlockSize + iter->GetTxSize() + nYugenProofBytes + pb + nYugenRunBytes + yugenRun + yugen::TEMPLATE_COINBASE_RESERVE > yugen::BLOCK_WEIGHT_MAX) return false;
         if (iter->GetTx().IsYugenBundle() &&
-            nYugenW5 + iter->GetTxSize() + pb + nYugenRunBytes + yugenRun + 50000 > yugen::BLOCK_WEIGHT_MAX - yugen::LEAF_RESERVE) return false;
+            nYugenW5 + iter->GetTxSize() + pb + nYugenRunBytes + yugenRun + yugen::TEMPLATE_COINBASE_RESERVE > yugen::BLOCK_WEIGHT_MAX - yugen::LEAF_RESERVE) return false;
         if (iter->GetTx().IsYugenBundle() &&
             nYugenW5Bytes + iter->GetTxSize() + nYugenRunBytes + yugenRun > yugen::BLOCK_BYTES_MAX - yugen::LEAF_BYTES_RESERVE) return false;
         // §13.3.2 turnstile: the pool must hold what the template's transactions take, in order.
