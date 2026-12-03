@@ -202,8 +202,9 @@ TEST_F(UpgradesTest, NextActivationHeight) {
     EXPECT_EQ(NextActivationHeight(1000000, params), std::nullopt);
 }
 
-// Yugen (doc/yugen-node.md, activation): branch id 0x59474e30 after Vault, no height on mainnet or
-// any testnet profile, distinct from every other branch id and from Zcash NU7's 0x77190ad9.
+// Yugen (doc/yugen-node.md, activation): branch id 0x59474e30 after Vault, no height on mainnet, regtest
+// or the slow and legacy testnet profiles; the fast testnet only at 513,488 (6.23.0-beta5, #170,
+// doc/yugen-release.md). Distinct from every other branch id and from Zcash NU7's 0x77190ad9.
 TEST(YugenUpgrade, BranchIdAndNoPublicHeight) {
     EXPECT_EQ(NetworkUpgradeInfo[Consensus::UPGRADE_YUGEN].nBranchId, 0x59474e30u);
     EXPECT_EQ(Consensus::UPGRADE_YUGEN, Consensus::UPGRADE_VAULT + 1);
@@ -213,13 +214,22 @@ TEST(YugenUpgrade, BranchIdAndNoPublicHeight) {
         }
     }
     EXPECT_NE(0x59474e30u, 0x77190ad9u);
-    for (auto net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+    for (auto [net, profile] : std::vector<std::pair<std::string, std::string>>{
+             {CBaseChainParams::MAIN, ""}, {CBaseChainParams::TESTNET, CBaseChainParams::TESTNET_SLOW},
+             {CBaseChainParams::TESTNET, CBaseChainParams::TESTNET_LEGACY}, {CBaseChainParams::REGTEST, ""}}) {
+        if (!profile.empty()) SelectTestnetProfile(profile);
         SelectParams(net);
         const auto& params = Params().GetConsensus();
         EXPECT_EQ(params.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight,
-                  Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) << net;
-        EXPECT_EQ(NetworkUpgradeState(5000000, params, Consensus::UPGRADE_YUGEN), UPGRADE_DISABLED) << net;
+                  Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) << net << " " << profile;
+        EXPECT_EQ(NetworkUpgradeState(5000000, params, Consensus::UPGRADE_YUGEN), UPGRADE_DISABLED) << net << " " << profile;
     }
+    // The fast testnet: Yugen at 513,488.
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
+    SelectParams(CBaseChainParams::TESTNET);
+    EXPECT_EQ(Params().GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight, 513488);
+    EXPECT_EQ(NetworkUpgradeState(513487, Params().GetConsensus(), Consensus::UPGRADE_YUGEN), UPGRADE_PENDING);
+    EXPECT_EQ(NetworkUpgradeState(513488, Params().GetConsensus(), Consensus::UPGRADE_YUGEN), UPGRADE_ACTIVE);
     // Previous epoch of Yugen is Vault's.
     SelectParams(CBaseChainParams::REGTEST);
     EXPECT_EQ(PrevEpochBranchId(0x59474e30, Params().GetConsensus()), 0x6d5b7a31u);
