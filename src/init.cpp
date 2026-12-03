@@ -919,6 +919,9 @@ void ThreadImport(std::vector<fs::path> vImportFiles, const CChainParams& chainp
             LoadExternalBlockFile(chainparams, file, &pos);
             nFile++;
         }
+        // Write the reindexed block index before the flag goes: a node stopped hard between the two
+        // would otherwise restart with no reindex to resume and an empty block index.
+        FlushStateToDisk();
         pblocktree->WriteReindexing(false);
         fReindex = false;
         nSizeReindexed = 0;
