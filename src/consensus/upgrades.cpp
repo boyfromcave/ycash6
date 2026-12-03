@@ -104,7 +104,7 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         // (NU7 is 0x77190ad9 by ZIP 259). No Equihash override: inherits (192, 7).
         .nBranchId = 0x59474e30,
         .strName = "Yugen",
-        .strInfo = "Ycash Yugen post-quantum shielded pool (devnet only)",
+        .strInfo = "Ycash Yugen post-quantum shielded pool",
     },
     {
         .nBranchId = 0xffffffff,
