@@ -222,6 +222,7 @@ std::string HexRoot(const Root& r);
 // Defaults of the Yugen verification limits (review M-2, M-4).
 static const int64_t DEFAULT_MEMPOOL_VERIFY_TIMEOUT = 120;   // s, -yugenmempoolverifytimeout
 static const int64_t DEFAULT_PEER_VERIFY_RATE = 6;           // per minute, -yugenpeerverifyrate (0: none)
+static const int64_t DEFAULT_LEAF_WAIT = 0;                  // s, -yugenleafwait: a leaf's first seconds out of templates (0: none)
 static const size_t PROOF_CACHE_MAX = 16, BUNDLE_OK_MAX = 4096, REFUSED_CACHE_MAX = 20000;
 // The helper's exit code for a verdict (contrib/yugen-leafverify): every other non-zero exit is a failure.
 static const int HELPER_EXIT_REJECT = 10;

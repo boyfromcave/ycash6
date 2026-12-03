@@ -927,6 +927,18 @@ within `LEAF_RESERVE` (`src/primitives/yugen.h`); the bundle limit (`miner.cpp`,
 time leaves no state that blocks templates: bundles are not part of the pool state carried
 between blocks, and a node rebuilds that state from blocks alone.
 
+A miner may give bundles a head start (`-yugenleafwait=<seconds>`, default 0: off; `miner.cpp`,
+mining policy, no consensus rule). A leaf transfer then stays out of this node's templates for its
+first seconds in the pool, and is taken as a leaf after them whether or not a bundle came; a leaf
+deposit never waits (no bundle record can carry it, §15.5). The rule above holds: the wait is
+bounded, chosen by the miner, and no template waits on a bundler. Reason (fast testnet, 2026-12-02):
+three transfers a bundler was proving were mined one a block as 1.41 MB leaves before their bundle
+was finished, and a bundle one of whose transfers is already mined is refused whole. A waiting
+leaf enters the template when it is next rebuilt (a pool change or a new tip), so it is mined up
+to one block after its wait ends. Not built: peer relay of a bundle's proofs, so only the node
+`submitbundle` was called on has the bundle in its templates (a pool must mine from that node).
+Test: rpc `yugen_leaf_wait`.
+
 Evidence: a regtest devnet walk (2026-11-25; ycashd 27ad58ee1, yolo + stratum miner, two nodes, yewd
 wallets, no bundle prover at any point):
 - a) 321 blocks mined by yolo, 310 after Yugen activation (height 112); tips agree at every
