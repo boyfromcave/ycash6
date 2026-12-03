@@ -20,7 +20,8 @@ With a stub transfer builder (-yugenbuilder: build, check, submit, status; no pr
 3. a restart keeps the records and locks the coins again;
 4. a capacity refusal ends the operation (state "capacity-wait"); the background task submits again and the
    deposit becomes "submitted";
-5. after -yugenbundlerwait blocks the leaf fallback is tried (the stub's proofs fail the node's verifier, so
+no leaf in the mempool while the bundler holds them;
+5. after -yugenbundlerwait blocks the leaf fallback is tried (logged) (the stub's proofs fail the node's verifier, so
    it is "failed") and the coins are unlocked.
 Needs yugen-leafverify (the pool tree), as the other yugen_* scripts.
 """
@@ -170,6 +171,7 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         st = self.wait_ops(ops, 60)
         print('three operations done in %.1f s' % (time.time() - t0))
         assert_equal(node.getblockcount(), h0)
+        assert_equal(node.getrawmempool(), [])   # bundler first: no leaf reaches the mempool
         for op in ops:
             assert_equal(st[op]['status'], 'success')
         deps = [st[op]['result'] for op in ops[:2]]
@@ -227,6 +229,9 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
             ds = self.wait_state(nf, 'failed', 60)
             assert ds['reason'], ds
         assert_equal(self.locked(), [])
+        log = open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')).read()
+        for nf in nfs + [nf3]:
+            assert 'deposit %s falls back to a leaf broadcast: not mined within %d blocks' % (nf, WAIT) in log, nf
 
 
 if __name__ == '__main__':
