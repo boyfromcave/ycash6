@@ -9,6 +9,7 @@
 #include "coins.h"
 #include "consensus/validation.h"
 #include "core_io.h"
+#include "httprpc.h"
 #include "key_io.h"
 #include "main.h"
 #include "policy/policy.h"
@@ -21,6 +22,9 @@
 #include "util/strencodings.h"
 #include "vault/node.h"
 #include "yugen/state.h"
+#ifdef ENABLE_WALLET
+#include "wallet/rpcwallet.h"
+#endif
 
 #include <map>
 #include <mutex>
@@ -231,6 +235,13 @@ UniValue submittransfer(const UniValue& params, bool fHelp)
     const UniValue& req = params[0];
     std::string route = req.exists("route") ? req["route"].get_str() : "leaf";
     if (route != "leaf") throw JSONRPCError(RPC_INVALID_PARAMETER, "only the leaf route is served on this node");
+#ifdef ENABLE_WALLET
+    // doc/yugen-bundler-first.md rule 4: the wallet's own Yugen engine (its one-time credential, wallet/yugenaccount.cpp)
+    // submits through here; its transfers go to the -yugenbundler list first, the leaf only as the fallback.
+    if (IsYugenEngineRequest() && req["tx"].isStr()) {
+        if (auto r = YugenEngineSubmitTransfer(req["tx"].get_str())) return *r;
+    }
+#endif
     UniValue p(UniValue::VARR);
     p.push_back(req["tx"]);
     UniValue txid = sendrawtransaction(p, false);

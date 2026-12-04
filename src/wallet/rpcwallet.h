@@ -10,6 +10,10 @@
 #include "amount.h"
 #include "script/standard.h"
 
+#include <univalue.h>
+
+#include <optional>
+
 class CRPCTable;
 
 void RegisterWalletRPCCommands(CRPCTable &tableRPC);
@@ -19,6 +23,10 @@ void RegisterWalletRPCCommands(CRPCTable &tableRPC);
 void ThreadYugenDeposits();
 /** Reads <datadir>/yugen-deposits.json (if any) and locks the open deposits' coins again; true if one is open. */
 bool YugenDepositsInit();
+/** doc/yugen-bundler-first.md rule 4: submittransfer from the wallet's Yugen engine (its one-time RPC credential): the
+ *  transfer goes to the -yugenbundler list first and is followed as a record of kind "transfer" (yugen_depositstatus).
+ *  nullopt when it is not routed (no bundler or bundler client configured, not a leaf transfer); throws a refusal. */
+std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex);
 
 /**
  * Refuse (RPC_INVALID_ADDRESS_OR_KEY) a payment to a post-quantum destination (sq…/tq…/rq…, D-Q-20) that the

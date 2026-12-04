@@ -12,6 +12,8 @@
 #include "ui_interface.h"
 #include "crypto/hmac_sha256.h"
 #include <stdio.h>
+#include <mutex>
+#include <set>
 
 #include <boost/algorithm/string.hpp> // boost::trim
 
@@ -121,8 +123,37 @@ static bool multiUserAuthorized(std::string strUserPass)
     return false;
 }
 
-static bool RPCAuthorized(const std::string& strAuth)
+// doc/yugen-bundler-first.md rule 4: the one-time credentials the wallet hands its Yugen engine per call (yugenaccount.cpp);
+// a request authorised by one is the engine's, so the node routes the engine's transfers to a bundler first.
+static std::mutex cs_yugenEngineCreds;
+static std::set<std::string> yugenEngineCreds;
+static thread_local bool fYugenEngineRequest = false;
+
+void AddYugenEngineCredential(const std::string& userColonPass)
 {
+    std::lock_guard<std::mutex> g(cs_yugenEngineCreds);
+    yugenEngineCreds.insert(userColonPass);
+}
+
+void RemoveYugenEngineCredential(const std::string& userColonPass)
+{
+    std::lock_guard<std::mutex> g(cs_yugenEngineCreds);
+    yugenEngineCreds.erase(userColonPass);
+}
+
+bool IsYugenEngineRequest() { return fYugenEngineRequest; }
+
+static bool YugenEngineAuthorized(const std::string& strUserPass)
+{
+    std::lock_guard<std::mutex> g(cs_yugenEngineCreds);
+    bool found = false;
+    for (const auto& c : yugenEngineCreds) found |= TimingResistantEqual(strUserPass, c);
+    return found;
+}
+
+static bool RPCAuthorized(const std::string& strAuth, bool& engine)
+{
+    engine = false;
     if (strRPCUserColonPass.empty()) // Belt-and-suspenders measure if InitRPCAuthentication was not called
         return false;
     if (strAuth.substr(0, 6) != "Basic ")
@@ -133,6 +164,10 @@ static bool RPCAuthorized(const std::string& strAuth)
     
     //Check if authorized under single-user field
     if (TimingResistantEqual(strUserPass, strRPCUserColonPass)) {
+        return true;
+    }
+    if (YugenEngineAuthorized(strUserPass)) {
+        engine = true;
         return true;
     }
     return multiUserAuthorized(strUserPass);
@@ -153,7 +188,8 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
         return false;
     }
 
-    if (!RPCAuthorized(authHeader.second)) {
+    bool engine = false;
+    if (!RPCAuthorized(authHeader.second, engine)) {
         LogPrintf("ThreadRPCServer incorrect password attempt from %s\n", req->GetPeer().ToString());
 
         /* Deter brute-forcing
@@ -165,6 +201,11 @@ static bool HTTPReq_JSONRPC(HTTPRequest* req, const std::string &)
         req->WriteReply(HTTP_UNAUTHORIZED);
         return false;
     }
+
+    struct EngineFlag {
+        explicit EngineFlag(bool on) { fYugenEngineRequest = on; }
+        ~EngineFlag() { fYugenEngineRequest = false; }
+    } engineFlag(engine);
 
     JSONRequest jreq;
     try {

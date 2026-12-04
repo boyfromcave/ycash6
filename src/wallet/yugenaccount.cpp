@@ -12,6 +12,7 @@
 #include "chainparamsbase.h"
 #include "consensus/upgrades.h"
 #include "hash.h"
+#include "httprpc.h"
 #include "init.h"
 #include "main.h"
 #include "random.h"
@@ -440,47 +441,36 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     fs::create_directories(Dir());
     std::vector<std::string> argv{Binary(), "-datadir=" + Dir().string(), "-network=" + NetworkName(),
                                   strprintf("-node=127.0.0.1:%d", GetArg("-rpcport", BaseParams().RPCPort()))};
-    // No secret on the command line (it is visible to every local user): rpcuser/rpcpassword go to the engine
-    // in a 0600 cookie-format file removed after the call; the node's own cookie file otherwise.
-    fs::path credFile;
-    if (mapArgs.count("-rpcpassword") && !GetArg("-rpcpassword", "").empty()) {
-        credFile = Dir() / strprintf(".rpccred-%s", GetRandHash().GetHex().substr(0, 16));
+    // No secret on the command line (it is visible to every local user): the engine gets a one-time RPC credential for
+    // this call in a 0600 cookie-format file removed after the call, never the node's own rpcpassword or cookie.
+    // doc/yugen-bundler-first.md rule 4: a request authorised by it is the engine's, so the node hands the transfers
+    // the engine submits (submittransfer) to a bundler first (wallet/rpcwallet.cpp YugenEngineSubmitTransfer).
+    const std::string cred = "__yugenengine:" + GetRandHash().GetHex();
+    const fs::path credFile = Dir() / strprintf(".rpccred-%s", GetRandHash().GetHex().substr(0, 16));
+    {
         int cfd = open(credFile.string().c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (cfd < 0) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: cannot write the engine's credential file");
-        const std::string c = GetArg("-rpcuser", "") + ":" + GetArg("-rpcpassword", "");
-        const bool ok = write(cfd, c.data(), c.size()) == (ssize_t)c.size();
+        const bool ok = write(cfd, cred.data(), cred.size()) == (ssize_t)cred.size();
         close(cfd);
         if (!ok) { fs::remove(credFile); throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: cannot write the engine's credential file"); }
         argv.push_back("-rpccookiefile=" + credFile.string());
-    } else {
-        fs::path c(GetArg("-rpccookiefile", ".cookie"));
-        if (!c.is_absolute()) c = GetDataDir() / c;
-        argv.push_back("-rpccookiefile=" + c.string());
     }
+    AddYugenEngineCredential(cred);
+    struct CredGuard {
+        const std::string& c; const fs::path& f;
+        ~CredGuard() { RemoveYugenEngineCredential(c); boost::system::error_code ec; fs::remove(f, ec); }
+    } credGuard{cred, credFile};
     if (!GetArg("-yugenhosts", "").empty()) argv.push_back("-yugenhosts=" + GetArg("-yugenhosts", ""));
     if (mapArgs.count("-yugenbundlerwait")) argv.push_back(strprintf("-yugenbundlerwait=%d", GetArg("-yugenbundlerwait", 8)));
     // N-A5: the seed lives in wallet.dat only; the engine gets it per call on fd 3, never argv, env or a file.
-    CKeyingMaterial seed;
-    try {
-        seed = AccountSeed(seedOverride);
-    } catch (...) {
-        if (!credFile.empty()) fs::remove(credFile);
-        throw;
-    }
+    CKeyingMaterial seed = AccountSeed(seedOverride);
     argv.push_back("-seedfd=3");
     argv.push_back(method);
     argv.push_back(params.write());
     if (timeoutSecs <= 0) timeoutSecs = GetArg("-yugenprovetimeout", 1800);
     int status = 0;
     bool timedOut = false;
-    std::string out;
-    try {
-        out = RunProcess(argv, timeoutSecs, status, timedOut, &seed);
-    } catch (...) {
-        if (!credFile.empty()) fs::remove(credFile);
-        throw;
-    }
-    if (!credFile.empty()) fs::remove(credFile);
+    std::string out = RunProcess(argv, timeoutSecs, status, timedOut, &seed);
     if (timedOut) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine timed out (-yugenprovetimeout) or the node is shutting down");
     UniValue v;
     std::string line = out.substr(0, out.find('\n'));
