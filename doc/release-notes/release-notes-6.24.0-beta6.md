@@ -45,6 +45,11 @@ Wallet: bundler first
 - Bundler URLs are `https://`, or `http://` to loopback only. `yugen-sendbuild` gains `submit` and
   `status` (JSON-RPC 2.0 to the bundler, rustls with compiled-in web roots).
 - YecWallet reaches the bundler through its bundled ycashd: set `yugenbundler=` in `ycash.conf`.
+- **Deposit status.** `yugen_depositstatus ( "nf1" )` reports each bundled deposit (`state`, `route`,
+  `txid`, `bundler`, `fallback_reason`, ...). A submission that went out and may be held by a bundler
+  (accepted, or no answer) is marked `may_be_held`; a later capacity timeout or verdict then leaves the
+  deposit `unsent`, not `failed`, and its coins stay locked until its nullifier is mined or the tip is
+  past its expiry height plus 10 blocks (`doc/yugen-bundler-first.md`).
 
 Node
 ----
@@ -62,6 +67,12 @@ Node
   limit (transaction, proofs, the coinbase's record run and the 50,000-byte coinbase reserve);
   a bundle over it is refused at submission with `yugen-bundle-over-template-budget` instead of
   being pooled and never mined.
+- **`-yugencheckrate=<n>`** (default 60): `yugen_checktransfer` calls served per minute, a token
+  bucket of its own; an empty bucket answers `busy` (-25), so a bundler cannot starve the node.
+- **Prover pay is consensus.** A bundle's provers are paid from a pot of at most 60% of the bundle's
+  applied fees (`POT_b = floor(600 * F_b / 1000)`); each prover is paid at its own payout script in
+  the coinbase's record run (one output per distinct script, first-paid order, its pays summed), and
+  the including miner keeps the rest. The run is checked by every node; beta6 adds the tests for it.
 - **`-yugenleafwait=<seconds>`** (mining policy, default 0: off). A miner that sets it leaves a Yugen
   leaf transfer out of its block templates for its first seconds in the mempool, giving the
   transfer's bundle time to arrive; after that the leaf is taken as before. A leaf deposit never
