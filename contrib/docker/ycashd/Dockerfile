@@ -21,7 +21,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # own rust-toolchain.toml, so the builder carries rustup with no default toolchain; RUSTUP_AUTO_INSTALL
 # lets the proxy install each pinned toolchain on first use (ycashd's own Rust still comes from depends).
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH RUSTUP_AUTO_INSTALL=1
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
+# rustup-init pinned by version and SHA-256 (no unverified curl | sh).
+ARG RUSTUP_VERSION=1.28.2
+ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
+RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
+      https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init \
+ && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+ && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain none && rm /tmp/rustup-init \
  && rustup --version
 WORKDIR /src
 COPY . .
@@ -33,7 +39,16 @@ RUN --mount=type=cache,id=ycash6-depends-built,target=/src/depends/built \
     --mount=type=cache,id=ycash6-cargo,target=/root/.cargo/registry \
     ./zcutil/build.sh -j${JOBS} \
  && mkdir -p /out && cp src/ycashd src/ycash-cli src/ycash-tx /out/ \
- && for b in yugen-leafverify yugen-sendbuild yewd-yugen; do [ ! -f src/$b ] || cp src/$b /out/; done \
+ && if [ -f src/yugen/leaf.cpp ]; then \
+      for b in yugen-leafverify yugen-sendbuild yewd-yugen; do cp src/$b /out/ || { echo "missing Yugen helper $b"; exit 1; }; done \
+   && sh contrib/yugen-leafverify/scripts/deps.sh >/dev/null \
+   && d=contrib/yugen-leafverify/deps/yugen-proof-b2 \
+   && want=$(awk '$1=="yugen-proof-b2"{print $3}' contrib/yugen-leafverify/PINS) \
+   && [ "$(git -C "$d" rev-parse HEAD)" = "$want" ] \
+   && (cd "$d" && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
+        cargo build --release --locked --features cat1t,blake3 --bin b2verify --target-dir target) \
+   && cp "$d/target/release/b2verify" /out/; \
+   fi \
  && strip /out/*
 
 FROM ubuntu:22.04
