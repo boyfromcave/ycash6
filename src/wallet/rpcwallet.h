@@ -23,7 +23,7 @@ void RegisterWalletRPCCommands(CRPCTable &tableRPC);
 void ThreadYugenDeposits();
 /** Reads <datadir>/yugen-deposits.json (if any) and locks the open deposits' coins again; true if one is open. */
 bool YugenDepositsInit();
-/** doc/yugen-bundler-first.md rule 4: submittransfer from the wallet's Yugen engine (its one-time RPC credential): the
+/** doc/yugen-bundler-first.md rule 4: submittransfer from the wallet's Yugen engine (its per-call RPC credential (valid while that engine call runs)): the
  *  transfer goes to the -yugenbundler list first and is followed as a record of kind "transfer" (yugen_depositstatus).
  *  nullopt when it is not routed (no bundler or bundler client configured, not a leaf transfer); throws a refusal. */
 std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex);

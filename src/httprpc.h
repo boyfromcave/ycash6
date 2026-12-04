@@ -36,7 +36,7 @@ void InterruptREST();
  */
 void StopREST();
 
-/** doc/yugen-bundler-first.md rule 4: a one-time RPC credential ("user:password") the wallet hands its Yugen engine
+/** doc/yugen-bundler-first.md rule 4: a per-call RPC credential (valid while that engine call runs) ("user:password") the wallet hands its Yugen engine
  *  for one call (wallet/yugenaccount.cpp), accepted until it is removed. */
 void AddYugenEngineCredential(const std::string& userColonPass);
 void RemoveYugenEngineCredential(const std::string& userColonPass);

@@ -441,7 +441,7 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     fs::create_directories(Dir());
     std::vector<std::string> argv{Binary(), "-datadir=" + Dir().string(), "-network=" + NetworkName(),
                                   strprintf("-node=127.0.0.1:%d", GetArg("-rpcport", BaseParams().RPCPort()))};
-    // No secret on the command line (it is visible to every local user): the engine gets a one-time RPC credential for
+    // No secret on the command line (it is visible to every local user): the engine gets a per-call RPC credential (valid while that engine call runs) for
     // this call in a 0600 cookie-format file removed after the call, never the node's own rpcpassword or cookie.
     // doc/yugen-bundler-first.md rule 4: a request authorised by it is the engine's, so the node hands the transfers
     // the engine submits (submittransfer) to a bundler first (wallet/rpcwallet.cpp YugenEngineSubmitTransfer).
@@ -482,6 +482,39 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0))
         throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine failed");
     return v;
+}
+
+int ReleasePendingSpend(const std::string& txid)
+{
+    // doc/yugen-bundler-first.md "Account transfers": the engine (yew ab5007faa) clears a note's pending spend only
+    // when the note's nullifier is mined, and has no call to release one; the node, which knows the transfer can no
+    // longer be mined, clears it in the state file, between engine runs (engineMutex), as the engine writes it.
+    std::unique_lock<std::mutex> g(engineMutex, std::try_to_lock);
+    if (!g.owns_lock()) return -1;
+    if (!fs::exists(StoreFile())) return 0;
+    UniValue v = ReadStoreSecure();
+    if (!find_value(v, "seed").isNull()) {
+        CleanseStr(find_value(v, "seed").get_str());
+        return -1;   // a legacy state file (its seed not yet moved into wallet.dat): left to the migration first
+    }
+    const UniValue& notes = find_value(v, "notes");
+    if (!notes.isArray()) return 0;
+    UniValue out(UniValue::VARR);
+    int n = 0;
+    for (const UniValue& note : notes.getValues()) {
+        UniValue c = note;
+        const UniValue& pend = find_value(note, "pending");
+        if (note.isObject() && pend.isStr() && pend.get_str() == txid && find_value(note, "spent_in").isNull()) {
+            c.pushKV("pending", NullUniValue);
+            n++;
+        }
+        out.push_back(c);
+    }
+    if (n == 0) return 0;
+    v.pushKV("notes", out);
+    WritePrivate(StoreFile(), v.write(1), false);
+    LogPrintf("Yugen account: %d note(s) held by transfer %s are spendable again (it can no longer be mined)\n", n, txid);
+    return n;
 }
 
 UniValue Call(const std::string& method, const UniValue& params, int64_t timeoutSecs)

@@ -7,21 +7,28 @@
 The Yugen account's transfers go to a bundler first (doc/yugen-bundler-first.md rule 4), as its deposits do.
 
 The account's engine (yewd-yugen, -yugenprover) builds a transfer and submits it to this node with submittransfer
-(route "leaf"). It calls in with a one-time RPC credential the wallet hands it for that call; a submittransfer under
+(route "leaf"). It calls in with a per-call RPC credential (valid while that engine call runs) the wallet hands it for that call; a submittransfer under
 that credential goes to the -yugenbundler list first (yugen-sendbuild submit, route "leaf") and is followed as a
 record of kind "transfer" (yugen_depositstatus): the leaf is broadcast only as the fallback.
 
 With a stub bundler client (-yugenbuilder: build, check, submit, status; no proofs) and a stub engine that submits a
 transfer the way the real engine does (submittransfer over JSON-RPC with the credential file it is given):
-1. a transfer the bundler accepts: the operation succeeds, no leaf reaches the mempool, the bundler got it on route
-   "leaf", the record is "submitted"; the engine's credential no longer opens the RPC after its call;
-2. the engine submitting the same transfer again: answered from the record, the bundler is not called again;
-3. a capacity refusal is the engine's error (nothing sent; record "failed"); a transport failure is "retry",
-   resubmitted in the background until the bundler takes it;
+1. a transfer the bundler accepts: the operation succeeds and the bundler got it on route "leaf", the record is
+   "submitted". The node did not try the leaf: the same transaction under the node's own credential (the leaf route)
+   is refused by the node (the stub's anchor and proofs), so an engine call that had gone that way would have failed;
+   the engine's credential no longer opens the RPC after its call;
+2. the engine submitting the same transaction again: answered from the record, the bundler is not called again;
+   another transaction with the same first nullifier (a rebuild) is refused, naming the held one;
+3. a capacity refusal is the engine's error (nothing sent; record "failed"); a transport failure, and a bundler client
+   that gives no answer at all, are "retry" (may be held), resubmitted in the background until the bundler takes it;
    a withdrawal (Yugen -> transparent) is routed the same way;
 4. submittransfer under the node's own credential is still the leaf route (no bundler call);
-5. not mined within -yugenbundlerwait blocks: the leaf fallback is tried (logged; refused here, the stub's proofs fail
-   the node's verifier, so "unsent").
+5. Yugen -> Sapling: the operation waits for the bundled withdrawal at most -yugenbundlerwait + 2 blocks, then fails
+   naming the hop address (the withdrawal is still followed);
+6. not mined within -yugenbundlerwait blocks: the leaf fallback is tried (logged; refused here, the stub's anchor and
+   proofs fail the node's checks, so "unsent"); past expiry + 10 the record is "failed" and the engine's pending
+   notes of it are released in its state file.
+Not covered by the stubs: a bundle actually mined (the real-proof end-to-end run) and so the Sapling send after it.
 Needs yugen-leafverify (the pool tree), as the other yugen_* scripts.
 """
 
@@ -73,6 +80,8 @@ if mode == 'submit':
     s = ctl.get('submit', 'accept')
     if s == 'transport':
         out({'error': 'transport: every bundler failed'})
+    if s == 'crash':
+        sys.exit(3)   # no answer at all (as a time-out): a bundler may hold it
     if s == 'capacity':
         out({'accepted': False, 'bundler': b, 'reason': 'capacity'})
     out({'accepted': True, 'bundler': b})
@@ -106,6 +115,11 @@ elif method in ('send', 'withdraw'):
     if r.get('error'):
         print(json.dumps({'error': r['error']['message']}))
         sys.exit(1)
+    # as the engine's mark_pending: the note it spent is pending under the txid the node answered
+    wf = os.path.join(opts['datadir'], 'wallet.json')
+    st = json.load(open(wf)) if os.path.exists(wf) else {}
+    st.setdefault('notes', []).append({'nf': r['result']['nf1'], 'v': 100000, 'pending': r['result']['txid'], 'spent_in': None})
+    json.dump(st, open(wf, 'w'))
     print(json.dumps({'txid': r['result']['txid'], 'nf1': r['result']['nf1'], 'node_answer': r['result']}))
 else:
     print(json.dumps({}))
@@ -210,7 +224,6 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         assert_equal(r['result']['node_answer']['route'], 'bundle')
         assert_equal(r['result']['node_answer']['state'], 'submitted')
         assert_equal(r['result']['node_answer']['bundler'], BUNDLER)
-        assert_equal(node.getrawmempool(), [])
         leaf = self.submits('leaf')
         assert_equal(len(leaf), 1)
         assert_equal(leaf[0]['tx'], tx)
@@ -220,9 +233,19 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         assert_equal(ds['state'], 'submitted')
         assert_equal(ds['route'], 'bundle')
         assert_equal(ds['accepted_height'], h0)
+        assert 'reason' not in ds and 'fallback_reason' not in ds, ds   # no leaf tried
         assert 'kind' not in node.yugen_depositstatus()[0]   # the deposit
+        # control: the leaf route (the node's own credential) refuses this very transaction, so the engine's call
+        # above, which succeeded, did not go to the mempool
+        n = len(self.calls('submit'))
+        try:
+            node.submittransfer({'tx': tx, 'route': 'leaf'})
+            raise AssertionError('the stub leaf was accepted')
+        except JSONRPCException as e:
+            assert_equal(e.error['code'], -26)
+        assert_equal(len(self.calls('submit')), n)   # and the leaf route calls no bundler
 
-        # the engine's credential is one-time: refused once its call ended
+        # the engine's credential lasts its call only: refused once the call ended
         sends = [json.loads(l) for l in open(os.path.join(self.stub, 'engine.log')) if '"send"' in l]
         cred = sends[-1]['cred']
         assert cred.startswith('__yugenengine:'), cred
@@ -238,7 +261,17 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         r = self.send(acct)
         assert_equal(r['status'], 'success', str(r))
         assert_equal(r['result']['node_answer']['state'], 'submitted')
+        assert_equal(r['result']['txid'], ds['transfer_txid'])
         assert_equal(len(self.submits('leaf')), 1)
+        # a rebuild: same first nullifier, another transaction: refused, the held txid named, nothing sent
+        i = tx.index(nf1) + 64
+        rebuilt = tx[:i] + os.urandom(32).hex() + tx[i + 64:]
+        self.control({'tx': rebuilt})
+        r = self.send(acct)
+        assert_equal(r['status'], 'failed', str(r))
+        assert ds['transfer_txid'] in r['error']['message'], r
+        assert_equal(len(self.submits('leaf')), 1)
+        assert_equal(node.yugen_depositstatus(nf1)['transfer_txid'], ds['transfer_txid'])
 
         # 3. a capacity refusal is the engine's error; a transport failure is retried in the background
         tx2, nf2 = self.transfer_hex()
@@ -252,10 +285,16 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         r = self.send(acct)
         assert_equal(r['status'], 'success', str(r))
         assert_equal(r['result']['node_answer']['state'], 'retry')
-        assert_equal(node.getrawmempool(), [])
         self.control({'tx': tx3})
         self.wait_state(nf3, 'submitted', 60)
-        assert_equal(node.getrawmempool(), [])
+        # no answer from the bundler client (a crash, as a time-out): no verdict, "retry", may be held
+        tx6, nf6 = self.transfer_hex()
+        self.control({'tx': tx6, 'submit': 'crash'})
+        r = self.send(acct)
+        assert_equal(r['status'], 'success', str(r))
+        assert_equal(r['result']['node_answer']['state'], 'retry')
+        self.control({'tx': tx6})
+        self.wait_state(nf6, 'submitted', 60)
 
         # 3b. a withdrawal (Yugen -> transparent) goes the same way: the bundler first, no leaf in the mempool
         tx5, nf5 = self.transfer_hex()
@@ -265,7 +304,6 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         assert_equal(r['status'], 'success', str(r))
         assert_equal(r['result']['nf1'], nf5)
         assert_equal(len(self.submits('leaf')), n + 1)
-        assert_equal(node.getrawmempool(), [])
         assert_equal(node.yugen_depositstatus(nf5)['kind'], 'transfer')
         assert_equal(node.yugen_depositstatus(nf5)['state'], 'submitted')
         assert_equal([json.loads(l)['method'] for l in open(os.path.join(self.stub, 'engine.log'))][-1], 'withdraw')
@@ -281,13 +319,44 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
             assert e.error['code'] in (-25, -26), e.error
         assert_equal(len(self.calls('submit')), n)
 
-        # 5. not mined within -yugenbundlerwait blocks: the leaf fallback is tried (refused: stub proofs), "unsent"
-        node.generate(WAIT + 1)
-        for nf in (nf1, nf3, nf5):
+        # 5. Yugen -> Sapling: the wait for the bundled withdrawal is bounded (-yugenbundlerwait + 2 blocks)
+        tx7, nf7 = self.transfer_hex()
+        self.control({'tx': tx7})
+        op = node.z_sendmany(acct, [{'address': node.z_getnewaddress('sapling'), 'amount': Decimal('0.5')}])
+        t0 = time.time()
+        while node.yugen_depositstatus()[-1]['nf1'] != nf7:
+            assert time.time() - t0 < 60, 'the withdrawal was not submitted'
+            time.sleep(0.5)
+        time.sleep(2)
+        assert_equal(node.z_getoperationstatus([op])[0]['status'], 'executing')
+        for _ in range(WAIT + 3):
+            node.generate(1)
+            time.sleep(1.5)
+        r = self.wait_op(op, 60)
+        assert_equal(r['status'], 'failed', str(r))
+        assert 'is with a bundler' in r['error']['message'] and 'yugen_depositstatus' in r['error']['message'], r
+
+        # 6. not mined within -yugenbundlerwait blocks: the leaf fallback was tried (refused: stub anchor and proofs),
+        # "unsent"; past expiry + 10 "failed", and the engine's pending notes of it are released
+        node.generate(1)
+        for nf in (nf1, nf3, nf5, nf6, nf7):
             ds = self.wait_state(nf, 'unsent', 60)
             assert ds['reason'], ds
         log = open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')).read()
         assert 'transfer %s falls back to a leaf broadcast: not mined within %d blocks' % (nf1, WAIT) in log
+        wf = os.path.join(self.options.tmpdir, 'node0', 'regtest', 'yugenwallet', 'wallet.json')
+        txids = {nf: node.yugen_depositstatus(nf)['transfer_txid'] for nf in (nf1, nf3, nf5, nf6, nf7)}
+        pending = {n['pending'] for n in json.load(open(wf))['notes'] if n.get('pending')}
+        assert set(txids.values()) <= pending, (txids, pending)
+        expiry = max(node.yugen_depositstatus(nf)['expiry_height'] for nf in txids)
+        node.generate(expiry + 11 - node.getblockcount())
+        for nf in txids:
+            self.wait_state(nf, 'failed', 60)
+        t0 = time.time()
+        while not all(node.yugen_depositstatus(nf).get('released') for nf in txids) and time.time() - t0 < 60:
+            time.sleep(0.5)
+        pending = {n['pending'] for n in json.load(open(wf))['notes'] if n.get('pending')}
+        assert not (set(txids.values()) & pending), (txids, pending)
 
 
 if __name__ == '__main__':

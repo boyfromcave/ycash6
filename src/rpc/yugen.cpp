@@ -236,7 +236,7 @@ UniValue submittransfer(const UniValue& params, bool fHelp)
     std::string route = req.exists("route") ? req["route"].get_str() : "leaf";
     if (route != "leaf") throw JSONRPCError(RPC_INVALID_PARAMETER, "only the leaf route is served on this node");
 #ifdef ENABLE_WALLET
-    // doc/yugen-bundler-first.md rule 4: the wallet's own Yugen engine (its one-time credential, wallet/yugenaccount.cpp)
+    // doc/yugen-bundler-first.md rule 4: the wallet's own Yugen engine (its per-call credential, wallet/yugenaccount.cpp)
     // submits through here; its transfers go to the -yugenbundler list first, the leaf only as the fallback.
     if (IsYugenEngineRequest() && req["tx"].isStr()) {
         if (auto r = YugenEngineSubmitTransfer(req["tx"].get_str())) return *r;

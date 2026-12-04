@@ -123,7 +123,7 @@ static bool multiUserAuthorized(std::string strUserPass)
     return false;
 }
 
-// doc/yugen-bundler-first.md rule 4: the one-time credentials the wallet hands its Yugen engine per call (yugenaccount.cpp);
+// doc/yugen-bundler-first.md rule 4: the per-call credentials the wallet hands its Yugen engine (each valid while that engine call runs) (yugenaccount.cpp);
 // a request authorised by one is the engine's, so the node routes the engine's transfers to a bundler first.
 static std::mutex cs_yugenEngineCreds;
 static std::set<std::string> yugenEngineCreds;
