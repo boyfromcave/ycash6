@@ -985,6 +985,33 @@ to one block after its wait ends. Not built: peer relay of a bundle's proofs, so
 `submitbundle` was called on has the bundle in its templates (a pool must mine from that node).
 Test: rpc `yugen_leaf_wait`.
 
+### Leaf byte cap in the mempool (`-yugenleafpoolbytes`; lead architect, 2026-12-04)
+
+Mempool policy, no consensus rule. A leaf is about 1.41 MB, so about 56 of them fill the 80 MB
+default `-mempooltxcostlimit`, and one fits a block: a few dozen leaves crowd every pool on the
+network. The per-peer back-off, the refused-before cache and `-yugenpeerverifyrate` bound the
+*verification* peers can cause, not the *bytes* leaves hold; `-yugenleafwait` only affects mining.
+So `AcceptToMemoryPool` caps the bytes of the pooled leaves (every Yugen transaction that is not a
+bundle: transfers and deposits): `yugen::CheckLeafPoolCap`, right after the already-in-pool check,
+before the inputs and the proofs, so a full leaf pool costs no proof verification and no
+verification token.
+- Default 16,000,000 bytes: about 11 leaves, a fifth of the default pool, and about 11 blocks of
+  leaf room; `0` turns the cap off; a value below one leaf makes a bundles-only node.
+- Bundles are never counted and never refused by it: bundler-first is the route that scales, and a
+  bundle that supersedes pooled leaves frees their bytes.
+- Over the cap a leaf is refused `yugen-leaf-pool-full` with DoS 0, as capacity, not as a verdict:
+  not in `recentRejects`, not in the refused-before cache, no back-off for the peer, and not asked
+  for again (a full pool must not cost repeated 1.4 MB downloads). It is taken when it is sent
+  again (a later announcement, the wallet's resend, `sendrawtransaction`) once there is room.
+- The cap applies to every path into the pool, the node's own wallet and leaves returned by a
+  disconnected block included: a refused one is the wallet's to resend, or the bundler's to carry.
+- `-yugenpeerverifyrate` keeps its default of 6 a minute: it is the CPU bound on proof checks and is
+  spent by bundles too, which the cap does not touch; lowering it would slow bundles, and the byte
+  flood it did not stop is now stopped by the cap.
+Tests: gtest `Yugen.LeafPoolCapCountsLeavesOnly`, rpc `yugen_leaf_pool_cap` (a bundles-only node
+takes no leaf from its peer and gives no ban score; with room for one leaf, a second is refused, a
+bundle is accepted at the cap and supersedes the first, and the refused leaf is then taken and mined).
+
 Evidence: a regtest devnet walk (2026-11-25; ycashd 27ad58ee1, yolo + stratum miner, two nodes, yewd
 wallets, no bundle prover at any point):
 - a) 321 blocks mined by yolo, 310 after Yugen activation (height 112); tips agree at every

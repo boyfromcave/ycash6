@@ -3178,3 +3178,69 @@ TEST(Yugen, CheckTransferRefusalCodes) {
     };
     for (const auto& [reason, code] : cases) EXPECT_EQ(YugenRefusalCode(reason), code) << reason;
 }
+
+// Mempool policy (lead architect 2026-12-04): -yugenleafpoolbytes caps the pooled leaves' bytes; a
+// leaf over it is refused for capacity (DoS 0, LEAF_POOL_FULL); bundles are never counted or refused;
+// the count follows additions and removals.
+TEST(Yugen, LeafPoolCapCountsLeavesOnly) {
+    std::vector<unsigned char> b(yugen::FIXED_LEN, 0);
+    b[2] = yugen::LEAFFEE;
+    auto leafOf = [&](uint8_t k, size_t proof) {
+        b[4] = k;   // distinct txids
+        return CTransaction(YugenTx(b, proof, proof));
+    };
+    const CTransaction l1 = leafOf(1, 1000), l2 = leafOf(2, 1000), l3 = leafOf(3, 1000);
+    const CTransaction bundle(YugenTx(MinimalBundle(), 0, 0));
+    ASSERT_FALSE(l1.IsYugenBundle());
+    ASSERT_TRUE(bundle.IsYugenBundle());
+    const size_t sz = ::GetSerializeSize(l1, SER_NETWORK, PROTOCOL_VERSION);
+    auto add = [](CTxMemPool& pool, const CTransaction& tx) {
+        pool.addUnchecked(tx.GetHash(), CTxMemPoolEntry(tx, 0, 0, 0, true, false, 0, 0));
+    };
+    auto check = [](const CTxMemPool& pool, const CTransaction& tx, std::string& reason, int& dos) {
+        CValidationState st;
+        const bool ok = yugen::CheckLeafPoolCap(tx, ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION), pool, st);
+        reason = st.GetRejectReason();
+        dos = -1;
+        st.IsInvalid(dos);
+        return ok;
+    };
+    std::string reason;
+    int dos;
+
+    CTxMemPool pool{CFeeRate(0)};
+    mapArgs["-yugenleafpoolbytes"] = std::to_string(2 * sz);
+    EXPECT_TRUE(check(pool, l1, reason, dos));
+    add(pool, l1);
+    add(pool, bundle);
+    EXPECT_EQ(pool.YugenLeafBytes(), sz);
+    EXPECT_TRUE(check(pool, l2, reason, dos));   // exactly at the cap
+    add(pool, l2);
+    EXPECT_EQ(pool.YugenLeafBytes(), 2 * sz);
+    EXPECT_FALSE(check(pool, l3, reason, dos));
+    EXPECT_EQ(reason, yugen::LEAF_POOL_FULL);
+    EXPECT_EQ(dos, 0);
+    EXPECT_TRUE(check(pool, CTransaction(YugenTx(MinimalBundle(), 1, 0)), reason, dos));   // a bundle: never refused
+    EXPECT_TRUE(check(pool, CTransaction(), reason, dos));                                   // not Yugen
+
+    // Room again after a leaf leaves the pool; the bundle's removal changes nothing.
+    std::list<CTransaction> removed;
+    pool.remove(l1, removed, true);
+    EXPECT_EQ(pool.YugenLeafBytes(), sz);
+    pool.remove(bundle, removed, true);
+    EXPECT_EQ(pool.YugenLeafBytes(), sz);
+    EXPECT_TRUE(check(pool, l3, reason, dos));
+
+    // 0: no cap; a cap below one leaf: no leaf at all (bundles only).
+    mapArgs["-yugenleafpoolbytes"] = "0";
+    EXPECT_TRUE(check(pool, l3, reason, dos));
+    mapArgs["-yugenleafpoolbytes"] = "1";
+    CTxMemPool empty{CFeeRate(0)};
+    EXPECT_FALSE(check(empty, l1, reason, dos));
+    mapArgs.erase("-yugenleafpoolbytes");
+    EXPECT_TRUE(check(pool, l3, reason, dos));   // the default (16 MB)
+    EXPECT_EQ(yugen::DEFAULT_LEAF_POOL_BYTES, 16000000);
+
+    pool.clear();
+    EXPECT_EQ(pool.YugenLeafBytes(), 0u);
+}

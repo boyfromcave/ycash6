@@ -215,6 +215,13 @@ bool HelperGaveUp(const CBlock& block);   // true while this body is paused
 bool PreCheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChainParams& params,
                        CValidationState& state);
 
+// Mempool policy (no consensus rule): a leaf (any Yugen transaction that is not a bundle) of `size`
+// bytes is refused while the pool's leaf bytes plus `size` would exceed -yugenleafpoolbytes, with
+// LEAF_POOL_FULL, DoS 0. A capacity refusal, not a verdict: main.cpp neither remembers it as rejected
+// nor backs the peer off, so the same leaf is taken when announced again once there is room. Cheap,
+// so it runs before the inputs and the proofs. Bundles are never counted and never refused here.
+bool CheckLeafPoolCap(const CTransaction& tx, size_t size, const CTxMemPool& pool, CValidationState& state);
+
 // The same rules for a mempool candidate at the next height, plus nullifier conflicts in the pool.
 bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChainParams& params,
                     CValidationState& state);
@@ -225,6 +232,10 @@ std::string HexRoot(const Root& r);
 static const int64_t DEFAULT_MEMPOOL_VERIFY_TIMEOUT = 120;   // s, -yugenmempoolverifytimeout
 static const int64_t DEFAULT_PEER_VERIFY_RATE = 6;           // per minute, -yugenpeerverifyrate (0: none)
 static const int64_t DEFAULT_LEAF_WAIT = 0;                  // s, -yugenleafwait: a leaf's first seconds out of templates (0: none)
+// Bytes of leaf transactions (transfers and deposits; never bundles) the pool holds at most,
+// -yugenleafpoolbytes (0: no cap). Mempool policy, lead architect 2026-12-04: about 11 leaves of
+// about 1.41 MB, a fifth of the 80 MB default -mempooltxcostlimit, so leaves cannot fill the pool.
+static const int64_t DEFAULT_LEAF_POOL_BYTES = 16000000;
 static const size_t PROOF_CACHE_MAX = 16, BUNDLE_OK_MAX = 4096, REFUSED_CACHE_MAX = 20000;
 // The helper's exit code for a verdict (contrib/yugen-leafverify): every other non-zero exit is a failure.
 static const int HELPER_EXIT_REJECT = 10;
@@ -263,6 +274,8 @@ static const char* const HELPER_NOT_RUN = "helper not run: ";
 static const size_t REFUSED_REASON_MAX = 200;
 // The reject reason of a mempool candidate that found no token: not a refusal (main.cpp asks again).
 static const char* const VERIFY_DEFERRED = "yugen-verify-deferred";
+// The reject reason of a leaf refused at the leaf byte cap (CheckLeafPoolCap): capacity, not a verdict.
+static const char* const LEAF_POOL_FULL = "yugen-leaf-pool-full";
 // Round 3: the back-off after a peer's refused Yugen transaction: 10 s, doubled per refusal in a row
 // up to 10 min; a peer quiet for 20 min starts again at 10 s. Updates the counters; returns the end.
 int64_t RefusalBackoff(int& refusals, int64_t& lastRefusal, int64_t nowMicros);

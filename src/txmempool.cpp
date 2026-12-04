@@ -451,6 +451,7 @@ bool CTxMemPool::addUnchecked(const uint256& hash, const CTxMemPoolEntry &entry,
 
     nTransactionsUpdated++;
     totalTxSize += entry.GetTxSize();
+    if (tx.IsYugen() && !tx.IsYugenBundle()) yugenLeafBytes += entry.GetTxSize();
 
     return true;
 }
@@ -586,6 +587,7 @@ void CTxMemPool::removeUnchecked(txiter it)
     setYugenRelated.erase(it->GetTx().GetHash());
 
     totalTxSize -= it->GetTxSize();
+    if (it->GetTx().IsYugen() && !it->GetTx().IsYugenBundle()) yugenLeafBytes -= it->GetTxSize();
     cachedInnerUsage -= it->DynamicMemoryUsage();
     cachedInnerUsage -= memusage::DynamicUsage(mapLinks[it].parents) + memusage::DynamicUsage(mapLinks[it].children);
     mapLinks.erase(it);
@@ -839,6 +841,12 @@ const CTransaction* CTxMemPool::spenderOf(const COutPoint& out) const
     return it == mapNextTx.end() ? nullptr : it->second.ptx;
 }
 
+uint64_t CTxMemPool::YugenLeafBytes() const
+{
+    LOCK(cs);
+    return yugenLeafBytes;
+}
+
 bool CTxMemPool::yugenNullifierExists(const std::array<uint8_t, 32>& nf) const
 {
     LOCK(cs);
@@ -962,6 +970,7 @@ void CTxMemPool::_clear()
     mapNextTx.clear();
     setYugenRelated.clear();
     totalTxSize = 0;
+    yugenLeafBytes = 0;
     cachedInnerUsage = 0;
     ++nTransactionsUpdated;
 }
@@ -982,7 +991,7 @@ void CTxMemPool::check(const CCoinsViewCache *pcoins) const
 
     LogPrint("mempool", "Checking mempool with %u transactions and %u inputs\n", (unsigned int)mapTx.size(), (unsigned int)mapNextTx.size());
 
-    uint64_t checkTotal = 0;
+    uint64_t checkTotal = 0, checkYugenLeaf = 0;
     uint64_t innerUsage = 0;
 
     CCoinsViewCache mempoolDuplicate(const_cast<CCoinsViewCache*>(pcoins));
@@ -993,6 +1002,7 @@ void CTxMemPool::check(const CCoinsViewCache *pcoins) const
     for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
         unsigned int i = 0;
         checkTotal += it->GetTxSize();
+        if (it->GetTx().IsYugen() && !it->GetTx().IsYugenBundle()) checkYugenLeaf += it->GetTxSize();
         innerUsage += it->DynamicMemoryUsage();
         const CTransaction& tx = it->GetTx();
         txlinksMap::const_iterator linksiter = mapLinks.find(it);
@@ -1088,6 +1098,7 @@ void CTxMemPool::check(const CCoinsViewCache *pcoins) const
     checkNullifiers(mapOrchardNullifiers);
 
     assert(totalTxSize == checkTotal);
+    assert(yugenLeafBytes == checkYugenLeaf);
     assert(innerUsage == cachedInnerUsage);
 }
 

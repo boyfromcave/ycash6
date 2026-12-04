@@ -348,6 +348,7 @@ private:
     unsigned int nTransactionsUpdated;
 
     uint64_t totalTxSize = 0;  //!< sum of all mempool tx' byte sizes
+    uint64_t yugenLeafBytes = 0;  //!< the byte sizes of the pooled Yugen leaves (not bundles), -yugenleafpoolbytes
     uint64_t cachedInnerUsage; //!< sum of dynamic memory usage of all the map elements (NOT the maps themselves)
 
     std::map<uint256, const CTransaction*> mapRecentlyAddedTx;
@@ -570,6 +571,8 @@ public:
     // `out` as an input; nullptr if none.
     const CTransaction* yugenDepositTx(const COutPoint& out) const;
     const CTransaction* spenderOf(const COutPoint& out) const;
+    // The byte sizes of the pooled Yugen leaves (transfers and deposits, never bundles).
+    uint64_t YugenLeafBytes() const;
     // Review H-2: removes pooled Yugen transactions that `stale` refuses for the next block.
     void removeYugenStale(const std::function<bool(const CTransaction&)>& stale);
 

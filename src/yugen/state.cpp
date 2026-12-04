@@ -1764,6 +1764,18 @@ int64_t RefusalBackoff(int& refusals, int64_t& lastRefusal, int64_t nowMicros)
     return nowMicros + std::min(b, MAX);
 }
 
+bool CheckLeafPoolCap(const CTransaction& tx, size_t size, const CTxMemPool& pool, CValidationState& state)
+{
+    if (!tx.IsYugen() || tx.IsYugenBundle()) return true;
+    const int64_t cap = GetArg("-yugenleafpoolbytes", DEFAULT_LEAF_POOL_BYTES);
+    if (cap <= 0) return true;
+    const uint64_t held = pool.YugenLeafBytes();
+    if (held + size <= (uint64_t)cap) return true;
+    LogPrint("mempool", "Yugen leaf %s refused: %u leaf bytes in the pool, %u more over -yugenleafpoolbytes=%d\n",
+             tx.GetHash().ToString(), held, size, cap);
+    return state.DoS(0, false, REJECT_INVALID, LEAF_POOL_FULL);
+}
+
 // The full rules for the next block (helper included), run just before the pool accepts the tx.
 // Every refusal here is DoS 0 (review M-3): each depends on the state at the tip (anchors, the
 // nullifier set, the turnstile, and the proofs, which verify against the anchor's root and block
