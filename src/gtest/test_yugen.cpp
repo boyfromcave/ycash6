@@ -3107,10 +3107,20 @@ TEST(Yugen, WalletBundleRecordView) {
     }
 
     CWallet wallet(Params());
-    LOCK(wallet.cs_wallet);
+    LOCK2(cs_main, wallet.cs_wallet);
     ASSERT_TRUE(wallet.AddKey(vb.key));
     CWalletTx wtx(&wallet, view);
     wtx.mapValue["yugenview"] = yugenwallet::RecordViewHex(view);
+    // The bundle is mined: a spend counts only from a transaction in the chain or the mempool
+    // (CMerkleTx::GetDepthInMainChain), so the test chain's tip is the bundle's block.
+    uint256 minedHash = c.h0;
+    CBlockIndex mined;
+    mined.nHeight = 0;
+    mined.phashBlock = &minedHash;
+    mapBlockIndex[minedHash] = &mined;
+    chainActive.SetTip(&mined);
+    wtx.hashBlock = minedHash;
+    wtx.nIndex = 1;
     // wallet.dat: the bundle as mined (its txid reads back), the view restored from mapValue.
     {
         CDataStream ss(SER_DISK, CLIENT_VERSION);
@@ -3134,6 +3144,8 @@ TEST(Yugen, WalletBundleRecordView) {
     EXPECT_EQ(wallet.GetDebit(wtx, ISMINE_ALL), vb.coinValue);
     EXPECT_EQ(wallet.GetCredit(wtx, ISMINE_ALL), vb.change + vb.withdrawal);
     EXPECT_FALSE(wallet.IsSpent(bundle.GetHash(), 0, std::nullopt));
+    chainActive.SetTip(nullptr);
+    mapBlockIndex.erase(minedHash);
 }
 
 // The shared refusal codes of yugen_checktransfer (doc/yugen-bundler-first.md; kogany refusal_code).

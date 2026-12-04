@@ -308,9 +308,9 @@ class YugenBundleVbTest(YugenBundleTest):
         sync_blocks([n0, n1])
         self.check('reconnect: the outputs are back', n0.gettxout(txid, 0) is not None and n0.gettxout(coin[0], coin[1]) is None)
         assert_equal(n0.yugen_getinfo()['pool_balance_zat'], n1.yugen_getinfo()['pool_balance_zat'])
-        again = lambda u: (coin[0], coin[1]) not in u and (txid, 0) in u
-        u = wallet_coins(n0, again)
-        self.check('wallet after a reconnect: the coin spent, the change back', again(u), str(u))
+        spent_and_back = lambda u: (coin[0], coin[1]) not in u and (txid, 0) in u
+        u = wallet_coins(n0, spent_and_back)
+        self.check('wallet after a reconnect: the coin spent, the change back', spent_and_back(u), str(u))
 
         # Node 1's address index: a disconnect of the bundle's block undoes the bundle's entries.
         n1.invalidateblock(tip)
@@ -338,7 +338,7 @@ class YugenBundleVbTest(YugenBundleTest):
         self.nodes[0] = n0 = start_node(0, self.options.tmpdir, ARGS)
         connect_nodes_bi(self.nodes, 0, 1)
         u = wallet_coins(n0)
-        self.check('wallet after a restart: the coin spent, the change its coin', again(u), str(u))
+        self.check('wallet after a restart: the coin spent, the change its coin', spent_and_back(u), str(u))
         raw = n0.createrawtransaction([{'txid': txid, 'vout': 0}], {n0.getnewaddress(): 0.4999})
         signed = n0.signrawtransaction(raw)
         self.check('wallet: the change is signed from the wallet alone', signed['complete'], str(signed))
