@@ -29,6 +29,8 @@ RUN curl --proto '=https' --tlsv1.2 -sSfo /tmp/rustup-init \
  && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c - \
  && chmod +x /tmp/rustup-init && /tmp/rustup-init -y --profile minimal --default-toolchain none && rm /tmp/rustup-init \
  && rustup --version
+# b2verify is built from a copy outside /src: the tree's .cargo config replaces crates-io with
+# depends' vendored sources, which lack b2verify's locked crates.
 WORKDIR /src
 COPY . .
 ARG JOBS=4
@@ -45,9 +47,10 @@ RUN --mount=type=cache,id=ycash6-depends-built,target=/src/depends/built \
    && d=contrib/yugen-leafverify/deps/yugen-proof-b2 \
    && want=$(awk '$1=="yugen-proof-b2"{print $3}' contrib/yugen-leafverify/PINS) \
    && [ "$(git -C "$d" rev-parse HEAD)" = "$want" ] \
-   && (cd "$d" && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
+   && rm -rf /tmp/b2 && cp -a "$d" /tmp/b2 \
+   && (cd /tmp/b2 && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
         cargo build --release --locked --features cat1t,blake3 --bin b2verify --target-dir target) \
-   && cp "$d/target/release/b2verify" /out/; \
+   && cp /tmp/b2/target/release/b2verify /out/; \
    fi \
  && strip /out/*
 
