@@ -53,6 +53,7 @@
 #include "wallet/yugenaccount.h"
 #include "script/sign.h"
 #include <fcntl.h>
+#include <functional>
 #include <fstream>
 #include <poll.h>
 #include <signal.h>
@@ -6003,7 +6004,9 @@ static bool YugenSendConfigured()
 }
 
 // Runs `yugen-sendbuild <mode> <input file>` without a shell; returns its JSON line; throws the helper's refusal.
-static UniValue RunYugenSendBuild(const std::string& mode, const UniValue& input)
+// `timeoutSecs` 0: -yugenprovetimeout (a build proves). A timeout, a crash or no answer is RPC_WALLET_ERROR; a refusal
+// the helper states is RPC_INVALID_PARAMETER.
+static UniValue RunYugenSendBuild(const std::string& mode, const UniValue& input, int64_t timeoutSecs = 0)
 {
     fs::path d = GetDataDir() / "yugen-tmp";
     fs::create_directories(d);
@@ -6036,7 +6039,7 @@ static UniValue RunYugenSendBuild(const std::string& mode, const UniValue& input
     }
     close(fd[1]);
     std::string out;
-    const int64_t deadline = GetTimeMillis() + 1000 * GetArg("-yugenprovetimeout", 1800);
+    const int64_t deadline = GetTimeMillis() + 1000 * (timeoutSecs > 0 ? timeoutSecs : GetArg("-yugenprovetimeout", 1800));
     bool timedOut = false;
     char buf[65536];
     for (;;) {
@@ -6056,7 +6059,7 @@ static UniValue RunYugenSendBuild(const std::string& mode, const UniValue& input
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     fs::remove(p);
-    if (timedOut) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: the transfer builder timed out (-yugenprovetimeout)");
+    if (timedOut) throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: the transfer builder timed out (%s)", mode));
     UniValue v;
     if (!v.read(out.substr(0, out.find('\n'))) || !v.isObject())
         throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: the transfer builder failed (exit %d; is -yugenbuilder set?)",
@@ -6093,6 +6096,9 @@ static std::string YugenMemoHex(const UniValue& memo)
 // with a back-off), "capacity-wait", "submitted", "leaf-fallback", "unsent" (no leaf could be sent: the bundler may
 // still hold it, so it stays open until it can no longer be mined) and the ends "mined", "forwarded" (a hop record
 // whose deposit was built), "failed". Review F1: nothing is "failed" while its nullifier can still be mined.
+// Rule 4: a transfer of the wallet's Yugen account, submitted by its engine (submittransfer under the engine's per-call
+// credential, YugenEngineSubmitTransfer), is a record of kind "transfer" here: the same bundler route ("leaf": the
+// transaction a bundler takes is the leaf itself), back-off, wait and leaf fallback; it has no coins of this wallet.
 struct YugenDeposit {
     std::string nf1, opid, state, bundler, txid, why, fallbackReason, hop, to, memo;
     std::string depHex, leafHex;   // the deposit (dep_sighash) and its leaf (ZIP-243), kept until the outcome
@@ -6100,7 +6106,11 @@ struct YugenDeposit {
     int64_t amount{0}, created{0}, updated{0};
     int since{-1}, capSince{-1}, retrySince{-1}, expiry{0}, minDepth{1};
     bool sapling{false}, mayBeHeld{false};   // mayBeHeld: a submission went out that a bundler may hold
+    bool transfer{false};   // an account transfer (depHex == leafHex), not a deposit
+    std::string engineTxid;   // a transfer: the leaf's txid, the one the engine holds its notes pending under
+    bool released{false};     // a failed transfer: the engine's pending notes cleared (yugenwallet::ReleasePendingSpend)
     int64_t nextAsk{0}, backoff{0};   // not persisted
+    const char* Kind() const { return transfer ? "transfer" : "deposit"; }
 };
 static std::mutex yugenDepMutex;
 static std::map<std::string, YugenDeposit> yugenDeposits;
@@ -6131,6 +6141,9 @@ static UniValue YugenDepositJSON(const YugenDeposit& d, bool full)
 {
     UniValue o(UniValue::VOBJ);
     o.pushKV("nf1", d.nf1);
+    if (d.transfer) o.pushKV("kind", "transfer");
+    if (d.transfer) o.pushKV("transfer_txid", d.engineTxid);
+    if (d.transfer && d.state == "failed") o.pushKV("released", d.released);
     o.pushKV("state", d.state);
     o.pushKV("route", d.state == "leaf-fallback" || (!d.fallbackReason.empty() && d.state != "unsent") ? "leaf-fallback" : "bundle");
     if (!d.opid.empty()) o.pushKV("operationid", d.opid);
@@ -6223,6 +6236,9 @@ static void YugenDepositLoad()
             d.created = num("created", 0); d.updated = num("updated", 0);
             d.sapling = find_value(v, "sapling").isTrue();
             d.mayBeHeld = find_value(v, "may_be_held").isTrue();
+            d.transfer = str("kind") == "transfer";
+            d.engineTxid = str("transfer_txid");
+            d.released = find_value(v, "released").isTrue();
             const UniValue& ins = find_value(v, "inputs");
             if (ins.isArray()) for (const auto& i : ins.getValues()) {
                 const std::string x = i.get_str();
@@ -6291,19 +6307,24 @@ static int YugenBundlerWait() { return (int)std::max<int64_t>(1, GetArg("-yugenb
 // CAPACITY (ruling 2: temporary), TRANSPORT (every bundler failed or was busy, or a bundler answered another nf1:
 // retried with a back-off within -yugenbundlerwait, then rule 5's fallback) or VERDICT (final).
 struct YugenSubmitResult { enum Kind { ACCEPTED, CAPACITY, TRANSPORT, VERDICT } kind; std::string bundler, reason; };
-static YugenSubmitResult YugenSubmitDeposit(const std::vector<std::string>& bundlers, const std::string& txHex, const std::string& nf1)
+static YugenSubmitResult YugenSubmitDeposit(const std::vector<std::string>& bundlers, const std::string& txHex, const std::string& nf1,
+                                            bool transfer = false)
 {
     if (bundlers.empty()) return {YugenSubmitResult::TRANSPORT, "", "no -yugenbundler configured"};
     UniValue in(UniValue::VOBJ), list(UniValue::VARR);
     for (const auto& u : bundlers) list.push_back(u);
     in.pushKV("bundlers", list);
-    in.pushKV("route", "deposit");
+    in.pushKV("route", transfer ? "leaf" : "deposit");
     in.pushKV("tx", txHex);
     UniValue r;
     try {
-        r = RunYugenSendBuild("submit", in);
+        // the helper waits up to 130 s per bundler (connect 10 s, reply 120 s, contrib/yugen-sendbuild/src/bundler.rs)
+        r = RunYugenSendBuild("submit", in, 140 * (int64_t)bundlers.size() + 30);
     } catch (const UniValue& e) {
         const std::string m = find_value(e, "message").get_str();
+        // Review: no answer (the helper timed out, crashed or printed nothing) is no verdict: a bundler may hold it
+        if (find_value(e, "code").get_int() != RPC_INVALID_PARAMETER)
+            return {YugenSubmitResult::TRANSPORT, "", "no answer from the bundler client: " + (m.compare(0, 7, "Yugen: ") == 0 ? m.substr(7) : m)};
         const std::string tag = "Yugen: transport: ";
         if (m.compare(0, tag.size(), tag) != 0) return {YugenSubmitResult::VERDICT, "", m.compare(0, 7, "Yugen: ") == 0 ? m.substr(7) : m};
         return {YugenSubmitResult::TRANSPORT, "", m.substr(7)};
@@ -6319,7 +6340,7 @@ static YugenSubmitResult YugenSubmitDeposit(const std::vector<std::string>& bund
     const UniValue& rn = find_value(r, "nf1");
     if (rn.isStr() && rn.get_str() != nf1) {
         o.kind = YugenSubmitResult::TRANSPORT;
-        o.reason = strprintf("the bundler %s answered nf1 %s for deposit %s", o.bundler, rn.get_str(), nf1);
+        o.reason = strprintf("the bundler %s answered nf1 %s for %s %s", o.bundler, rn.get_str(), transfer ? "transfer" : "deposit", nf1);
     }
     return o;
 }
@@ -6338,7 +6359,7 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
         d.bundler = r.bundler;
         d.since = h;
         d.nextAsk = 0;
-        LogPrintf("Yugen: deposit %s accepted by the bundler %s%s\n", d.nf1, r.bundler, r.reason.empty() ? "" : " (" + r.reason + ")");
+        LogPrintf("Yugen: %s %s accepted by the bundler %s%s\n", d.Kind(), d.nf1, r.bundler, r.reason.empty() ? "" : " (" + r.reason + ")");
         return false;
     case YugenSubmitResult::CAPACITY:
         if (d.capSince < 0) d.capSince = h;
@@ -6355,7 +6376,7 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
             d.why = "the pool is at capacity (value cap or note tree; temporary): the deposit was not sent, try again later";
             YugenDepositUnlock(d);
         } else {
-            LogPrintf("Yugen: the bundler refused deposit %s for capacity (temporary); it is submitted again in the background\n", d.nf1);
+            LogPrintf("Yugen: the bundler refused %s %s for capacity (temporary); it is submitted again in the background\n", d.Kind(), d.nf1);
         }
         return false;
     case YugenSubmitResult::TRANSPORT:
@@ -6364,7 +6385,7 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
         d.why = r.reason;
         d.backoff = d.backoff ? std::min<int64_t>(d.backoff * 2, 120000) : 5000;
         d.nextAsk = GetTimeMillis() + d.backoff;
-        LogPrintf("Yugen: no bundler took deposit %s (%s); submitted again with a back-off\n", d.nf1, r.reason);
+        LogPrintf("Yugen: no bundler took %s %s (%s); submitted again with a back-off\n", d.Kind(), d.nf1, r.reason);
         return h >= d.retrySince + YugenBundlerWait();
     case YugenSubmitResult::VERDICT:
         if (!first || d.mayBeHeld) {
@@ -6376,7 +6397,7 @@ static bool YugenDepositApplySubmit(YugenDeposit& d, const YugenSubmitResult& r,
         }
         d.state = "failed";
         d.why = r.bundler.empty() ? r.reason
-                                  : strprintf("the bundler %s refused the deposit: %s", r.bundler, r.reason.empty() ? "refused" : r.reason);
+                                  : strprintf("the bundler %s refused the %s: %s", r.bundler, d.Kind(), r.reason.empty() ? "refused" : r.reason);
         YugenDepositUnlock(d);
         return false;
     }
@@ -6824,6 +6845,8 @@ static bool YugenNfMined(const std::string& nf1, std::string& txid)
 // it) broadcast once, within its anchor window. Review F1: a deposit that gets no leaf (a Sapling source, ruling 1;
 // the window closing; the node refusing the leaf) is "unsent", not "failed": a bundler may still mine it, so its
 // coins stay locked until its expiry plus a reorg margin has passed with the nullifier not on chain.
+UniValue sendrawtransaction(const UniValue& params, bool fHelp);
+
 static void YugenDepositFallback(YugenDeposit& d, const std::string& why)
 {
     d.fallbackReason = why;
@@ -6836,27 +6859,42 @@ static void YugenDepositFallback(YugenDeposit& d, const std::string& why)
     }
     CMutableTransaction mtx;
     if (!YugenDecodeTx(mtx, d.leafHex)) {
-        d.why = "the deposit's leaf could not be read back (" + why + ")";
+        d.why = std::string("the ") + d.Kind() + "'s leaf could not be read back (" + why + ")";
         return;
     }
     const CTransaction tx(mtx);
     try {
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        const int next = chainActive.Height() + 1;
-        if (IsExpiringSoonTx(tx, next))
-            throw JSONRPCError(RPC_WALLET_ERROR, strprintf("the deposit was not mined through a bundler (%s) and its anchor window "
-                                                           "no longer allows a leaf", why));
-        LogPrintf("Yugen: deposit %s falls back to a leaf broadcast: %s\n", d.nf1, why);
-        SendTransaction(tx, std::vector<ResolvedPayment>(), std::nullopt, false);
+        auto checkWindow = [&]() {
+            AssertLockHeld(cs_main);
+            if (IsExpiringSoonTx(tx, chainActive.Height() + 1))
+                throw JSONRPCError(RPC_WALLET_ERROR, strprintf("the %s was not mined through a bundler (%s) and its anchor window "
+                                                               "no longer allows a leaf", d.Kind(), why));
+            LogPrintf("Yugen: %s %s falls back to a leaf broadcast: %s\n", d.Kind(), d.nf1, why);
+        };
+        if (d.transfer) {
+            // no coin of this wallet: the account's engine follows it by its nullifiers, as submittransfer's leaf
+            // (sendrawtransaction takes its own locks)
+            {
+                LOCK(cs_main);
+                checkWindow();
+            }
+            UniValue p(UniValue::VARR);
+            p.push_back(d.leafHex);
+            sendrawtransaction(p, false);
+        } else {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            checkWindow();
+            SendTransaction(tx, std::vector<ResolvedPayment>(), std::nullopt, false);
+        }
         d.state = "leaf-fallback";
         d.txid = tx.GetHash().GetHex();
         YugenDepositUnlock(d);   // the wallet's own transaction now spends them
     } catch (const UniValue& e) {
         d.why = find_value(e, "message").getValStr();
-        LogPrintf("Yugen: deposit %s: no leaf sent (%s); kept open until it can no longer be mined\n", d.nf1, d.why);
+        LogPrintf("Yugen: %s %s: no leaf sent (%s); kept open until it can no longer be mined\n", d.Kind(), d.nf1, d.why);
     } catch (const std::exception& e) {
         d.why = e.what();
-        LogPrintf("Yugen: deposit %s: no leaf sent (%s); kept open until it can no longer be mined\n", d.nf1, d.why);
+        LogPrintf("Yugen: %s %s: no leaf sent (%s); kept open until it can no longer be mined\n", d.Kind(), d.nf1, d.why);
     }
 }
 
@@ -6867,11 +6905,31 @@ static void YugenResumeHop(YugenDeposit& d, int h);   // after AsyncRPCOperation
 static void YugenDepositStep()
 {
     std::vector<YugenDeposit> open;
+    std::vector<std::pair<std::string, std::string>> release;   // (nf1, transfer txid)
     {
         std::lock_guard<std::mutex> g(yugenDepMutex);
         YugenDepositLoad();
-        for (const auto& [k, d] : yugenDeposits)
+        for (const auto& [k, d] : yugenDeposits) {
             if (YugenDepositOpen(d.state) && !yugenDepInFlight.count(k)) open.push_back(d);
+            if (d.transfer && d.state == "failed" && !d.released && !d.engineTxid.empty()) release.emplace_back(k, d.engineTxid);
+        }
+    }
+    // A failed account transfer can no longer be mined: its notes, which the engine holds pending until their
+    // nullifiers are mined, are made spendable again (retried while the engine runs).
+    for (const auto& [nf1, txid] : release) {
+        int n = -1;
+        try {
+            n = yugenwallet::ReleasePendingSpend(txid);
+        } catch (const UniValue& e) {
+            LogPrintf("Yugen: transfer %s: its notes could not be released: %s\n", nf1, find_value(e, "message").getValStr());
+        }
+        if (n < 0) continue;
+        std::lock_guard<std::mutex> g(yugenDepMutex);
+        auto it = yugenDeposits.find(nf1);
+        if (it == yugenDeposits.end() || it->second.state != "failed") continue;
+        it->second.released = true;
+        it->second.updated = GetTime();
+        YugenDepositSave();
     }
     for (YugenDeposit d : open) {
         if (ShutdownRequested()) return;
@@ -6890,7 +6948,7 @@ static void YugenDepositStep()
             seen = pwalletMain->mapWallet.count(uint256S(minedTxid)) > 0;
         }
         const bool pastExpiry = d.expiry > 0 && h > d.expiry + YUGEN_DEPOSIT_REORG_MARGIN;
-        if (mined && !seen) {
+        if (mined && !seen && !d.transfer) {
             // the block has not reached the wallet yet (MinedRecordView): the coins stay locked one pass more
         } else if (mined) {
             d.state = "mined";
@@ -6915,7 +6973,7 @@ static void YugenDepositStep()
             if (GetTimeMillis() < d.nextAsk) continue;
             // a resubmission (after a capacity wait, a transport failure, a "dropped" or "unknown" status, or a
             // "submitting" record left by a crash): a verdict now may follow an earlier acceptance (review F1)
-            const auto r = YugenSubmitDeposit(YugenBundlers(), d.depHex, d.nf1);
+            const auto r = YugenSubmitDeposit(YugenBundlers(), d.depHex, d.nf1, d.transfer);
             if (YugenDepositApplySubmit(d, r, h, false))
                 YugenDepositFallback(d, r.reason.empty() ? "no bundler took it" : r.reason);
         } else {   // submitted
@@ -6927,7 +6985,7 @@ static void YugenDepositStep()
                 q.pushKV("bundler", d.bundler);
                 q.pushKV("nf1", d.nf1);
                 try {
-                    UniValue s = RunYugenSendBuild("status", q);
+                    UniValue s = RunYugenSendBuild("status", q, 170);
                     const UniValue& st = find_value(s, "status");
                     if (st.isStr() && st.get_str() == "mined") {
                         // advisory: the record ends only when the nullifier is on this node's chain
@@ -6955,9 +7013,133 @@ static void YugenDepositStep()
             d.updated = GetTime();
             it->second = d;
             if (!YugenDepositOpen(d.state))
-                LogPrintf("Yugen: deposit %s: %s%s\n", d.nf1, d.state, d.why.empty() ? (d.txid.empty() ? "" : " in " + d.txid) : " (" + d.why + ")");
+                LogPrintf("Yugen: %s %s: %s%s\n", d.Kind(), d.nf1, d.state, d.why.empty() ? (d.txid.empty() ? "" : " in " + d.txid) : " (" + d.why + ")");
             YugenDepositSave();
         }
+    }
+}
+
+// doc/yugen-bundler-first.md rule 4: a transfer the wallet's Yugen engine submits (submittransfer under the engine's
+// per-call credential) goes to the bundlers first, as yewd's transfers do. The engine is told it was submitted (its
+// notes stay pending until the nullifiers are mined); the record (kind "transfer", yugen_depositstatus) follows it:
+// a transport failure is submitted again with a back-off, an acceptance not mined within -yugenbundlerwait blocks (or
+// dropped by the bundler) falls back to the leaf once. A capacity refusal (ruling 2: temporary; the node refuses the
+// leaf for the same reason) or a verdict is the engine's error: nothing was sent, its notes stay spendable.
+// nullopt: not routed (no -yugenbundler or -yugenbuilder, or not a leaf transfer); the caller broadcasts the leaf.
+std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex)
+{
+    const std::vector<std::string> bundlers = YugenBundlers();
+    if (!pwalletMain || bundlers.empty()) return std::nullopt;
+    if (GetArg("-yugenbuilder", "").empty()) {
+        static std::once_flag noBuilderLogged;
+        std::call_once(noBuilderLogged, []() { LogPrintf("Yugen: -yugenbundler is set but -yugenbuilder (the bundler client) is not; the Yugen account's transfers are broadcast as leaf transactions\n"); });
+        return std::nullopt;
+    }
+    CMutableTransaction mtx;
+    if (!YugenDecodeTx(mtx, txHex)) return std::nullopt;   // the leaf route answers the decode error
+    const CTransaction tx(mtx);
+    const auto t = tx.GetYugenTransfer();
+    if (!t) return std::nullopt;
+    YugenDeposit d;
+    d.transfer = true;
+    d.nf1 = HexStr(t->nf[0].begin(), t->nf[0].end());
+    d.engineTxid = tx.GetHash().GetHex();
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("txid", d.engineTxid);
+    o.pushKV("nf1", d.nf1);
+    o.pushKV("route", "bundle");
+    {
+        std::lock_guard<std::mutex> g(yugenDepMutex);
+        YugenDepositLoad();
+        auto it = yugenDeposits.find(d.nf1);
+        if (it != yugenDeposits.end() && (YugenDepositOpen(it->second.state) || yugenDepInFlight.count(d.nf1))) {
+            const YugenDeposit& held = it->second;
+            if (!held.transfer || held.depHex != txHex) {
+                // Review: the same note in another transaction (the engine rebuilt it after an error, a kill or a
+                // restart): the one held is the one a bundler may mine, so this one is refused, never reported sent.
+                throw JSONRPCError(RPC_VERIFY_REJECTED, strprintf(
+                    "Yugen: transfer %s spends the note of %s %s (nf1 %s), which this node holds for a bundler (state %s); "
+                    "it is followed until it is mined or past block %d (yugen_depositstatus), then its notes are spendable again",
+                    d.engineTxid, held.Kind(), held.transfer ? held.engineTxid : held.txid, d.nf1, held.state,
+                    held.expiry + YUGEN_DEPOSIT_REORG_MARGIN));
+            }
+            // the engine submitting the same transaction again: it is followed already
+            o.pushKV("state", held.state);
+            if (!held.bundler.empty()) o.pushKV("bundler", held.bundler);
+            return o;
+        }
+    }
+    int h;
+    {
+        LOCK(cs_main);
+        h = chainActive.Height();
+    }
+    d.depHex = d.leafHex = txHex;
+    d.expiry = tx.nExpiryHeight;
+    d.created = d.updated = GetTime();
+    d.state = "submitting";
+    YugenDepositAdd(d, true);
+    const YugenSubmitResult r = YugenSubmitDeposit(bundlers, txHex, d.nf1, true);
+    if (r.kind == YugenSubmitResult::CAPACITY) {
+        d.state = "failed";
+        d.bundler = r.bundler;
+        d.why = strprintf("the bundler %s refused the transfer for capacity (the Yugen pool's value cap or note tree; temporary): "
+                          "not sent, try again later", r.bundler);
+    } else {
+        YugenDepositApplySubmit(d, r, h, true);
+    }
+    d.updated = GetTime();
+    if (d.state == "failed") d.released = true;   // the engine is answered an error: it holds no note pending for it
+    YugenDepositAdd(d);
+    if (d.state == "failed") {
+        LogPrintf("Yugen: transfer %s: failed (%s)\n", d.nf1, d.why);
+        throw JSONRPCError(RPC_VERIFY_REJECTED, d.why);
+    }
+    o.pushKV("state", d.state);
+    if (!d.bundler.empty()) o.pushKV("bundler", d.bundler);
+    return o;
+}
+
+// Yugen -> Sapling's hop (rule 4): a withdrawal the node handed to a bundler appears in the wallet as the bundle's
+// record view, under the bundle's txid, or as its leaf after the fallback. Waits (polling the record the deposit thread
+// keeps) until it is one or the other and returns that txid; "" when the withdrawal was not bundled (no record: the
+// leaf's own txid is the one). Bounded (review): -yugenbundlerwait + 2 blocks from the start of the wait, by which the
+// fallback leaf has been sent if the bundle was not mined; also ends on shutdown or when `cancelled` says so. The
+// operation then fails with where the coins go: the withdrawal itself is still followed (yugen_depositstatus).
+static std::string YugenWaitBundledTxid(const std::string& nf1, const std::string& hop, const std::function<bool()>& cancelled)
+{
+    int start;
+    {
+        LOCK(cs_main);
+        start = chainActive.Height();
+    }
+    const int bound = start + YugenBundlerWait() + 2;
+    for (;;) {
+        std::string state, txid, why;
+        {
+            std::lock_guard<std::mutex> g(yugenDepMutex);
+            YugenDepositLoad();
+            auto it = yugenDeposits.find(nf1);
+            if (it == yugenDeposits.end() || !it->second.transfer) return "";
+            state = it->second.state; txid = it->second.txid; why = it->second.why;
+        }
+        if ((state == "mined" || state == "leaf-fallback") && !txid.empty()) return txid;
+        int h;
+        {
+            LOCK(cs_main);
+            h = chainActive.Height();
+        }
+        std::string stop;
+        if (!YugenDepositOpen(state)) stop = strprintf("it was not mined (%s%s)", state, why.empty() ? "" : ": " + why);
+        else if (h >= bound) stop = strprintf("it was not in a block or sent as a leaf by block %d (state %s)", bound, state);
+        else if (ShutdownRequested()) stop = "the node is shutting down";
+        else if (cancelled()) stop = "the operation was cancelled";
+        if (!stop.empty())
+            throw JSONRPCError(RPC_WALLET_ERROR, strprintf(
+                "Yugen -> Sapling: the withdrawal (nf1 %s) to this wallet's own transparent address %s is with a bundler; %s. "
+                "It is followed by yugen_depositstatus; once mined its coins are at %s, send them on to the Sapling address from there",
+                nf1, hop, stop, hop));
+        MilliSleep(1000);
     }
 }
 
@@ -6989,11 +7171,14 @@ UniValue yugen_depositstatus(const UniValue& params, bool fHelp)
             "\nThe state of this wallet's bundled Yugen deposits (z_sendmany from transparent or Sapling funds with\n"
             "-yugenbundler; doc/yugen-bundler-first.md \"Deposit tracking\"). The z_sendmany operation ends once a\n"
             "bundler has the deposit; the wait for its block, a capacity resubmission and the leaf fallback follow here.\n"
+            "The Yugen account's transfers (z_sendmany from the account with -yugenbundler) are followed here too, as\n"
+            "records of kind \"transfer\": the bundler first, the leaf only after -yugenbundlerwait blocks (rule 4).\n"
             "\nArguments:\n"
             "1. \"nf1\"   (string, optional) the deposit's first nullifier (the operation result's nf1); none: every deposit\n"
             "\nResult (one object, or an array of them, oldest first):\n"
             "{\n"
             "  \"nf1\": \"hex\",\n"
+            "  \"kind\": \"transfer\",   (an account transfer only; absent for a deposit)\n"
             "  \"state\": \"capacity-wait\"|\"submitted\"|\"mined\"|\"leaf-fallback\"|\"failed\",\n"
             "  \"route\": \"bundle\"|\"leaf-fallback\",\n"
             "  \"txid\": \"hex\"|\"pending\",   (the bundle's txid once known, the leaf's after a fallback)\n"
@@ -7234,7 +7419,13 @@ private:
         UniValue none(UniValue::VARR);
         const std::string hop = getnewaddress(none, false).get_str();
         UniValue w = yugenwallet::Call("withdraw", Arr3(hop, amount_ + YUGEN_SAPLING_HOP_FEE, ""));
-        const std::string wtxid = find_value(w, "txid").get_str();
+        std::string wtxid = find_value(w, "txid").get_str();
+        // rule 4: a bundled withdrawal reaches the wallet with its bundle (a block or more; the leaf after the
+        // fallback): this operation waits for it, as the leaf's mempool copy was waited for
+        if (find_value(w, "nf1").isStr()) {
+            const std::string btxid = YugenWaitBundledTxid(find_value(w, "nf1").get_str(), hop, [this]() { return isCancelled(); });
+            if (!btxid.empty()) wtxid = btxid;
+        }
         bool seen = false;
         for (int i = 0; i < 120 && !seen; i++) {
             {

@@ -39,6 +39,10 @@ bool LooksLikeYugenAddress(const std::string& s);
 std::optional<std::vector<unsigned char>> DerivedSeed();
 //! Runs `yewd-yugen <method> <params>`; returns its JSON value; throws a JSONRPCError on refusal.
 UniValue Call(const std::string& method, const UniValue& params, int64_t timeoutSecs = 0);
+//! A transfer of the account that can no longer be mined (past its expiry, its nullifiers not on chain): its notes'
+//! pending spend is cleared in the state file. Returns the notes released, or -1 when the engine is running now (or
+//! the state file still holds a legacy seed): called again later.
+int ReleasePendingSpend(const std::string& txid);
 //! The account's state file (wallet.json), after a chain scan when `scan`.
 UniValue State(bool scan);
 //! The addresses handed out by z_getnewaddress (default first).

@@ -194,11 +194,10 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
     after that a capacity timeout or a verdict leaves it `unsent`, not `failed` (review follow-up).
   **`yugen_depositstatus ( "nf1" )`** answers one record or all of them: `state`, `route`, `txid` (the
   bundle's once known, the leaf's after a fallback, else `pending`), `bundler`, `operationid`,
-  `accepted_height`, `expiry_height`, `fallback_reason`, `reason`, `hop_address`. The account's own
-  transfers (`z_sendmany` from the Yugen account) end at the bundler's acceptance in the engine (yew
-  #70); ycashd gives the engine its bundlers in its environment (`YEWD_YUGEN_BUNDLERS`, set at startup
-  before any thread runs; the engine refuses it on the command line) and `-yugenbundlerwait` as an
-  argument. `yugen_checktransfer` has its own token-bucket budget (`-yugencheckrate`, calls per minute,
+  `accepted_height`, `expiry_height`, `fallback_reason`, `reason`, `hop_address`. ycashd gives the engine
+  its bundlers in its environment (`YEWD_YUGEN_BUNDLERS`, set at startup before any thread runs; the
+  engine refuses it on the command line) and `-yugenbundlerwait` as an argument, for an engine that
+  submits to the bundlers itself (yew #70). `yugen_checktransfer` has its own token-bucket budget (`-yugencheckrate`, calls per minute,
   default 60; empty: `busy`, -25) and releases the mempool lock before the proof step; `cs_main` stays held
   through it, as in AcceptToMemoryPool, because the verifier trial reads the pool state it guards (so
   the tip and the nullifiers cannot move under the check, and no re-check is needed). Test:
@@ -208,6 +207,35 @@ would make the fallback rarer still; neither changes the wallet's order of prefe
   fallback refused leading to `unsent` and `failed` only past expiry + margin, a damaged and an empty
   record file). Not covered by the stubs (their proofs are not valid): a deposit actually mined in a
   bundle and a leaf fallback the node accepts; the real-proof end-to-end run covers the first.
+- **Account transfers** (defect found on the beta6 fastnet, 2026-12-04: the pinned engine, yew
+  `ab5007faa`, has no bundler client and submits every transfer and withdrawal to its node as a leaf, and
+  the engine of yew #70 refuses the seed ycashd hands it): the node routes them. Each engine call gets a
+  per-call RPC credential (`__yugenengine:<random>`, valid while that engine call runs, in a 0600
+  cookie-format file removed after it; it replaces the node's own rpcpassword or cookie the engine was
+  given before, `src/httprpc.cpp` `AddYugenEngineCredential`). A `submittransfer` authorised by it, with
+  `-yugenbundler` and `-yugenbuilder` set, goes to `yugen-sendbuild submit` with route `leaf` (the
+  bundler takes the leaf itself; withdrawals too: a record carries `vout`) and is followed by the deposit
+  thread as a record of kind `"transfer"` (`yugen_depositstatus`: `"kind":"transfer"`, `transfer_txid`):
+  the same `submitting`, `retry` back-off, `submitted` status polls, fallback after `-yugenbundlerwait`
+  blocks (`sendrawtransaction` of the leaf, logged) and `unsent` until expiry + 10. The engine is
+  answered `{"txid","nf1","route":"bundle","state","bundler"}` and keeps the notes pending.
+  - The same transaction submitted again is answered from its record; another transaction with the same
+    first nullifier (the engine rebuilt it after an error, a kill or a restart) is refused (-26) while
+    the held one is open, naming the held txid: a reply never names a transaction the node does not hold.
+  - A capacity refusal or a stated verdict at the first submission is the engine's error (-26: nothing
+    sent, its notes stay spendable). No answer (the helper's time limit, 140 s per bundler + 30 s, a
+    crash, no output) is not a verdict: `retry`, `may_be_held`, for deposits and transfers alike.
+  - The pinned engine clears a pending note only when its nullifier is mined and has no call to release
+    one, so a transfer record that ends `failed` (past expiry + 10, not on chain; or never taken) clears
+    the notes' `pending` in the engine's `wallet.json` itself (`yugenwallet::ReleasePendingSpend`,
+    between engine runs; `released` in the record).
+  - Yugen -> Sapling (a withdrawal to the wallet's own transparent hop, then a Sapling send) waits for
+    the bundle (or the fallback leaf) to reach the wallet, at most `-yugenbundlerwait` + 2 blocks, and
+    stops on shutdown or cancellation; past that it fails naming the hop address the coins will reach
+    (the withdrawal itself is still followed). It holds the async worker meanwhile, as the leaf hop
+    held it for its mempool copy.
+  Any other caller's `submittransfer` is the leaf route, unchanged. Wallet and RPC only, no consensus
+  change. Test: `qa/rpc-tests/yugen_transfer_bundler.py`.
 - **`yugen-sendbuild submit|status`**: JSON-RPC 2.0 over HTTPS (rustls with ring, the Mozilla roots
   compiled in: the helper had no TLS before, so this adds `rustls`, `webpki-roots` and their
   dependencies to its lock file) or plain HTTP to loopback.
