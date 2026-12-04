@@ -17,6 +17,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential pkg-config libc6-dev m4 autoconf libtool libncurses-dev unzip git \
       python3 python3-zmq zlib1g-dev curl bsdmainutils automake libtinfo5 ccache ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+# The Yugen helpers (src/Makefile.yugen.include) run bare `cargo` as the rustup proxy, each with its
+# own rust-toolchain.toml, so the builder carries rustup with no default toolchain; RUSTUP_AUTO_INSTALL
+# lets the proxy install each pinned toolchain on first use (ycashd's own Rust still comes from depends).
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/root/.cargo PATH=/root/.cargo/bin:$PATH RUSTUP_AUTO_INSTALL=1
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
+ && rustup --version
 WORKDIR /src
 COPY . .
 ARG JOBS=4
@@ -26,7 +32,9 @@ RUN --mount=type=cache,id=ycash6-depends-built,target=/src/depends/built \
     --mount=type=cache,id=ycash6-ccache,target=/root/.cache/ccache \
     --mount=type=cache,id=ycash6-cargo,target=/root/.cargo/registry \
     ./zcutil/build.sh -j${JOBS} \
- && mkdir -p /out && cp src/ycashd src/ycash-cli src/ycash-tx /out/ && strip /out/*
+ && mkdir -p /out && cp src/ycashd src/ycash-cli src/ycash-tx /out/ \
+ && for b in yugen-leafverify yugen-sendbuild yewd-yugen; do [ ! -f src/$b ] || cp src/$b /out/; done \
+ && strip /out/*
 
 FROM ubuntu:22.04
 # python3 and minisign: ycash-bootstrap (YCASHD_BOOTSTRAP, testnet plan §4.4) frames a bundle in Python and
@@ -46,7 +54,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
  && minisign -v \
  && useradd --home-dir /srv/ycash --create-home --uid 2001 --shell /bin/sh ycash \
  && mkdir -p /var/lib/ycash && chown -R ycash:ycash /srv/ycash /var/lib/ycash
-COPY --from=builder /out/ycashd /out/ycash-cli /out/ycash-tx /usr/local/bin/
+COPY --from=builder /out/ /usr/local/bin/
 COPY contrib/docker/ycashd/entrypoint.sh /usr/local/bin/ycashd-entrypoint
 # ycash-bootstrap with the release key beside it, and the network profiles it reads (the same layout as the tree)
 COPY contrib/bootstrap/ycash-bootstrap /usr/local/share/ycash/bootstrap/ycash-bootstrap
