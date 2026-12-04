@@ -234,7 +234,7 @@ jobs:
           else
             # A proving run with strict=false: the version's own stage when it renders as a 6.22
             # (or, on the Yugen line, 6.24) release, else final; warnings only.
-            relver=(); python3 qa/yellowback-vault-params.py stage "$VERSION" | grep -q '^6\.2[23] ' && relver=(--release-version "$VERSION")
+            relver=(); python3 qa/yellowback-vault-params.py stage "$VERSION" | grep -q '^6\.2[24] ' && relver=(--release-version "$VERSION")
             if git fetch --depth 1 "$url" "+refs/heads/upgrade/vault:refs/remotes/ycash-dd/upgrade-vault"; then
               python3 qa/yellowback-vault-params.py extract --git-ref refs/remotes/ycash-dd/upgrade-vault > "$RUNNER_TEMP/vault-params-other.json"
               qa/yellowback-release-heights.sh --warn "${relver[@]}" --other-json "$RUNNER_TEMP/vault-params-other.json"

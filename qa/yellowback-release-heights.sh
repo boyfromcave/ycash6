@@ -32,7 +32,7 @@
 #   --root DIR           tree to read (default: .)
 #   --other-json FILE    extract JSON of the other node line
 #   --release-version    when set, VER must be a 6.22.x release version (the vault release line;
-#                        6.23.x when ROOT has src/yugen/, the Yugen line;
+#                        6.24.x when ROOT has src/yugen/, the Yugen line (6.23.x until beta5);
 #                        ycash-dd pairing tags), and its suffix names the stage
 #   --stage              the stage, when no version names it (default: final, the strictest)
 #   exit 0 when the parameters may ship; exit 1 when they may not; exit 2 when the extractor
