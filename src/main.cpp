@@ -9211,7 +9211,8 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
         else if (tx.IsYugen() && state.GetRejectReason() == yugen::LEAF_POOL_FULL)
         {
             // The leaf byte cap (-yugenleafpoolbytes): capacity, not a verdict. Not in recentRejects and
-            // no back-off, so the leaf is taken when announced again once there is room; not asked for
+            // no back-off, so the leaf is taken once there is room when it arrives again (another peer's
+            // announcement, the sender's resend; this peer does not announce it twice); not asked for
             // again either, so a full pool costs no repeated 1.4 MB downloads.
             LogPrint("mempool", "Yugen leaf %s from peer=%d refused: leaf pool full\n", txid.ToString(), pfrom->id);
         }

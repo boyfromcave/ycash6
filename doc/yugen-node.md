@@ -1001,8 +1001,12 @@ verification token.
   bundle that supersedes pooled leaves frees their bytes.
 - Over the cap a leaf is refused `yugen-leaf-pool-full` with DoS 0, as capacity, not as a verdict:
   not in `recentRejects`, not in the refused-before cache, no back-off for the peer, and not asked
-  for again (a full pool must not cost repeated 1.4 MB downloads). It is taken when it is sent
-  again (a later announcement, the wallet's resend, `sendrawtransaction`) once there is room.
+  for again (a full pool must not cost repeated 1.4 MB downloads). It is taken when it arrives
+  again once there is room: another peer's announcement, the wallet's resend, `sendrawtransaction`.
+  The peer that sent it does not announce it twice, so from that peer alone it does not come back.
+- The cap does not weigh fees (no leaf replaces another): whoever pays the fees of about 11 valid
+  leaves keeps other leaves out until blocks take them. Bounded, cleared block by block, and bundles
+  still enter, which is the route bundler-first wants; recorded as accepted.
 - The cap applies to every path into the pool, the node's own wallet and leaves returned by a
   disconnected block included: a refused one is the wallet's to resend, or the bundler's to carry.
 - `-yugenpeerverifyrate` keeps its default of 6 a minute: it is the CPU bound on proof checks and is
