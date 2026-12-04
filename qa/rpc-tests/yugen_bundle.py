@@ -234,6 +234,19 @@ class YugenBundleTest(BitcoinTestFramework):
         assert_equal(bd['fee_zat'], b1 - d['pool_balance_after_zat'])
         assert_equal(bd['skipped_fee_zat'], 0)
         assert_equal(n1.yugen_getblockdata(blk['height'])['bundles'], d['bundles'])
+
+        # Prover pay (spec 0.6.0 §13.3.3, SPEC-230): the record run, the coinbase's last output here (one
+        # payee), is at most POT_b = floor(600 * F_b / 1000) of the bundle's applied fees, and the includer
+        # keeps the rest: the coinbase pays the whole subsidy plus every fee, the run included.
+        record = last['valueZat']
+        fee = bd['fee_zat']
+        self.check('prover pay: record run <= 60% of the applied fees', 0 < record <= 600 * fee // 1000,
+                   'record %d fee %d' % (record, fee))
+        assert_equal(len(blk['tx']), 2)   # the coinbase and the bundle only: block fees = F_b
+        subsidy = int(round(float(n0.getblocksubsidy(blk['height'])['totalblocksubsidy']) * 10**8))
+        cb_total = sum(o['valueZat'] for o in cb['vout'])
+        self.check('prover pay: the includer keeps the fees beyond the run', cb_total == subsidy + fee,
+                   'coinbase %d subsidy %d fee %d' % (cb_total, subsidy, fee))
         assert_equal(n0.yugen_getblockdata(blk['height'] - 1)['bundles'], [])
 
         # The mined bundle again: its nullifiers are spent.

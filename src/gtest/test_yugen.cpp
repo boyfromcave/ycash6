@@ -1695,6 +1695,53 @@ TEST(Yugen, BundleVbRecordsConnect) {
     }
 }
 
+// Prover pay (spec 0.6.0 §13.3.3, §13.3.12): the coinbase's last outputs must be the record run the
+// helper's bundle_pay reports, one output per distinct payout script in first-paid order, P_s summed.
+// A run off by one zatoshi, a missing output or a merged pair is refused (bad-yugen-coinbase-*).
+TEST(Yugen, BundleProverPayRunInCoinbase) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    VbBundle vb;
+    CCoinsViewDummy base;
+    struct Unset { ~Unset() { unsetenv("YUGEN_FAKE_RECORDS"); } } unset;
+    // Two provers: script 51 paid twice (7 + 2), script 52 once (3).
+    setenv("YUGEN_FAKE_RECORDS", "{\"script\":\"51\",\"pay\":7},{\"script\":\"52\",\"pay\":3},{\"script\":\"51\",\"pay\":2}", 1);
+    const CScript s1 = CScript() << OP_TRUE, s2 = CScript() << OP_2;
+    auto connect = [&](const std::vector<CTxOut>& tail, std::string& reason) {
+        CCoinsViewCache view(&base);
+        CCoinsModifier m = view.ModifyCoins(vb.coin.hash);
+        m->nHeight = 1;
+        m->vout.resize(vb.coin.n + 1);
+        m->vout[vb.coin.n] = CTxOut(vb.coinValue, vb.Spk());
+        c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
+        yugen::BlockCoins bc; CAmount delta = 0; CValidationState st; CTxUndo u0, undo;
+        const CTransaction leaf = YugenChain::Leaf(1, 2);
+        const CTransaction bundle = vb.Tx(c.h0);
+        EXPECT_TRUE(yugen::ConnectBundleCoins(leaf, view, u0, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
+        EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, undo, &c.i2, Params(), SCRIPT_VERIFY_P2SH, bc, delta, st));
+        CBlock b = YugenChain::Block({leaf, bundle});
+        CMutableTransaction cb(b.vtx[0]);
+        for (const auto& o : tail) cb.vout.push_back(o);
+        b.vtx[0] = CTransaction(cb);
+        b.hashMerkleRoot = BlockMerkleRoot(b);
+        b.vYugenProofs.push_back({bundle.GetHash(), {{1, 2, 3}, {4, 5}}});
+        const bool ok = c.Connect(b, true, st, bc.bundles);
+        reason = st.GetRejectReason();
+        return ok;
+    };
+    std::string r;
+    // (c) each payout script gets its own output, in first-paid order, with its pays summed.
+    EXPECT_TRUE(connect({CTxOut(9, s1), CTxOut(3, s2)}, r)) << r;
+    // (b) off by one zatoshi, either way, on either output.
+    EXPECT_FALSE(connect({CTxOut(10, s1), CTxOut(3, s2)}, r)); EXPECT_EQ(r, "bad-yugen-coinbase-record-output");
+    EXPECT_FALSE(connect({CTxOut(9, s1), CTxOut(2, s2)}, r)); EXPECT_EQ(r, "bad-yugen-coinbase-record-output");
+    // The two scripts merged into one output, or swapped, are refused.
+    EXPECT_FALSE(connect({CTxOut(12, s1)}, r)); EXPECT_EQ(r, "bad-yugen-coinbase-record-output");
+    EXPECT_FALSE(connect({CTxOut(3, s2), CTxOut(9, s1)}, r)); EXPECT_EQ(r, "bad-yugen-coinbase-record-output");
+    // (b) the run missing: the coinbase has only its miner output (one output, the run needs two).
+    EXPECT_FALSE(connect({}, r)); EXPECT_EQ(r, "bad-yugen-coinbase-records-missing");
+}
+
 TEST(Yugen, BundleRecordInputTrackedByModule) {
     // N-D12: a bundle's record inputs are spent outside tx.vin; ConnectBundleCoins skips a deposit of a coin
     // the module tracks (S2, Yugen.BundleVbRecordsConnect), so the module itself never refuses the bundle for it

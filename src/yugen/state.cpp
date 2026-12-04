@@ -1145,8 +1145,9 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
     if (verify) {
         if (sidecarUsed != block.vYugenProofs.size())
             return state.DoS(100, false, REJECT_INVALID, "bad-yugen-sidecar-entry", BodyCorruption::Possible);
-        // §13.3.3/§13.3.12: the record run, scripts in first-paid order, P_s summed. (The fee-outflow
-        // scaling p/x of §13.3.5 is not applied: the fee budget is not implemented on this line.)
+        // §13.3.3/§13.3.12: the record run, scripts in first-paid order, P_s summed. The run is P_s
+        // unscaled by design (SPEC-230, spec 0.6.0): the helper's bundle_pay caps each bundle's pays at
+        // POT_b = floor(600 * F_b / 1000) of its applied fees, and the includer keeps the rest.
         std::vector<std::pair<std::vector<unsigned char>, uint64_t>> run;
         for (const auto& pay : pays)
             for (const auto& rp : pay.records) {
