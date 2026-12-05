@@ -234,7 +234,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         assert_equal(ds['route'], 'bundle')
         assert_equal(ds['accepted_height'], h0)
         assert 'reason' not in ds and 'fallback_reason' not in ds, ds   # no leaf tried
-        assert 'kind' not in node.yugen_depositstatus()[0]   # the deposit
+        assert [d for d in node.yugen_depositstatus() if 'kind' not in d]   # the deposit (records of the same second list in nf1 order)
         # control: the leaf route (the node's own credential) refuses this very transaction, so the engine's call
         # above, which succeeded, did not go to the mempool
         n = len(self.calls('submit'))
@@ -324,7 +324,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         self.control({'tx': tx7})
         op = node.z_sendmany(acct, [{'address': node.z_getnewaddress('sapling'), 'amount': Decimal('0.5')}])
         t0 = time.time()
-        while node.yugen_depositstatus()[-1]['nf1'] != nf7:
+        while nf7 not in [d['nf1'] for d in node.yugen_depositstatus()]:
             assert time.time() - t0 < 60, 'the withdrawal was not submitted'
             time.sleep(0.5)
         time.sleep(2)

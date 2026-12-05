@@ -1709,10 +1709,12 @@ TEST(Yugen, BundleProverPayRunInCoinbase) {
     const CScript s1 = CScript() << OP_TRUE, s2 = CScript() << OP_2;
     auto connect = [&](const std::vector<CTxOut>& tail, std::string& reason) {
         CCoinsViewCache view(&base);
-        CCoinsModifier m = view.ModifyCoins(vb.coin.hash);
-        m->nHeight = 1;
-        m->vout.resize(vb.coin.n + 1);
-        m->vout[vb.coin.n] = CTxOut(vb.coinValue, vb.Spk());
+        {
+            CCoinsModifier m = view.ModifyCoins(vb.coin.hash);
+            m->nHeight = 1;
+            m->vout.resize(vb.coin.n + 1);
+            m->vout[vb.coin.n] = CTxOut(vb.coinValue, vb.Spk());
+        }
         c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
         yugen::BlockCoins bc; CAmount delta = 0; CValidationState st; CTxUndo u0, undo;
         const CTransaction leaf = YugenChain::Leaf(1, 2);
