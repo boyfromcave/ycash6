@@ -2046,6 +2046,11 @@ bool AcceptToMemoryPool(
     if (pool.exists(hash))
         return state.Invalid(false, REJECT_ALREADY_KNOWN, "txn-already-in-mempool");
 
+    // Yugen (mempool policy, lead architect 2026-12-04): the leaves' bytes in the pool are capped
+    // (-yugenleafpoolbytes); bundles are not counted. Before the inputs and the proofs.
+    if (!yugen::CheckLeafPoolCap(tx, ::GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION), pool, state))
+        return false;
+
     // Check for conflicts with in-memory transactions.
     // This is redundant with the call to HaveInputs (for non-coinbase transactions)
     // below, but we do it here for consistency with Bitcoin and because this check
@@ -9202,6 +9207,14 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
             CInv inv(MSG_TX, txid);
             mapAlreadyAskedFor.insert(std::make_pair(WTxId(inv.hash, inv.hashAux), GetTimeMicros()));
             pfrom->AskFor(inv);
+        }
+        else if (tx.IsYugen() && state.GetRejectReason() == yugen::LEAF_POOL_FULL)
+        {
+            // The leaf byte cap (-yugenleafpoolbytes): capacity, not a verdict. Not in recentRejects and
+            // no back-off, so the leaf is taken once there is room when it arrives again (another peer's
+            // announcement, the sender's resend; this peer does not announce it twice); not asked for
+            // again either, so a full pool costs no repeated 1.4 MB downloads.
+            LogPrint("mempool", "Yugen leaf %s from peer=%d refused: leaf pool full\n", txid.ToString(), pfrom->id);
         }
         // TODO: currently, prohibit joinsplits and shielded spends/outputs/actions from entering mapOrphans
         // Yugen (relay policy): nor a Yugen transaction. ProcessOrphanTx accepts an orphan outside any

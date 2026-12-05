@@ -130,8 +130,9 @@ the `bad-yugen-bundle-deposit-*` rejections).
 
 A P2P relay of transfers between bundlers (the overlay of contract.md §5) would let a node accept a
 transfer from its wallet and hand it on without a URL list; discovery would then come from the
-overlay, and `-yugenbundler` would become optional. A leaf mempool limit (a separate node policy)
-would make the fallback rarer still; neither changes the wallet's order of preference.
+overlay, and `-yugenbundler` would become optional. A leaf mempool limit (a separate node policy,
+since 2026-12-04 `-yugenleafpoolbytes`, `doc/yugen-node.md`) makes the fallback rarer still; neither
+changes the wallet's order of preference.
 
 ## Implementation on ycash6
 

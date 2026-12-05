@@ -343,6 +343,7 @@ EXTENDED_SCRIPTS = [
     'yugen_bundle_mempool_relay.py',
     'yugen_bundle_supersede.py',
     'yugen_leaf_wait.py',
+    'yugen_leaf_pool_cap.py',
     'yugen_wallet_encrypted.py',
     'yugen_wallet_rescan.py',
     'yugen_wallet.py',
