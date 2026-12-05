@@ -250,8 +250,10 @@ class YugenBundleOnceTest(YugenBundleVbModuleTest):
 
         # ---- node faults: never a verdict, one path ----
         # The pool state unavailable where a bundle's coins are decided.
+        # -zapwallettxes=2: no wallet transaction off the active chain (T of the disconnected blocks above) is
+        # reaccepted at start-up, so the first block with a bundle, the one that consumes the fault, is blk9.
         stop_node(n0, 0)
-        self.nodes[0] = n0 = start_node(0, self.options.tmpdir, list(ARGS) + cap + ['-yugentestfault=coins:1'])
+        self.nodes[0] = n0 = start_node(0, self.options.tmpdir, list(ARGS) + cap + ['-yugentestfault=coins:1', '-zapwallettxes=2'])
         b0 = n0.yugen_getinfo()['pool_balance_zat']
         T4, q4 = self.withdrawals(n0, [10000000], 97)
         blk9, bf = self.swap_block(n0, T4, q4)
