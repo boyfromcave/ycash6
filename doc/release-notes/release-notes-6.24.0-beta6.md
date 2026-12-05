@@ -135,7 +135,11 @@ Known limits
 5. The known limits of 6.23.0-beta5 about the pool cap, cap raises, a deleted state file and skipped
    bundled deposits still apply.
 6. **No mainnet or normal-testnet Yugen height.**
-7. **Prover pay is paid in the coinbase, so it follows the coinbase rules.** The record-run
+7. **A bundle needs two or more provers.** Each bundle is proved by a pair of tasks, one per proof
+   system; the bundler gives the two halves to different provers, so a bundler with a single prover
+   never finishes a bundle and wallets fall back to a mempool leaf after `-yugenbundlerwait`
+   blocks. Run two or more provers (the fast testnet does).
+8. **Prover pay is paid in the coinbase, so it follows the coinbase rules.** The record-run
    outputs that pay provers are coinbase outputs: they mature after 100 blocks and, like every
    coinbase output, must be shielded before they can be spent (send them to a Sapling address;
    `z_shieldcoinbase` sweeps many small outputs in one transaction).
