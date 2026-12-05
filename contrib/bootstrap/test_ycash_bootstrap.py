@@ -849,7 +849,7 @@ def tree_hash(files):
 
 
 def write_state_bundle(out, files, network, height, blockhash, pins, fmt="ycash-state/3", parts=3, statement=None, signed=True, **override):
-    """A ycash-state/2 (one tarball) or /3 bundle (the same stream in `parts` parts) of `files`."""
+    """A ycash-state/2 (one tarball) or /3, /4 bundle (the same stream in `parts` parts) of `files`."""
     os.makedirs(out)
     stream = tar_gz(files)
     tarball = "ycash6-%s-%d-full.tar.gz" % (network, height)
@@ -857,7 +857,7 @@ def write_state_bundle(out, files, network, height, blockhash, pins, fmt="ycash-
                     tarball=tarball, sha256=hashlib.sha256(stream).hexdigest(), bytes=len(stream), created="2026-11-15T00:00:00Z",
                     producer="ycash-infra/mainnet-snapshot", verifiers=["ycash6"], tree_sha256=tree_hash(files), pins=pins,
                     treestate="treestate.json")
-    if fmt == "ycash-state/3":
+    if fmt in ("ycash-state/3", "ycash-state/4"):
         pb = -(-len(stream) // parts)
         chunks = [stream[i:i + pb] for i in range(0, len(stream), pb)]
         manifest.update(part_bytes=pb, unpacked_bytes=sum(len(v) for v in files.values()),
@@ -1267,9 +1267,9 @@ class PartsTest(Quiet):
         code, err = self.restore(self.serve() + "latest/")
         self.assert_refused(code, err, "manifest pin 570000")
         shutil.rmtree(os.path.join(self.tmp, "bucket"))
-        self.bundle(format="ycash-state/4")
+        self.bundle(format="ycash-state/5")
         code, err = self.restore(self.server_url() + "latest/")
-        self.assert_refused(code, err, "expected one of ycash-state/1, ycash-state/2, ycash-state/3")
+        self.assert_refused(code, err, "expected one of ycash-state/1, ycash-state/2, ycash-state/3, ycash-state/4")
 
     def test_a_v2_or_v3_statement_must_carry_every_field_of_its_format(self):
         """Review finding L-1: v2/v3 statements carry v1's fields plus finalsaplingroot and chainsupply_zat;
@@ -1343,6 +1343,41 @@ class PartsTest(Quiet):
             with open(os.path.join(self.datadir, *name.split("/")), "rb") as f:
                 self.assertEqual(f.read(), data)
         self.assertTrue(os.path.isfile(os.path.join(self.datadir, "regtest", "bootstrap.json")))
+
+    # ycash-state/4: v3 plus the Yugen proof store. Its proofs are restored with the rest; a v3 bundle with
+    # yugen/, and a v4 bundle with anything under yugen/ but the proof store (the pool state among them), are
+    # refused before anything is installed.
+    YUGEN_PROOFS = {"main/yugen/proofs/%s.bin" % ("ab" * 32): b"\x02\x01a\x01b",
+              "main/yugen/proofs/blk-%s.bin" % ("cd" * 32): b"\x01" + b"\xee" * 32 + b"\x02\x01a\x01b"}
+
+    def test_a_v4_bundle_restores_the_proof_store(self):
+        files = dict(self.files, **self.YUGEN_PROOFS)
+        out, m = self.bundle(fmt="ycash-state/4", files=files)
+        code, err = self.restore(out)
+        self.assertEqual(code, 0, err)
+        self.assert_restored(files)
+        self.assertEqual(load_json(os.path.join(self.datadir, "bootstrap.json"))["format"], "ycash-state/4")
+
+    def test_a_v4_bundle_without_yugen_restores(self):
+        out, m = self.bundle(fmt="ycash-state/4")
+        code, err = self.restore(out)
+        self.assertEqual(code, 0, err)
+        self.assert_restored(self.files)
+
+    def test_yugen_in_a_v3_bundle_is_refused(self):
+        out, m = self.bundle(files=dict(self.files, **self.YUGEN_PROOFS))
+        code, err = self.restore(out)
+        self.assert_refused(code, err, "is not under main/{blocks,chainstate,vaults,yellowback}")
+
+    def test_only_the_proof_store_under_yugen(self):
+        for extra in ("main/yugen/state.dat", "main/yugen/state.dat.stale", "main/yugen/proofs/notes.txt",
+                      "main/yugen/proofs/%s.bin.tmp" % ("ab" * 32), "main/yugen/other/x"):
+            with self.subTest(extra=extra):
+                shutil.rmtree(self.root, ignore_errors=True)
+                shutil.rmtree(self.datadir, ignore_errors=True)
+                out, m = self.bundle(fmt="ycash-state/4", files=dict(self.files, **{extra: b"x"}))
+                code, err = self.restore(out)
+                self.assert_refused(code, err, "under yugen/ a bundle holds the proof store")
 
     def test_mainnet_takes_a_state_bundle_only(self):
         for extra in (("--prefix",), ("--reset",)):

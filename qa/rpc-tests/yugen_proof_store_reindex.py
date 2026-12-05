@@ -72,8 +72,10 @@ class YugenProofStoreReindexTest(BitcoinTestFramework):
         assert_equal(n1.yugen_getinfo()['root'], root)
         assert 'proofs-missing' not in self.debug_log(1), 'a block was refused for missing proofs'
 
-    def run_test(self):
-        n0, n1, n2 = self.nodes
+    def mine_buried_bundle(self, n0, n1):
+        """Node 0 mines a bundle, node 1 takes the block with its sidecar by relay, and the block is buried past
+        MAX_REORG_LENGTH: node 1's proof store prunes the bundle's own file, the block's sidecar file keeps the
+        proofs. Returns (the block hash, the bundle's txid)."""
         self.reg = self.helper('regroot')
         n0.generate(140)
         sync_blocks([n0, n1])
@@ -101,10 +103,15 @@ class YugenProofStoreReindexTest(BitcoinTestFramework):
         # the block's sidecar file keeps the proofs.
         n0.generate(MAX_REORG_LENGTH + 1)
         sync_blocks([n0, n1])
-        tip, height, root = n1.getbestblockhash(), n1.getblockcount(), n1.yugen_getinfo()['root']
         files = os.listdir(self.proofs_dir(1))
         assert txid + '.bin' not in files, 'the bundle\'s proof file was not pruned: %s' % files
         assert 'blk-%s.bin' % blk in files, 'node 1 stored no sidecar for the bundle block: %s' % files
+        return blk, txid
+
+    def run_test(self):
+        n0, n1, n2 = self.nodes
+        blk, txid = self.mine_buried_bundle(n0, n1)
+        tip, height, root = n1.getbestblockhash(), n1.getblockcount(), n1.yugen_getinfo()['root']
 
         # No peer from here on.
         stop_node(n0, 0)

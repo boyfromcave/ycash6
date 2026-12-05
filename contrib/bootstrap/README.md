@@ -23,7 +23,11 @@ you start the node as usual and it carries on from there.
   the fork, in a format `ycash-infra` `bundles/state/FORMAT.md` defines: `ycash-state/1` (the
   testnets' snapshotter), `ycash-state/2` (mainnet, one tarball) or `ycash-state/3` (mainnet from
   beta3: the same tar.gz stream stored in parts of 1 GiB, because the CDN serves no object over
-  50 GB; workspace `docs/plans/beta3/bundle-parts.md`). This tool is their consumer and follows
+  50 GB; workspace `docs/plans/beta3/bundle-parts.md`) or `ycash-state/4` (v3 plus the Yugen proof
+  store `<network>/yugen/proofs/`, for networks with Yugen blocks: a bundle's proofs are sidecar data
+  outside the block files, and a restored node needs them to re-connect (`-reindex`) and serve its Yugen
+  blocks offline; `yugen/state.dat` is never packed, the node rebuilds the pool state from the blocks).
+  This tool is their consumer and follows
   that file; it does not define the formats. A ycash-dd node does not start from a state bundle
   (FORMAT.md: the two lines' on-disk formats are not promised to agree); it syncs from peers,
   which is what makes it an independent verifier.
@@ -175,12 +179,13 @@ of one part, so every format takes the same path.
    ignores Range starts the part again), five attempts with backoff; a complete part with the wrong
    hash is fetched once more from 0 and then refused; a server that sends more than the part's
    size, or a 416 (an object shorter than the manifest says), is refused. Only directories and
-   regular files under `<network>/{blocks,chainstate,vaults,yellowback}` are extracted (no
+   regular files under `<network>/{blocks,chainstate,vaults,yellowback}` (v4: and the proof store,
+   `<network>/yugen/proofs/<hash>.bin` and `blk-<hash>.bin`, nothing else under `yugen/`) are extracted (no
    absolute paths, `..`, links, `wallet.dat`, `yellowback/carriers.dat`, LevelDB `LOCK`/`LOG`; the
    insight index only in the `full-insight` flavour), into `DATADIR/.bootstrap-staging/`.
 6. **Install.** At the end of the stream its size and sha256, the tree hash of the extracted files
-   (v2/v3) and `unpacked_bytes` (v3) must equal the manifest's, and nothing may follow the end of the
-   tar. Only then are the four directories renamed into the network's directory. A re-run after an
+   (v2-v4) and `unpacked_bytes` (v3, v4) must equal the manifest's, and nothing may follow the end of the
+   tar. Only then are the directories renamed into the network's directory. A re-run after an
    interruption starts again from part 0 (a gzip stream cannot resume in the middle), reusing the
    parts `--keep-parts` kept and a part's partial download.
 7. The node starts offline (`-connect=0 -listen=0 -dnsseed=0 -disablewallet`, plus
@@ -233,8 +238,12 @@ the import itself. `testdata/testnet-prefix-v1/` holds the release's own `SHA256
   `latest/` that names another height. Also: a one-file `ycash-state/2` bundle over HTTP, the last
   line of a restore without a node, and the marker and its directory `fsync`ed. `HardeningTest`: the item 8 review's findings (`--node-arg
   -conf`/`-datadir`, `import.conf`'s mode and removal, the unpinned prefix and the http(s) state
-  bundle needing a signature). No functional test restores a real state bundle yet: that needs a
-  ycash6 datadir from the snapshotter.
+  bundle needing a signature). `PartsTest` also: a `ycash-state/4` bundle restores its proof store; a
+  v3 bundle with `yugen/`, and a v4 bundle with anything under `yugen/` but the proof store, are refused.
+- `qa/rpc-tests/yugen_state_bundle.py` (needs `ycashd` and the Yugen helpers): a real regtest datadir
+  above Yugen activation, whose bundle proofs are held only by its stored sidecars, packed as
+  `ycash-state/4` and restored by this tool (statement checked by a real node); the restored node
+  re-connects offline with `-reindex`, and serves the bundle block with its proofs to a fresh peer.
 - `qa/rpc-tests/ycash_bootstrap.py` (CI, needs `ycashd`): a regtest chain packed with `--pack`,
   restored into a fresh datadir by a real `ycashd`, which then starts at the same tip; a tampered
   chunk refused before any node starts.
