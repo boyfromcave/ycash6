@@ -135,3 +135,7 @@ Known limits
 5. The known limits of 6.23.0-beta5 about the pool cap, cap raises, a deleted state file and skipped
    bundled deposits still apply.
 6. **No mainnet or normal-testnet Yugen height.**
+7. **Prover pay is paid in the coinbase, so it follows the coinbase rules.** The record-run
+   outputs that pay provers are coinbase outputs: they mature after 100 blocks and, like every
+   coinbase output, must be shielded before they can be spent (send them to a Sapling address;
+   `z_shieldcoinbase` sweeps many small outputs in one transaction).
