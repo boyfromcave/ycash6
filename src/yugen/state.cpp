@@ -402,9 +402,9 @@ void SaveSidecar(const CBlock& block, int height, const Consensus::Params& conse
 {
     // Before UPGRADE_YUGEN a block has no sidecar: trailing bytes are never stored or re-served.
     if (!consensus.NetworkUpgradeActive(height, Consensus::UPGRADE_YUGEN)) return;
-    // Beta6.1: a copy read back from this node's own block files (-reindex, -loadblock) never carries the
-    // sidecar (SER_DISK holds the committed bytes only), so it is no new copy of the sidecar: the stored file
-    // stays. Dropping it here lost the only copy of proofs PruneProofStore had already taken out of the store.
+    // Beta6.1: a copy read back from this node's own block files on -reindex (the only caller with a disk
+    // position; -loadblock and bootstrap.dat pass none) never carries the sidecar (SER_DISK holds the committed
+    // bytes only), so it is no new copy of the sidecar: the stored file stays. Dropping it here lost the only copy of proofs PruneProofStore had already taken out of the store.
     if (fromBlockFiles && block.vYugenProofs.empty()) return;
     // Review C-2: the copy being stored replaces whatever an earlier copy of this block left (a body
     // reset deletes it too, DropSidecar); a copy without a sidecar leaves none.
@@ -425,8 +425,8 @@ static std::optional<std::vector<YugenProofEntry>> ReadSidecarFile(const uint256
 }
 
 // Beta6.1: a bundle's proofs from the sidecar file stored with its block (SaveSidecar), when the copy being
-// connected carries none (a block read back from the block files on -reindex or -loadblock is connected as
-// read, without AttachSidecar) and the proof store has already pruned them. `cache` holds the file once read.
+// connected carries none (a block read back from the block files on -reindex is connected as read, without
+// AttachSidecar) and the proof store has already pruned them. `cache` holds the file once read.
 static std::optional<std::vector<std::vector<unsigned char>>> StoredSidecarProofs(
     const uint256& block, const uint256& txid, std::optional<std::vector<YugenProofEntry>>& cache)
 {

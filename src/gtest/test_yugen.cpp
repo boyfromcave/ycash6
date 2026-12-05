@@ -956,7 +956,7 @@ TEST(Yugen, PartialSidecarIsServedWhole) {
     EXPECT_EQ(served.vYugenProofs[1].proofs, (std::vector<std::vector<unsigned char>>{{7}, {8, 9}}));
 }
 
-// Beta6.1: a block read back from the block files (-reindex, -loadblock) carries no sidecar. Storing that copy
+// Beta6.1: a block read back from the block files on -reindex carries no sidecar. Storing that copy
 // keeps the stored sidecar file, and connecting it takes the bundle's proofs from that file when the proof
 // store has pruned them; a network copy without a sidecar still leaves none (review C-2).
 TEST(Yugen, ReindexedBlockConnectsFromStoredSidecar) {

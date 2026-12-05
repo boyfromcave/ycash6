@@ -290,8 +290,9 @@ void PutProofs(const uint256& txid, const std::vector<std::vector<unsigned char>
 std::optional<std::vector<std::vector<unsigned char>>> GetProofs(const uint256& txid);
 // The two proofs' sizes the store holds, without copying them (RPC: the yugen object).
 std::optional<std::pair<size_t, size_t>> GetProofSizes(const uint256& txid);
-// At receipt, from UPGRADE_YUGEN. fromBlockFiles: the copy was read from this node's block files (-reindex,
-// -loadblock) and carries no sidecar, so the stored one is kept.
+// At receipt, from UPGRADE_YUGEN. fromBlockFiles: the copy was read from this node's block files on -reindex
+// (AcceptBlock's disk position; -loadblock and bootstrap.dat pass none) and carries no sidecar, so the stored
+// one is kept.
 void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus, bool fromBlockFiles = false);
 void AttachSidecar(CBlock& block);
 // The sidecar a block connected with (its own, else AttachSidecar's), read once (RPC: getblock).
