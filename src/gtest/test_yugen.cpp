@@ -956,6 +956,39 @@ TEST(Yugen, PartialSidecarIsServedWhole) {
     EXPECT_EQ(served.vYugenProofs[1].proofs, (std::vector<std::vector<unsigned char>>{{7}, {8, 9}}));
 }
 
+// Beta6.1: a block read back from the block files (-reindex, -loadblock) carries no sidecar. Storing that copy
+// keeps the stored sidecar file, and connecting it takes the bundle's proofs from that file when the proof
+// store has pruned them; a network copy without a sidecar still leaves none (review C-2).
+TEST(Yugen, ReindexedBlockConnectsFromStoredSidecar) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    CMutableTransaction m(AnchoredBundle(c.h0));
+    m.nExpiryHeight += 7;                                    // a txid no other test put in the proof store
+    const CTransaction bundle(m);
+    ASSERT_TRUE(bundle.IsYugenBundle());
+    CBlock received = YugenChain::Block({YugenChain::Leaf(6, 7), bundle});
+    received.vYugenProofs.push_back({bundle.GetHash(), {{1, 2, 3}, {4, 5}}});
+    const auto& consensus = Params().GetConsensus();
+    const fs::path file = GetDataDir() / "yugen" / "proofs" / ("blk-" + received.GetHash().GetHex() + ".bin");
+    yugen::SaveSidecar(received, YugenChain::ACT, consensus);
+    ASSERT_TRUE(fs::exists(file));
+    ASSERT_FALSE(yugen::GetProofs(bundle.GetHash()));       // pruned from the store, as MAX_REORG_LENGTH deep
+
+    CBlock fromDisk = received;
+    fromDisk.vYugenProofs.clear();
+    yugen::SaveSidecar(fromDisk, YugenChain::ACT, consensus, true);
+    EXPECT_TRUE(fs::exists(file));
+    CValidationState st;
+    EXPECT_TRUE(c.Connect(fromDisk, true, st)) << st.GetRejectReason();   // the proofs came from the stored file
+
+    yugen::SaveSidecar(fromDisk, YugenChain::ACT, consensus, false);
+    EXPECT_FALSE(fs::exists(file));
+    CValidationState st2;
+    EXPECT_FALSE(c.Connect(fromDisk, true, st2));
+    EXPECT_EQ(st2.GetRejectReason(), "bad-yugen-bundle-proofs-missing");
+    EXPECT_TRUE(st2.CorruptionPossible());
+}
+
 // N-D19: a candidate's relayed proofs stand in for the store's only while its scope lives, and the
 // store is untouched; RelayProofsWellFormed takes two proofs of 1 to PROOF_BYTES_MAX bytes.
 TEST(Yugen, CandidateProofsScopeAndRelayForm) {

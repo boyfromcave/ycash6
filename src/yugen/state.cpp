@@ -398,10 +398,14 @@ void DropSidecar(const uint256& block)
     fs::remove(SidecarPath(block), ec);
 }
 
-void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus)
+void SaveSidecar(const CBlock& block, int height, const Consensus::Params& consensus, bool fromBlockFiles)
 {
     // Before UPGRADE_YUGEN a block has no sidecar: trailing bytes are never stored or re-served.
     if (!consensus.NetworkUpgradeActive(height, Consensus::UPGRADE_YUGEN)) return;
+    // Beta6.1: a copy read back from this node's own block files (-reindex, -loadblock) never carries the
+    // sidecar (SER_DISK holds the committed bytes only), so it is no new copy of the sidecar: the stored file
+    // stays. Dropping it here lost the only copy of proofs PruneProofStore had already taken out of the store.
+    if (fromBlockFiles && block.vYugenProofs.empty()) return;
     // Review C-2: the copy being stored replaces whatever an earlier copy of this block left (a body
     // reset deletes it too, DropSidecar); a copy without a sidecar leaves none.
     DropSidecar(block.GetHash());
@@ -418,6 +422,22 @@ static std::optional<std::vector<YugenProofEntry>> ReadSidecarFile(const uint256
     std::vector<YugenProofEntry> v;
     try { f >> v; } catch (const std::exception&) { return std::nullopt; }
     return v;
+}
+
+// Beta6.1: a bundle's proofs from the sidecar file stored with its block (SaveSidecar), when the copy being
+// connected carries none (a block read back from the block files on -reindex or -loadblock is connected as
+// read, without AttachSidecar) and the proof store has already pruned them. `cache` holds the file once read.
+static std::optional<std::vector<std::vector<unsigned char>>> StoredSidecarProofs(
+    const uint256& block, const uint256& txid, std::optional<std::vector<YugenProofEntry>>& cache)
+{
+    if (!cache) cache = ReadSidecarFile(block).value_or(std::vector<YugenProofEntry>());
+    std::optional<std::vector<std::vector<unsigned char>>> out;
+    for (const auto& e : *cache) {
+        if (e.txid != txid) continue;
+        if (out) return std::nullopt;   // more than one entry for the bundle: none is taken (as AttachSidecar)
+        out = e.proofs;
+    }
+    return out;
 }
 
 void AttachSidecar(CBlock& block)
@@ -1004,6 +1024,7 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
     std::vector<Pay> pays;                     // per bundle, block order
     uint64_t w5Weight = 0, w5Bytes = 0, sidecarBytes = 0;
     size_t sidecarUsed = 0;
+    std::optional<std::vector<YugenProofEntry>> storedSidecar;   // read at most once (StoredSidecarProofs)
     auto fail = [&](const std::string& why, HelperResult::Fault fault = HelperResult::NONE) {
         g_lastFault = fault;
         return state.Error(std::string(VERIFIER_FAILED) + ": " + why);   // never a verdict on the block (review H-1)
@@ -1055,12 +1076,14 @@ static bool ApplyBlockInner(PoolState& s, BlockRecord& rec, const CBlock& block,
             if (std::find(applied.begin(), applied.end(), true) == applied.end())
                 return state.DoS(100, false, REJECT_INVALID, "bad-yugen-bundle-none-applied");
             if (verify) {
-                // B5 and §16.2 W1: the sidecar holds this bundle's two proofs (block data, else the proof store).
+                // B5 and §16.2 W1: the sidecar holds this bundle's two proofs (block data, else the proof store,
+                // else the sidecar file stored with this block: beta6.1, a block re-connected from the block files).
                 std::vector<std::vector<unsigned char>> proofs;
                 auto it = std::find_if(block.vYugenProofs.begin(), block.vYugenProofs.end(),
                                        [&](const YugenProofEntry& e) { return e.txid == tx.GetHash(); });
                 if (it != block.vYugenProofs.end()) { proofs = it->proofs; sidecarUsed++; }
                 else if (auto p = GetProofs(tx.GetHash())) proofs = *p;
+                else if (auto q = StoredSidecarProofs(block.GetHash(), tx.GetHash(), storedSidecar)) proofs = *q;
                 // The sidecar is bound to the block only through the proof hashes in the transactions,
                 // so a missing, malformed or substituted proof is body-replaceable, never a verdict on
                 // the block (BodyCorruption::Possible).

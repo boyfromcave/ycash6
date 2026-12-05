@@ -340,6 +340,7 @@ EXTENDED_SCRIPTS = [
     'yugen_free_movement.py',
     'yugen_bundle_once.py',
     'yugen_bundle_relay.py',
+    'yugen_proof_store_reindex.py',
     'yugen_bundle_mempool_relay.py',
     'yugen_bundle_supersede.py',
     'yugen_leaf_wait.py',
