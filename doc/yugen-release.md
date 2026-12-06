@@ -1,6 +1,6 @@
 # Yugen release build (6.24.x)
 
-The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.24.x** from 6.24.0-beta6 (`_CLIENT_VERSION_BUILD 5`); 6.23.0-beta4 and -beta5 were
+The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.24.x** from 6.24.0-beta6 (`_CLIENT_VERSION_BUILD 5`; the point release 6.24.1-beta6 is `_CLIENT_VERSION_REVISION 1`); 6.23.0-beta4 and -beta5 were
 6.23.x. It builds as the vault line does (`doc/yellowback-release.md`,
 `.github/workflows/yellowback-release.yml`), plus the three Yugen helpers
 (`src/Makefile.yugen.include`, `doc/yugen-node.md` "Helper build").
