@@ -43,13 +43,13 @@ A state bundle, in order: a source ending in `latest/` is read for its height on
 refused; required for a state bundle over http(s), where `--allow-unsigned` accepts an unsigned one,
 loudly); the canonical manifest (format, the network and
 -testnetprofile, line ycash6, H above the fork, the compiled pins, the tarball or its parts against
-SHA256SUMS); the statements (v1: at least two, byte-identical; v2/v3: statement-ycash6.json) and
+SHA256SUMS); the statements (v1: at least two, byte-identical; v2-v4: statement-ycash6.json) and
 treestate.json against their lines; free disk for the restore. Then the parts (a v1/v2 tarball is
 one part) are fetched one at a time, each checked against its signed size and sha256 before any of
 its bytes reaches the extractor, resumed with an HTTP Range request after a broken download, and
 deleted once extracted, so the restore needs one part of extra disk. One streaming extraction
-writes directories and regular files under `<network>/{blocks,chainstate,vaults,yellowback}` only
-(no wallet, no LevelDB LOCK/LOG, no links) into DATADIR/.bootstrap-staging; at the end of the
+writes directories and regular files under `<network>/{blocks,chainstate,vaults,yellowback}` only,
+and from v4 the Yugen proof store `<network>/yugen/proofs/` (no wallet, no LevelDB LOCK/LOG, no links) into DATADIR/.bootstrap-staging; at the end of the
 stream its size, sha256 and tree hash must equal the manifest's, and only then are the directories
 moved into the network's directory (mainnet: the datadir itself). Then the node starts offline,
 settles, rolls back with `invalidateblock H+1` when it connected blocks above H, must produce the
@@ -684,7 +684,7 @@ def pack(args, profile):
     return 0
 
 
-# ---------------------------------------------------------------------------------- the state bundle (ycash-state/1, /2, /3)
+# ---------------------------------------------------------------------------------- the state bundle (ycash-state/1, /2, /3, /4)
 
 # The formats are ycash-infra's bundles/state/FORMAT.md, written by its snapshotters; this is their
 # consumer side (testnet plan §4.4, workspace docs/plans/beta3/bundle-parts.md), not a second
@@ -693,7 +693,11 @@ def pack(args, profile):
 STATE_FORMAT = "ycash-state/1"
 STATE_FORMAT_V2 = "ycash-state/2"
 STATE_FORMAT_V3 = "ycash-state/3"
-STATE_FORMATS = (STATE_FORMAT, STATE_FORMAT_V2, STATE_FORMAT_V3)
+# v3 plus the Yugen proof store (FORMAT.md v4): a Yugen bundle's proofs are sidecar data, outside the block
+# files, so a restored node needs <network>/yugen/proofs/ to re-connect (-reindex) and serve its Yugen blocks.
+STATE_FORMAT_V4 = "ycash-state/4"
+STATE_FORMATS = (STATE_FORMAT, STATE_FORMAT_V2, STATE_FORMAT_V3, STATE_FORMAT_V4)
+STATE_PARTED = (STATE_FORMAT_V3, STATE_FORMAT_V4)          # the tarball stored in parts
 STATEMENT_FIELDS = ("network", "height", "blockhash", "chainwork", "utxo_hash_serialized", "vault_statehash", "yed_statehash")
 V2_STATEMENT_FIELDS = STATEMENT_FIELDS + ("finalsaplingroot", "chainsupply_zat")
 # Every field a statement of each format must carry: a statement lacking one is refused, so no part of
@@ -701,8 +705,15 @@ V2_STATEMENT_FIELDS = STATEMENT_FIELDS + ("finalsaplingroot", "chainsupply_zat")
 # (vault_statehash, yed_statehash, chainsupply_zat); the key is still required. Every bundle published
 # so far carries them all: v1 from the testnet chart's default statementFields, v2/v3 from
 # bundles/state/mainnet/snapshot.py (ycash-infra).
-STATEMENT_FIELDS_BY_FORMAT = {STATE_FORMAT: STATEMENT_FIELDS, STATE_FORMAT_V2: V2_STATEMENT_FIELDS, STATE_FORMAT_V3: V2_STATEMENT_FIELDS}
-STATE_TOP_DIRS = ("blocks", "chainstate", "vaults", "yellowback")
+STATEMENT_FIELDS_BY_FORMAT = {STATE_FORMAT: STATEMENT_FIELDS, STATE_FORMAT_V2: V2_STATEMENT_FIELDS, STATE_FORMAT_V3: V2_STATEMENT_FIELDS,
+                              STATE_FORMAT_V4: V2_STATEMENT_FIELDS}
+# Every directory a restore installs, and that an existing datadir is checked for. A bundle's entries are
+# under its format's directories (STATE_ENTRY_DIRS); yugen/ only in v4, and there only the proof store:
+# yugen/state.dat (the pool state) is rebuilt by the node from the bundle's blocks and is never packed.
+STATE_TOP_DIRS = ("blocks", "chainstate", "vaults", "yellowback", "yugen")
+STATE_ENTRY_DIRS = {f: ("blocks", "chainstate", "vaults", "yellowback") for f in (STATE_FORMAT, STATE_FORMAT_V2, STATE_FORMAT_V3)}
+STATE_ENTRY_DIRS[STATE_FORMAT_V4] = STATE_TOP_DIRS
+YUGEN_ENTRY = re.compile(r"yugen(/proofs(/(blk-)?[0-9a-f]{64}\.bin)?)?")
 STATE_LEFT_OUT = re.compile(r"(^|/)(LOCK|LOG|LOG\.old)$")
 MAX_PARTS = 1000
 STAGING = ".bootstrap-staging"
@@ -778,7 +789,7 @@ def is_count(value, low=0):
 def manifest_parts(m):
     """The bundle's parts in stream order: v3's `parts` (checked against FORMAT.md's rules), or a v1/v2
     tarball as the one part."""
-    if m["format"] != STATE_FORMAT_V3:
+    if m["format"] not in STATE_PARTED:
         if not is_count(m["bytes"], 1) or not isinstance(m["sha256"], str) or not HEX64.match(m["sha256"]):
             raise BundleError("manifest bytes / sha256 are not a size and a sha256")
         return [{"name": m["tarball"], "bytes": m["bytes"], "sha256": m["sha256"]}], m["bytes"]
@@ -823,7 +834,7 @@ def check_state_manifest(raw, profile, sums):
     need = ["network", "height", "blockhash", "line", "flavour", "profile", "tarball", "sha256", "bytes", "created", "verifiers"]
     if fmt != STATE_FORMAT:
         need += ["commit", "tree_sha256", "pins"]
-    if fmt == STATE_FORMAT_V3:
+    if fmt in STATE_PARTED:
         need += ["part_bytes", "parts", "unpacked_bytes"]
     for key in need:
         if key not in m:
@@ -1028,9 +1039,10 @@ class PartStream:
             self.f = None
 
 
-def extract_stream(stream, network, flavour, staging):
+def extract_stream(stream, network, flavour, staging, fmt=STATE_FORMAT_V3):
     """Extract the tar.gz stream into staging, entry by entry ("r|", never seeking), with FORMAT.md's
-    rules: directories and regular files under <network>/{blocks,chainstate,vaults,yellowback} only.
+    rules: directories and regular files under <network>/{blocks,chainstate,vaults,yellowback} only, and
+    from v4 the Yugen proof store <network>/yugen/proofs/ (YUGEN_ENTRY).
     <network>/ itself is stripped (mainnet's files sit at the datadir's root, as tar
     --strip-components=1 does). Returns (files, the tree hash, the regular files' total size)."""
     import tarfile
@@ -1043,8 +1055,15 @@ def extract_stream(stream, network, flavour, staging):
                 parts = name.split("/")
                 if name.startswith("/") or ".." in parts or "" in parts:
                     raise BundleError("tar: unsafe path %r" % e.name)
-                if parts[0] != network or len(parts) < 2 or parts[1] not in STATE_TOP_DIRS:
-                    raise BundleError("tar: %s is not under %s/{%s}" % (e.name, network, ",".join(STATE_TOP_DIRS)))
+                tops = STATE_ENTRY_DIRS[fmt]
+                if parts[0] != network or len(parts) < 2 or parts[1] not in tops:
+                    raise BundleError("tar: %s is not under %s/{%s}" % (e.name, network, ",".join(tops)))
+                if parts[1] == "yugen":
+                    rel = "/".join(parts[1:])
+                    if not YUGEN_ENTRY.fullmatch(rel):
+                        raise BundleError("tar: %s: under yugen/ a bundle holds the proof store (yugen/proofs/<hash>.bin) only" % e.name)
+                    if (rel in ("yugen", "yugen/proofs")) != e.isdir() or not (e.isdir() or e.isfile()):
+                        raise BundleError("tar: %s: yugen/ and yugen/proofs/ are directories, the proofs regular files" % e.name)
                 if STATE_LEFT_OUT.search(name) or name == "%s/yellowback/carriers.dat" % network or parts[-1] == "wallet.dat":
                     raise BundleError("tar: %s is a file the format leaves out" % e.name)
                 if flavour == "full" and name.startswith("%s/blocks/insight-index" % network):
@@ -1212,7 +1231,7 @@ def restore_state(args, profile, netdir):
     try:
         stream = PartStream(lambda p: fetch_part(source, p, download, args), parts, args.keep_parts)
         try:
-            files, tree, unpacked = extract_stream(stream, m["network"], m["flavour"], staging)
+            files, tree, unpacked = extract_stream(stream, m["network"], m["flavour"], staging, m["format"])
         finally:
             stream.close()
         if stream.index != len(parts) or (stream.total, stream.sha.hexdigest()) != (m["bytes"], m["sha256"]):
@@ -1220,7 +1239,7 @@ def restore_state(args, profile, netdir):
                               % (stream.total, stream.sha.hexdigest(), m["bytes"], m["sha256"]))
         if m["format"] != STATE_FORMAT and tree != m["tree_sha256"]:
             raise BundleError("the tree hash of the extracted files is %s, the manifest says %s" % (tree, m["tree_sha256"]))
-        if m["format"] == STATE_FORMAT_V3 and unpacked != m["unpacked_bytes"]:
+        if m["format"] in STATE_PARTED and unpacked != m["unpacked_bytes"]:
             raise BundleError("the extracted files hold %d bytes, unpacked_bytes says %d" % (unpacked, m["unpacked_bytes"]))
         log("extracted %d files of %s (height %d, %s); the stream and the tree hash match the manifest"
             % (files, m["tarball"], m["height"], m["flavour"]))
@@ -1429,7 +1448,7 @@ def restore(args, profile):
             sys.exit("ycash-bootstrap: --allow-unsigned is refused on mainnet: a mainnet restore always needs SHA256SUMS.minisig "
                      "from the release key")
         if args.reset:
-            sys.exit("ycash-bootstrap: --reset is for the testnets; on mainnet remove blocks/, chainstate/, vaults/ and yellowback/ yourself")
+            sys.exit("ycash-bootstrap: --reset is for the testnets; on mainnet remove blocks/, chainstate/, vaults/, yellowback/ and yugen/ yourself")
     if args.state:
         if not args.source or args.source == "prefix":
             sys.exit("ycash-bootstrap: --state needs --source (the bundle's directory or URL, e.g. <base>/%s/latest/)" % state_network(profile))
@@ -1500,7 +1519,7 @@ def main(argv=None):
                                      "`prefix` (the default) is the release's pinned prefix")
     layer = ap.add_mutually_exclusive_group()
     layer.add_argument("--prefix", action="store_true", help="restore the prefix layer (the default)")
-    layer.add_argument("--state", action="store_true", help="restore a state bundle (ycash-state/1, /2 or /3, ycash-infra bundles/state/FORMAT.md) from --source")
+    layer.add_argument("--state", action="store_true", help="restore a state bundle (ycash-state/1, /2, /3 or /4, ycash-infra bundles/state/FORMAT.md) from --source")
     ap.add_argument("--reset", action="store_true", help="wipe the network's subdirectory first (wallet.dat is moved aside), for a testnet reset")
     ap.add_argument("--verify-full", action="store_true", help="import with -checkpoints=0: validate every block's scripts")
     ap.add_argument("--ycashd", default=shutil.which("ycashd"), help="the ycashd to import with (default: ycashd on PATH)")
