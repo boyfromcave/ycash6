@@ -1058,8 +1058,12 @@ def extract_stream(stream, network, flavour, staging, fmt=STATE_FORMAT_V3):
                 tops = STATE_ENTRY_DIRS[fmt]
                 if parts[0] != network or len(parts) < 2 or parts[1] not in tops:
                     raise BundleError("tar: %s is not under %s/{%s}" % (e.name, network, ",".join(tops)))
-                if parts[1] == "yugen" and not YUGEN_ENTRY.fullmatch("/".join(parts[1:])):
-                    raise BundleError("tar: %s: under yugen/ a bundle holds the proof store (yugen/proofs/<hash>.bin) only" % e.name)
+                if parts[1] == "yugen":
+                    rel = "/".join(parts[1:])
+                    if not YUGEN_ENTRY.fullmatch(rel):
+                        raise BundleError("tar: %s: under yugen/ a bundle holds the proof store (yugen/proofs/<hash>.bin) only" % e.name)
+                    if (rel in ("yugen", "yugen/proofs")) != e.isdir() or not (e.isdir() or e.isfile()):
+                        raise BundleError("tar: %s: yugen/ and yugen/proofs/ are directories, the proofs regular files" % e.name)
                 if STATE_LEFT_OUT.search(name) or name == "%s/yellowback/carriers.dat" % network or parts[-1] == "wallet.dat":
                     raise BundleError("tar: %s is a file the format leaves out" % e.name)
                 if flavour == "full" and name.startswith("%s/blocks/insight-index" % network):

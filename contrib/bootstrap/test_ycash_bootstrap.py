@@ -841,6 +841,32 @@ def tar_gz(files):
     return raw.getvalue()
 
 
+def tar_gz_typed(files, extra):
+    """tar_gz(files) plus `extra` entries of a chosen type, in bytewise order: bytes is a regular file, None a
+    directory (for entries that break the format's file/directory rules)."""
+    import tarfile
+    entries = {}
+    for name in files:
+        parts = name.split("/")
+        for i in range(2, len(parts)):
+            entries.setdefault("/".join(parts[:i]), None)
+        entries[name] = files[name]
+    entries.update(extra)
+    raw = io.BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0, compresslevel=6) as gz, \
+            tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as t:
+        for name in sorted(entries, key=str.encode):
+            info = tarfile.TarInfo(name)
+            info.mtime, info.uid, info.gid, info.uname, info.gname = 0, 0, 0, "", ""
+            if entries[name] is None:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                t.addfile(info)
+            else:
+                info.size, info.mode = len(entries[name]), 0o644
+                t.addfile(info, io.BytesIO(entries[name]))
+    return raw.getvalue()
+
+
 def tree_hash(files):
     h = hashlib.sha256()
     for name in sorted(files, key=str.encode):
@@ -848,10 +874,12 @@ def tree_hash(files):
     return h.hexdigest()
 
 
-def write_state_bundle(out, files, network, height, blockhash, pins, fmt="ycash-state/3", parts=3, statement=None, signed=True, **override):
-    """A ycash-state/2 (one tarball) or /3, /4 bundle (the same stream in `parts` parts) of `files`."""
+def write_state_bundle(out, files, network, height, blockhash, pins, fmt="ycash-state/3", parts=3, statement=None, signed=True,
+                       stream=None, **override):
+    """A ycash-state/2 (one tarball) or /3, /4 bundle (the same stream in `parts` parts) of `files` (or of
+    `stream`, a tar.gz given as is)."""
     os.makedirs(out)
-    stream = tar_gz(files)
+    stream = stream if stream is not None else tar_gz(files)
     tarball = "ycash6-%s-%d-full.tar.gz" % (network, height)
     manifest = dict(statement, format=fmt, line="ycash6", profile="", version="6.22.0-beta3", commit="0123456", flavour="full",
                     tarball=tarball, sha256=hashlib.sha256(stream).hexdigest(), bytes=len(stream), created="2026-11-15T00:00:00Z",
@@ -1378,6 +1406,20 @@ class PartsTest(Quiet):
                 out, m = self.bundle(fmt="ycash-state/4", files=dict(self.files, **{extra: b"x"}))
                 code, err = self.restore(out)
                 self.assert_refused(code, err, "under yugen/ a bundle holds the proof store")
+
+    def test_yugen_directories_must_be_directories_and_proofs_files(self):
+        proof = "main/yugen/proofs/%s.bin" % ("ab" * 32)
+        cases = (("main/yugen", {"main/yugen": b"x"}),                       # the directory names as regular files
+                 ("main/yugen/proofs", {"main/yugen/proofs": b"x"}),
+                 (proof, {proof: None}))                                     # a proof name as a directory
+        for name, extra in cases:
+            with self.subTest(name=name):
+                shutil.rmtree(self.root, ignore_errors=True)
+                shutil.rmtree(self.datadir, ignore_errors=True)
+                stream = tar_gz_typed(self.files, extra)
+                out, m = self.bundle(fmt="ycash-state/4", stream=stream)
+                code, err = self.restore(out)
+                self.assert_refused(code, err, "yugen/ and yugen/proofs/ are directories, the proofs regular files")
 
     def test_mainnet_takes_a_state_bundle_only(self):
         for extra in (("--prefix",), ("--reset",)):

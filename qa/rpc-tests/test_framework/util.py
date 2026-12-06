@@ -343,6 +343,10 @@ def wait_for_bitcoind_start(process, url, i):
             rpc = get_rpc_proxy(url, i)
             rpc.getblockcount()
             break # break out of loop on success
+        except (ConnectionResetError, BrokenPipeError, http.client.CannotSendRequest):
+            # A connection the node dropped while it is still starting (a long replay or -reindex; RemoteDisconnected
+            # is a ConnectionResetError): keep waiting. The process check above still catches a node that exited.
+            pass
         except IOError as e:
             if e.errno != errno.ECONNREFUSED: # Port not yet open?
                 raise # unknown IO error

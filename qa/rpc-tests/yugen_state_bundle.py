@@ -27,14 +27,13 @@ import json
 import os
 import subprocess
 import sys
-import time
 
 import test_framework.util as util
 from test_framework.util import (
     assert_equal, connect_nodes_bi, rpc_port, start_node, start_nodes, stop_node, sync_blocks,
 )
 from yugen_bundle import ARGS
-from yugen_proof_store_reindex import MAX_REORG_LENGTH, YugenProofStoreReindexTest
+from yugen_proof_store_reindex import YugenProofStoreReindexTest
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 BOOTSTRAP_DIR = os.path.join(REPO, "contrib", "bootstrap")
@@ -138,15 +137,16 @@ class YugenStateBundleTest(YugenProofStoreReindexTest):
         # Offline: the restored node at H with node 1's root, then -reindex from its own files.
         for extra in ([], ['-reindex']):
             self.nodes[2] = n2 = start_node(2, tmp, list(ARGS) + extra)
-            deadline = time.time() + 300
-            while n2.getblockcount() < height and time.time() < deadline:
-                time.sleep(0.5)
+            self.wait_for_height(2, height)
             assert_equal(n2.getpeerinfo(), [])
             assert_equal(n2.getbestblockhash(), tip)
             assert_equal(n2.yugen_getinfo()['root'], root)
             if extra:
                 break
             stop_node(n2, 2)
+
+        log = self.debug_log(2)
+        assert 'proofs-missing' not in log, 'node 2 refused a block for missing proofs'
 
         # Serving: node 3, empty, syncs from node 2 alone and takes the bundle block with its proofs.
         self.nodes[3] = n3 = start_node(3, tmp, list(ARGS))
