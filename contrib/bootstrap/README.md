@@ -240,7 +240,7 @@ the import itself. `testdata/testnet-prefix-v1/` holds the release's own `SHA256
   -conf`/`-datadir`, `import.conf`'s mode and removal, the unpinned prefix and the http(s) state
   bundle needing a signature). `PartsTest` also: a `ycash-state/4` bundle restores its proof store; a
   v3 bundle with `yugen/`, and a v4 bundle with anything under `yugen/` but the proof store, are refused.
-- `qa/rpc-tests/yugen_state_bundle.py` (needs `ycashd` and the Yugen helpers): a real regtest datadir
+- `qa/rpc-tests/yugen_state_bundle.py` (ycash6, the Yugen line only; needs `ycashd` and the Yugen helpers): a real regtest datadir
   above Yugen activation, whose bundle proofs are held only by its stored sidecars, packed as
   `ycash-state/4` and restored by this tool (statement checked by a real node); the restored node
   re-connects offline with `-reindex`, and serves the bundle block with its proofs to a fresh peer.
