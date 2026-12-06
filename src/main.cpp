@@ -6792,7 +6792,7 @@ static bool AcceptBlock(const CBlock& block, CValidationState& state, const CCha
                 AbortNode(state, "Failed to write block");
             }
         }
-        yugen::SaveSidecar(block, pindex->nHeight, chainparams.GetConsensus());   // Yugen proof sidecar, beside the block file
+        yugen::SaveSidecar(block, pindex->nHeight, chainparams.GetConsensus(), dbp != NULL);   // Yugen proof sidecar, beside the block file (kept on a reindex)
         setDirtyBlockIndex.insert(pindex);
         if (!ReceivedBlockTransactions(block, state, chainparams, pindex, blockPos)) {
             return error("AcceptBlock(): ReceivedBlockTransactions failed");
