@@ -28,6 +28,7 @@ import json
 import os
 import time
 
+import test_framework.util as util
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal, connect_nodes_bi, start_node, start_nodes, stop_node, sync_blocks,
@@ -58,22 +59,33 @@ class YugenProofStoreReindexTest(BitcoinTestFramework):
         with open(os.path.join(self.options.tmpdir, 'node%d' % i, 'regtest', 'debug.log')) as f:
             return f.read()
 
+    def wait_for_height(self, i, height, timeout=300):
+        """Until node i reaches `height`; fails at once if its process exits, and shows its debug.log tail on a timeout."""
+        deadline = time.time() + timeout
+        while self.nodes[i].getblockcount() < height:
+            if util.bitcoind_processes[i].poll() is not None:
+                raise AssertionError("node %d exited (status %s):\n%s" % (i, util.bitcoind_processes[i].returncode, self.log_tail(i)))
+            if time.time() > deadline:
+                raise AssertionError("node %d at %d, not %d, after %ds:\n%s" % (i, self.nodes[i].getblockcount(), height, timeout, self.log_tail(i)))
+            time.sleep(0.5)
+
+    def log_tail(self, i, lines=40):
+        return "\n".join(self.debug_log(i).splitlines()[-lines:])
+
     def restart_offline(self, extra, tip, height, root):
         stop_node(self.nodes[1], 1)
         self.nodes[1] = n1 = start_node(1, self.options.tmpdir, list(ARGS) + extra)
-        deadline = time.time() + 300
-        while time.time() < deadline:
-            if n1.getblockcount() >= height:
-                break
-            time.sleep(0.5)
+        self.wait_for_height(1, height)
         assert_equal(n1.getpeerinfo(), [])
         assert_equal(n1.getblockcount(), height)
         assert_equal(n1.getbestblockhash(), tip)
         assert_equal(n1.yugen_getinfo()['root'], root)
         assert 'proofs-missing' not in self.debug_log(1), 'a block was refused for missing proofs'
 
-    def run_test(self):
-        n0, n1, n2 = self.nodes
+    def mine_buried_bundle(self, n0, n1):
+        """Node 0 mines a bundle, node 1 takes the block with its sidecar by relay, and the block is buried past
+        MAX_REORG_LENGTH: node 1's proof store prunes the bundle's own file, the block's sidecar file keeps the
+        proofs. Returns (the block hash, the bundle's txid)."""
         self.reg = self.helper('regroot')
         n0.generate(140)
         sync_blocks([n0, n1])
@@ -101,10 +113,15 @@ class YugenProofStoreReindexTest(BitcoinTestFramework):
         # the block's sidecar file keeps the proofs.
         n0.generate(MAX_REORG_LENGTH + 1)
         sync_blocks([n0, n1])
-        tip, height, root = n1.getbestblockhash(), n1.getblockcount(), n1.yugen_getinfo()['root']
         files = os.listdir(self.proofs_dir(1))
         assert txid + '.bin' not in files, 'the bundle\'s proof file was not pruned: %s' % files
         assert 'blk-%s.bin' % blk in files, 'node 1 stored no sidecar for the bundle block: %s' % files
+        return blk, txid
+
+    def run_test(self):
+        n0, n1, n2 = self.nodes
+        blk, txid = self.mine_buried_bundle(n0, n1)
+        tip, height, root = n1.getbestblockhash(), n1.getblockcount(), n1.yugen_getinfo()['root']
 
         # No peer from here on.
         stop_node(n0, 0)
