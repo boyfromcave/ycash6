@@ -33,6 +33,7 @@ import time
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
+from test_framework.authproxy import JSONRPCException
 from test_framework.util import (
     VAULT_BRANCH_ID, assert_equal, connect_nodes_bi, nuparams, rpc_auth_pair, rpc_port,
     start_node, start_nodes, stop_node, sync_blocks, sync_mempools,
@@ -155,6 +156,26 @@ class YugenWalletTest(BitcoinTestFramework):
         assert_equal(n0.z_gettotalbalance()['yugen'], '0.00')
         print('1 addresses: %s / one-time %d chars' % (a, len(a1)))
 
+        # 2a'. beta6: coinbase coins are not deposit inputs; the refusal says so (not "Insufficient funds: have 0.00")
+        cb = [u for u in n0.listunspent(1) if u.get('generated') and u['spendable']]
+        plain = set(u['address'] for u in n0.listunspent(0) if not u.get('generated'))
+        cb = [u for u in cb if u['address'] not in plain]
+        assert cb, 'a coinbase-only address'
+        msg = None
+        try:
+            op = n0.z_sendmany(cb[0]['address'], [{'address': a1, 'amount': 1}], 1)
+            for _ in range(300):
+                st = n0.z_getoperationstatus([op])[0]
+                if st['status'] in ('failed', 'cancelled', 'success'):
+                    break
+                time.sleep(1)
+            assert_equal(st['status'], 'failed')
+            msg = st['error']['message']
+        except JSONRPCException as e:
+            msg = e.error['message']
+        assert "Coinbase outputs can't be deposited into Yugen; shield or spend them first" in msg, msg
+        print("2a' coinbase deposit refused: %s" % msg)
+
         # 2a. deposit: node 0's transparent coins -> the account's one-time address (z_sendmany, N-S1)
         t0 = n0.getnewaddress()
         n0.sendtoaddress(t0, 10)
@@ -199,6 +220,10 @@ class YugenWalletTest(BitcoinTestFramework):
         self.mine_to(self.next_boundary())
         sent = self.wait_op(n0, op)
         atx = sent['txid']
+        # beta6: while the send is in flight (unmined) its notes are outgoing-pending, never a bare 0
+        tb = n0.z_gettotalbalance()
+        assert zat(tb['yugen_outgoing_pending']) >= zat(1) + FEE, tb
+        assert zat(tb['yugen']) + zat(tb['yugen_pending']) + zat(tb['yugen_outgoing_pending']) >= zat(5), tb
         self.mine(1)
         # B finds it through the hosts at its own scheduled sync (the next boundary after the block)
         self.mine_to(self.next_boundary())
