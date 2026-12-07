@@ -15,6 +15,9 @@
 # dependency of native_clang on Linux), so moving to ubuntu-24.04 -- the fallback if a 22.04 link
 # ever reports a GLIBC_2.38 symbol -- is a runs-on change only.
 name: yellowback tests
+# A dispatched run's title names its tier, so schedule-fanout can see whether a commit already had a
+# green run of the tier it would start (other events keep GitHub's default title).
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tests ({0}) {1}', inputs.tier, github.ref_name) || '' }}
 
 # Fork-local CI for Ycash Yellowback (YED). Upstream Ycash runs no tests in CI (book.yml only).
 # The same zcutil/build.sh a developer runs locally, so a green CI and a green laptop mean the
@@ -132,9 +135,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Push and pull_request runs of one ref supersede each other; every dispatched run is its own.
-  group: yellowback-tests-${{ (github.event_name == 'push' || github.event_name == 'pull_request') && github.ref || github.run_id }}
-  cancel-in-progress: true
+  # A newer push to a pull request cancels its older run. Pushes to the integration branches queue and
+  # are never cancelled mid-run; every dispatched or called run is its own group.
+  group: yellowback-tests-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Plan section 6.0 item 6's list for Phase 6 and after, plus yellowback_hardening (Phase 8,
@@ -199,6 +203,8 @@ env:
   # src/wallet/ and the three beta2 wallet scripts joined on 2026-11-11 (combined security audit: a
   # wallet-only PR skipped this leg, and most of the new lock-taking code is in src/wallet/). Run time
   # of the PR subset at -j2 grows by about four minutes (weights in qa/yellowback-ci-shard.py).
+  # Paths a docs-only pull request may touch (the `changes` job); anything else runs the full tier.
+  DOCS_ONLY_PATHS: '^(doc/.*|.*\.md|COPYING|INSTALL|contrib/debian/copyright)$'
   OVERLAY_PATHS: '^(src/(vault/|yellowback/|wallet/|rpc/vault\.cpp|rpc/yellowback[^/]*\.cpp|main\.cpp|miner\.cpp|txmempool\.cpp|sync\.(cpp|h))|qa/yellowback-lockorder-(check\.py|logonly\.sh))'
   LOCKORDER_PR_SCRIPTS: vault_primitive vault_rpc_contract vault_slashing vault_upgrade yellowback_index yellowback_void_mint yellowback_attest_live wallet_pq_fee_cap wallet_pq_sendmany_lock vault_lock_from wallet_address_matrix wallet_yed_ecc_token wallet_balance_by_type
   # yellowback_stratum drives the real pool software: boyfromcave/yolo (Rust), checked out at this
@@ -306,24 +312,30 @@ jobs:
   # this file is merged back there) is skipped with a warning, never a red run.
   schedule-fanout:
     if: github.event_name == 'schedule'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        # upgrade/vault only (owner, 2026-10-09), not the whole *node-line-branches anchor.
-        branch: [upgrade/vault]
     steps:
-      - name: Dispatch this workflow on the branch
+      - name: Dispatch the scheduled tiers, skipping a tip that already had a green run of the tier
+        # 03:00 daily: nightly on upgrade/yugen (the active line). Sunday 04:00: weekly (fuzz) on
+        # upgrade/yugen and nightly on upgrade/vault (lead architect, 2026-12-02: upgrade/vault weekly).
+        # A tip whose commit already has a successful run of that tier (or tier all) is not run again;
+        # the check is one API read at job start, nothing waits.
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ matrix.branch }}
-          TIER: ${{ github.event.schedule == '0 4 * * 0' && 'weekly' || 'nightly' }}
+          CRON: ${{ github.event.schedule }}
         run: |
-          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f tier="$TIER" \
-            || echo "::warning::could not dispatch the $TIER tier on $BRANCH (no such branch, or its copy of this workflow has no tier input)"
+          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/yugen:weekly upgrade/vault:nightly'; else plan='upgrade/yugen:nightly'; fi
+          for entry in $plan; do
+            branch=${entry%%:*}; tier=${entry##*:}
+            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha) || { echo "::warning::no branch $branch"; continue; }
+            done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
+              -q "[.workflow_runs[] | select(.display_title | test(\"[(]($tier|all)[)]\"))] | length")
+            if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; continue; fi
+            gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier" \
+              || echo "::warning::could not dispatch the $tier tier on $branch (its copy of this workflow has no tier input)"
+          done
 
   # The W9-a sidecar nightly's dispatcher: tier `sidecar` on vaults/kogany-compat at 03:00 when the
   # mixed tier is switched on (KOGANY_MIXED). Separate from schedule-fanout, whose branch list is the
@@ -359,7 +371,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        branch: [vaults/kogany-compat, upgrade/vault]
+        # vaults/kogany-compat retired 2026-11-05 (its tip no longer moves); upgrade/yugen is the active line.
+        branch: [upgrade/yugen, upgrade/vault]
     steps:
       - name: Dispatch tier bin when the tip's node-bin is missing or expires within 7 days
         env:
@@ -385,8 +398,35 @@ jobs:
   # Push tier: build once, test many. `build` compiles ycashd, ycash-cli, ycash-tx and test_bitcoin
   # once and hands them to `unit` and to every `functional` shard as one artifact; `sidecars` builds
   # the two Rust sidecars (yolo, chain-viz) in parallel with it. Nothing is rebuilt per shard.
+  # Docs-only pull requests (every changed path under doc/, a *.md file, COPYING or INSTALL) skip the
+  # build and everything that needs it; `gate` still reports, green. Any other path -- and therefore
+  # every change under src/consensus, src/script, src/main.cpp, src/primitives, src/yugen or
+  # src/miner.cpp -- runs the full push tier. Pushes, dispatches and calls always run it.
+  changes:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      heavy: ${{ steps.paths.outputs.heavy }}
+    steps:
+      - name: Is this a docs-only pull request?
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then echo heavy=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[].filename')
+          printf '%s\n' "$files"
+          if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATHS"; then
+            echo "docs-only change: the build and test jobs are skipped"; echo heavy=false >> "$GITHUB_OUTPUT"
+          else
+            echo heavy=true >> "$GITHUB_OUTPUT"
+          fi
+
   build:
-    if: github.event_name != 'schedule' && contains(fromJSON('["push", "all", "bin", "mixed", "sidecar"]'), inputs.tier || 'push')
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && contains(fromJSON('["push", "all", "bin", "mixed", "sidecar"]'), inputs.tier || 'push')
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
@@ -468,7 +508,8 @@ jobs:
   # old main job built them from copies under $RUNNER_TEMP (run 36444762343). --locked at the pins
   # (audit I-5); the cache is keyed on the two pins, which fix both Cargo.locks.
   sidecars:
-    if: github.event_name != 'schedule' && contains(fromJSON('["push", "all", "mixed", "sidecar"]'), inputs.tier || 'push')
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && contains(fromJSON('["push", "all", "mixed", "sidecar"]'), inputs.tier || 'push')
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     env:
@@ -644,7 +685,8 @@ jobs:
   # upload it as this run's artifact, so every `mixed` job and its "Re-run failed jobs" use the same
   # three binaries (ycashd, koganyd, yewd) for 30 days, whatever the producer's retention.
   koganyd:
-    if: ${{ github.event_name != 'schedule' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || inputs.tier == 'sidecar' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault"]'), github.base_ref || github.ref_name))) }}
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || inputs.tier == 'sidecar' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault"]'), github.base_ref || github.ref_name))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -691,7 +733,8 @@ jobs:
 
   # yewd (the parity sidecar, kogany plan §3b) at YEW_COMMIT, as `koganyd` does for kogany.
   yewd:
-    if: ${{ github.event_name != 'schedule' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault"]'), github.base_ref || github.ref_name))) }}
+    needs: changes
+    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault"]'), github.base_ref || github.ref_name))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -1044,19 +1087,24 @@ jobs:
   # One required check for branch protection: green only when every push-tier job is.
   gate:
     name: push tier
-    needs: [build, unit, sidecars, functional, audit, agent, python, lint, lockorder-pr, sanitizers-pr]
+    needs: [changes, build, unit, sidecars, functional, audit, agent, python, lint, lockorder-pr, sanitizers-pr]
     if: ${{ always() && github.event_name != 'schedule' && contains(fromJSON('["push", "all"]'), inputs.tier || 'push') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
       - name: Every push-tier job succeeded
         # lockorder-pr and sanitizers-pr run on pull_request only (audit 07/F-11): skipped is green for
-        # them on a push or a dispatch, and nowhere else.
+        # them on a push or a dispatch, and nowhere else. On a docs-only pull request (`changes`
+        # heavy=false) the build-dependent jobs are skipped by design, and skipped is green for them.
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          HEAVY: ${{ needs.changes.outputs.heavy }}
         run: |
-          bad=$(echo "$NEEDS" | jq -r --arg ev "$EVENT" 'to_entries[] | select(.value.result != "success") | select(($ev != "pull_request") and (.key == "lockorder-pr" or .key == "sanitizers-pr") and (.value.result == "skipped") | not) | "\(.key)=\(.value.result)"')
+          bad=$(echo "$NEEDS" | jq -r --arg ev "$EVENT" --arg heavy "$HEAVY" 'to_entries[] | select(.value.result != "success")
+            | select(($ev != "pull_request") and (.key == "lockorder-pr" or .key == "sanitizers-pr") and (.value.result == "skipped") | not)
+            | select(($heavy == "false") and (.value.result == "skipped") and (.key | IN("build", "unit", "sidecars", "functional", "agent")) | not)
+            | "\(.key)=\(.value.result)"')
           test -z "$bad" || { echo "not green: $bad"; exit 1; }
 
   audit:
@@ -1531,7 +1579,8 @@ jobs:
   # GitHub's `paths:` filter is workflow-wide, not per job, so the gate is the presence check below
   # plus a cargo cache keyed on Cargo.lock; the crate is small and the job is cheap.
   agent:
-    if: github.event_name != 'schedule' && contains(fromJSON('["push", "all"]'), inputs.tier || 'push')
+    needs: changes
+    if: github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && contains(fromJSON('["push", "all"]'), inputs.tier || 'push')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
