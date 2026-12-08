@@ -33,6 +33,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <vector>
 #include <mutex>
 #include <poll.h>
 #include <signal.h>
@@ -234,17 +235,24 @@ static UniValue ReadStoreSecure()
     UniValue v;
     int fd = open(StoreFile().string().c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return UniValue(UniValue::VOBJ);
-    SecureString buf;
-    char b[4096];
-    for (;;) {
-        ssize_t k = read(fd, b, sizeof(b));
+    // Not a SecureString: the locked pool serves at most 256 KiB per allocation (LockedPool::ARENA_SIZE), and the
+    // state file outgrows that (its "sizes" list grows every block), so a SecureString read threw std::bad_alloc on
+    // every engine call once the file passed 128 KiB. An ordinary buffer, sized once from fstat (so a legacy seed is
+    // never left behind in a reallocated block), cleansed before it is freed.
+    struct stat sb;
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode) || sb.st_size < 0) { close(fd); return UniValue(UniValue::VOBJ); }
+    std::vector<char> buf((size_t)sb.st_size);
+    size_t got = 0;
+    while (got < buf.size()) {
+        ssize_t k = read(fd, buf.data() + got, buf.size() - got);
         if (k < 0 && errno == EINTR) continue;
         if (k <= 0) break;
-        buf.append(b, k);
+        got += (size_t)k;
     }
-    memory_cleanse(b, sizeof(b));
     close(fd);
-    if (!v.read(buf.data(), buf.size()) || !v.isObject()) return UniValue(UniValue::VOBJ);
+    const bool ok = v.read(buf.data(), got) && v.isObject();
+    memory_cleanse(buf.data(), buf.size());
+    if (!ok) return UniValue(UniValue::VOBJ);
     return v;
 }
 
