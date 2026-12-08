@@ -42,6 +42,7 @@ import os
 import struct
 import subprocess
 import tempfile
+from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
@@ -293,8 +294,19 @@ class YugenBundleTest(BitcoinTestFramework):
         assert n1.getbestblockhash() != tip
         assert not [c for c in n1.getchaintips() if c['hash'] == tip and c['status'] == 'invalid'], n1.getchaintips()
         stop_node(n1, 1)
-        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, ARGS)
+        # A bundle's fee is the sum of its transfers' fees: submitbundle is not held to -maxtxfee (the
+        # fast testnet's 256: absurdly-high-fee on merged bundles). Node 1 restarts with a 1,000 zat cap.
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, ARGS + ['-maxtxfee=0.00001'])
         connect_nodes_bi(self.nodes, 0, 1)
+        sync_blocks([n0, n1])
+        b, pa, pb = self.make(n1, 3, 9)
+        try:
+            capped = n1.submitbundle({'tx': bundle_tx(b), 'proofs': [pa, pb]})['txid']
+            fee = n1.getrawmempool(True)[capped]['fee'] if capped in n1.getrawmempool() else 0
+            self.check('a bundle above -maxtxfee is accepted by submitbundle', fee > Decimal('0.00001'),
+                       'fee %s' % fee)
+        except JSONRPCException as e:
+            self.check('a bundle above -maxtxfee is accepted by submitbundle', False, e.error['message'])
         n0.generate(1)
         sync_blocks([n0, n1])
         assert_equal(n1.getblock(tip)['confirmations'], 2)
