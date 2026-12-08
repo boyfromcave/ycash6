@@ -289,6 +289,10 @@ UniValue submitbundle(const UniValue& params, bool fHelp)
     if (!alreadyPooled) {
         UniValue p(UniValue::VARR);
         p.push_back(req["tx"]);
+        // allowhighfees: a bundle's fee is the sum of its transfers' fees, each checked against its fee
+        // class (bad-yugen-bundle-transfer-fee-class), so -maxtxfee (a guard on one sender's own
+        // transaction) does not apply to it: 100 transfers would pass any single-transaction cap.
+        p.push_back(true);
         txid = sendrawtransaction(p, false);
     }
     UniValue o(UniValue::VOBJ);
