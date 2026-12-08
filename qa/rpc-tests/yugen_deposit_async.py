@@ -222,6 +222,20 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         assert_equal(codes[2], (-25, 'busy'))
         assert codes[0] != (-25, 'busy') and codes[1] != (-25, 'busy'), codes
 
+        # 1c. "Admit first, verify behind": "cheap" and "proofs" have budgets of their own (the "all" bucket is empty
+        # now) and run the same checks before the proofs, so the stub deposit's refusal (its anchor) is the same in
+        # every mode; an unknown mode is a parameter error. (The pool's verdicts: gtest YugenVerifyPool.)
+        def check(mode):
+            try:
+                return node.yugen_checktransfer({'tx': dep, 'route': 'deposit', 'checks': mode})
+            except JSONRPCException as e:
+                return (e.error['code'], e.error['message'])
+        cheap = [check('cheap') for _ in range(3)]
+        assert cheap[0][0] == -26 and cheap[0][1].startswith('anchor-window: '), cheap
+        assert_equal(cheap, [cheap[0]] * 3)
+        assert_equal(check('proofs'), cheap[0])
+        assert_equal(check('bogus')[0], -8)
+
         # 2. the bundler's "mined" status names the bundle's txid
         btx = 'ab' * 32
         self.control({'status': {nfs[1]: {'status': 'mined', 'txid': btx}}})

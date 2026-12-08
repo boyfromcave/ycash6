@@ -281,3 +281,26 @@ explicit table (`YugenRefusalCode`, kogany `refusal_code`); a reason not in it i
 | deposit-script      | -26   | a deposit scriptSig fails under spec 15.5 dep_sighash      | Malformed               |
 | deposit-balance     | -26   | inputs != deposit + outputs (SPEC-220)                     | Malformed               |
 | capacity            | -26   | pool value cap reached or note tree full (temporary)       | Capacity                |
+## Admit first, verify behind: `yugen_checktransfer` modes (2026-12-08)
+
+The lead architect's target (2026-12-08): 100 transactions admitted by a bundler in under 5 s. One full
+check costs ~1.6 s, most of it the two wallet proofs, and one ran at a time. The bundler's decision record is
+yugen-bundler `docs/admit-first.md`; the node side:
+
+- `yugen_checktransfer` takes `"checks"`: `"all"` (default, unchanged: one at a time, `-yugencheckrate`),
+  `"cheap"` (every check but the two wallet proofs; `-yugencheckcheaprate` per minute, default 6000, several at
+  once; ~10 ms) and `"proofs"` (the same cheap checks, then the proofs on the persistent verifier pool, outside
+  cs_main). The result echoes `"checks"`. `-25 busy` when the mode's budget or every worker is taken.
+- The pool: `-yugencheckworkers` (default 2, 0 disables `"proofs"`) processes of `yugen-leafverify serve`, which
+  builds the System A and B setups once (~0.7 s, ~0.8 GB each) and answers one request per line with the
+  one-shot `verify` answer. A worker that dies, times out (`-yugenmempoolverifytimeout`) or answers out of
+  protocol is killed and restarted on its next use; its answer is `node-fault`, never `bad-proof`.
+- The cheap checks skip the proofs through `yugen::LeafProofDeferScope` (state.cpp `VerifyProofs` hands back
+  the request instead of running the helper), opened under cs_main only by this RPC. A `"cheap"`/`"proofs"`
+  result enters no cache (`g_verified`, `g_refused`), the mempool or a block. Block connection and mempool
+  admission keep the one-shot helper: switching them to the pool is a separate decision.
+- `-rpcthreads` (default 4) bounds how many calls run at once; a bundler using N proof workers wants
+  `-rpcthreads` of at least N + 2.
+
+Measured on the 8-core arm64 Mac (load ~6), real fast-testnet leaves: one-shot `verify` 1.61 s per check; `serve`
+0.70 s per check with 1 worker, 0.19 s per check (throughput; 0.74 s latency) with 4; `transferhash` 5 ms.

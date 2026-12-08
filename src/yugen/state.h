@@ -360,6 +360,17 @@ struct CoinbaseTail {
 };
 CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, const CChainParams& params);
 
+// yugen_checktransfer's "cheap" and "proofs" modes (doc/yugen-bundler-first.md, "Admit first, verify
+// behind"): while a scope is open, a leaf's proof check in a trial (CheckMempoolTx) is not run and
+// passes; the helper request it would have sent is stored in *doc (empty if no leaf reached it). Open
+// it only under cs_main, around a check whose result never enters the mempool, a block or a cache.
+struct LeafProofDeferScope {
+    explicit LeafProofDeferScope(std::string* doc);
+    ~LeafProofDeferScope();
+    LeafProofDeferScope(const LeafProofDeferScope&) = delete;
+    LeafProofDeferScope& operator=(const LeafProofDeferScope&) = delete;
+};
+
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).
 bool HelperAvailable();
 
