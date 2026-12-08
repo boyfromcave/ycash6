@@ -550,7 +550,9 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenbuilder=<path>", "Yugen: the yugen-sendbuild helper (contrib/yugen-sendbuild) z_sendmany runs to pay a Yugen address");
         strUsage += HelpMessageOpt("-yugenprover=<path>", "Yugen: the wallet prover binary (yewd-yugen, run as `prove a|b`) the builder uses");
         strUsage += HelpMessageOpt("-yugenbundler=<url>[,<url>...]", "Yugen: bundlers z_sendmany hands a deposit to first (doc/yugen-bundler-first.md), tried in order; https://, or http:// to a loopback address; unset: the deposit is broadcast as a leaf");
-        strUsage += HelpMessageOpt("-yugencheckrate=<n>", "Yugen: yugen_checktransfer calls served per minute (a token bucket; an empty one answers busy, -25; default: 60)");
+        strUsage += HelpMessageOpt("-yugencheckrate=<n>", "Yugen: yugen_checktransfer \"all\" calls served per minute (a token bucket; an empty one answers busy, -25; default: 60)");
+        strUsage += HelpMessageOpt("-yugencheckcheaprate=<n>", "Yugen: yugen_checktransfer \"cheap\" calls served per minute (a token bucket; an empty one answers busy, -25; default: 6000)");
+        strUsage += HelpMessageOpt("-yugencheckworkers=<n>", "Yugen: persistent verifier processes (yugen-leafverify serve) for yugen_checktransfer \"proofs\" calls, run at once; 0 disables those calls (default: 2; each holds ~0.8 GB)");
         strUsage += HelpMessageOpt("-yugenbundlerwait=<n>", "Yugen: blocks to wait for a bundler-accepted deposit to be mined before it is broadcast as a leaf (default: 8)");
         strUsage += HelpMessageOpt("-yugenhosts=<url,url>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8), each https://host[:port] (a public host), or http://host[:port] or host:port (a local test host); the short address commits to one spelling per host (https://host, :port only when not 443; plain HTTP as host:port; lowercase)");
         strUsage += HelpMessageOpt("-yugenwallet=<path>", "Yugen: the wallet engine (yewd-yugen) of the wallet's Yugen account (default: -yugenprover)");

@@ -9,6 +9,10 @@
 //!   yugen-leafverify root <commitments file> -> "<size> <root hex>": the note-tree root (§6, T1)
 //!                                               with cm* at leaf 0 (§13.2), then each line's cm
 //!   yugen-leafverify regroot                 -> the empty exit-registry root (§13.1.4)
+//!   yugen-leafverify serve                   -> the persistent verifier: setups once, then one
+//!                                               `verify`/`transferhash` request per stdin line, one
+//!                                               answer line each (see `serve`); for the node's
+//!                                               yugen_checktransfer proof checks, never block connection
 //!   yugen-leafverify transferhash <request.json> -> the §7.3 transfer hash (hex48) of the request's
 //!                                               transfer under its context (the `verify` request,
 //!                                               proofs not needed; exit 10 if it does not decode):
@@ -104,8 +108,8 @@ fn verify(req: &Value) -> Result<(), String> {
     if pb.len() > b::LEAF_PROOF_MAX_B {
         return Err(format!("proof B: {} bytes, above LEAF_PROOF_MAX_B {}", pb.len(), b::LEAF_PROOF_MAX_B));
     }
-    a::verify(&a::setup(), &public, &pa).map_err(|e| if e.starts_with("FAIL") { e } else { format!("proof A: {e}") })?;
-    b::verify(&b::setup(), &public, &pb).map_err(|e| format!("proof B: {e}"))?;
+    a::verify(a::cached(), &public, &pa).map_err(|e| if e.starts_with("FAIL") { e } else { format!("proof A: {e}") })?;
+    b::verify(b::cached(), &public, &pb).map_err(|e| format!("proof B: {e}"))?;
     Ok(())
 }
 
@@ -119,6 +123,12 @@ mod a {
         let circuit = build(&Params::wallet04_masked(), &[]);
         let key = e2::Key::new(&circuit);
         Setup { circuit, key }
+    }
+    /// The setup, built once per thread (the one-shot `verify` builds it once; `serve` once per process).
+    /// The setup is a pure function of the consensus parameters, so reusing it changes no verdict.
+    pub fn cached() -> &'static Setup {
+        thread_local! { static S: &'static Setup = Box::leak(Box::new(setup())); }
+        S.with(|s| *s)
     }
     fn public(p: &Value) -> Result<Public, String> {
         public_of(p).map_err(|e| format!("FAIL public inputs: {e}"))
@@ -151,6 +161,11 @@ mod b {
     pub fn setup() -> ZkLeaf {
         let st = statement04::build(None);
         ZkLeaf::setup(WALLET_MODE0, st.circuit.constraint_system(), 3)
+    }
+    /// As `a::cached`.
+    pub fn cached() -> &'static ZkLeaf {
+        thread_local! { static S: &'static ZkLeaf = Box::leak(Box::new(setup())); }
+        S.with(|s| *s)
     }
     pub fn verify(leaf: &ZkLeaf, p: &Value, proof: &[u8]) -> Result<(), String> {
         let p = Public::from_json(p).map_err(|e| format!("FAIL public inputs: {e:?}"))?;
@@ -400,6 +415,48 @@ fn testbundle(req: &Value) -> Result<String, String> {
     Ok(out)
 }
 
+/// `serve`: the persistent verifier (yugen-bundler docs/admit-first.md, ycash6 doc/yugen-bundler-first.md
+/// "Proof checks"). Builds both wallet-proof setups once, prints `READY`, then answers one request per
+/// stdin line, `{"cmd": "verify" | "transferhash", "req": <the one-shot request>}`, with one stdout line:
+/// exactly what the one-shot command prints (`ACCEPT`, `REJECT <reason>`, `FAIL <reason>`, or the hash).
+/// A panic while judging a request answers `FAIL panic: ...` and the process keeps serving (the setups
+/// are read-only). EOF on stdin ends it. One request at a time: the node runs N of these for N workers.
+/// Used for yugen_checktransfer's proof checks only; block connection keeps the one-shot `verify`.
+fn serve() {
+    use std::io::{BufRead, Write};
+    let _ = a::cached();
+    let _ = b::cached();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    if writeln!(out, "READY").and_then(|_| out.flush()).is_err() { exit(2) }
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() { continue }
+        let answer = std::panic::catch_unwind(|| serve_one(&line))
+            .unwrap_or_else(|_| "FAIL panic".to_string());
+        if writeln!(out, "{}", answer.replace('\n', " ")).and_then(|_| out.flush()).is_err() { break }
+    }
+}
+
+fn serve_one(line: &str) -> String {
+    let Ok(msg) = serde_json::from_str::<Value>(line) else { return "FAIL request unreadable".into() };
+    let req = &msg["req"];
+    match msg["cmd"].as_str() {
+        Some("verify") => match verify(req) {
+            Ok(()) => "ACCEPT".into(),
+            Err(e) if e.starts_with("FAIL") => e,
+            Err(e) => format!("REJECT {e}"),
+        },
+        Some("transferhash") => match transfer_hash_of(req) {
+            Ok(th) => hx(&th),
+            Err(e) if e.starts_with("FAIL") => e,
+            Err(e) => format!("REJECT {e}"),
+        },
+        _ => "FAIL unknown command".into(),
+    }
+}
+
 fn read_req(p: &str) -> Value {
     match std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         Some(v) => v,
@@ -444,6 +501,7 @@ fn main() {
             Err(e) if e.starts_with("FAIL") => { println!("{}", e.replace('\n', " ")); exit(EXIT_FAIL) }
             Err(e) => { println!("REJECT {}", e.replace('\n', " ")); exit(EXIT_REJECT) }
         },
+        Some("serve") if args.len() == 2 => serve(),
         Some("regroot") => println!("{}", hx(&yugen_ref::registry::Registry::default().root())),
         _ => { eprintln!("usage: yugen-leafverify verify <request.json> | root <file> | regroot"); exit(2) }
     }

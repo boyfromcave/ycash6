@@ -53,6 +53,7 @@ ycash_gtest_SOURCES = \
 	gtest/test_upgrades.cpp \
 	gtest/test_yugen.cpp \
 	gtest/test_yugen_rpc.cpp \
+	gtest/test_yugen_verifypool.cpp \
 	gtest/test_util_string.cpp \
 	gtest/test_validation.cpp \
 	gtest/test_valuepools.cpp \

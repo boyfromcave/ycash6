@@ -22,6 +22,7 @@
 #include "util/strencodings.h"
 #include "vault/node.h"
 #include "yugen/state.h"
+#include "yugen/verifypool.h"
 #ifdef ENABLE_WALLET
 #include "wallet/rpcwallet.h"
 #endif
@@ -302,6 +303,22 @@ UniValue submitbundle(const UniValue& params, bool fHelp)
 // One check at a time (the proofs are seconds of CPU); a second caller meanwhile is answered "busy".
 static std::mutex g_checkTransferMutex;
 
+// A yugen_checktransfer budget: `rate` checks per minute, a token bucket with a burst of the same.
+struct CheckBucket { std::mutex m; double tokens{-1}; int64_t last{0}; };
+static CheckBucket g_checkBucketAll, g_checkBucketCheap;
+static bool TakeCheckToken(CheckBucket& b, int64_t perMinute)
+{
+    std::lock_guard<std::mutex> g(b.m);
+    const double rate = std::max<int64_t>(1, perMinute);
+    const int64_t now = GetTimeMicros();
+    if (b.tokens < 0) b.tokens = rate;
+    b.tokens = std::min(rate, b.tokens + (now - b.last) * rate / 60e6);
+    b.last = now;
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+}
+
 // The shared refusal codes (doc/yugen-bundler-first.md, "Refusal codes"; kogany crates/kogany-rpc/src/yugen.rs
 // refusal_code, the bundler's TransferRefusal): an explicit table from the node's reject reason; any reason not
 // listed is `malformed`.
@@ -368,7 +385,7 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() != 1 || !params[0].isObject())
         throw std::runtime_error(
-            "yugen_checktransfer {\"tx\": hex, \"route\": \"leaf\"|\"deposit\"}\n"
+            "yugen_checktransfer {\"tx\": hex, \"route\": \"leaf\"|\"deposit\", \"checks\": \"all\"|\"cheap\"|\"proofs\"}\n"
             "\nRuns this node's mempool admission checks for a Yugen leaf transaction against the next block, without\n"
             "adding it to the mempool or relaying it (doc/yugen-bundler-first.md): decode, anchor, nullifiers on chain and\n"
             "in the mempool, both wallet proofs (the verifier helper). Route \"leaf\": the inputs are checked as a leaf's\n"
@@ -378,7 +395,11 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
             "\nResult: { \"ok\": true, \"nf1\": hex }\n"
             "A refusal's message is \"<code>: <reason>\", <code> one of the shared set (doc/yugen-bundler-first.md): error -26\n"
             "(RPC_VERIFY_REJECTED), -27 for \"duplicate\" (already in the mempool), and -25 \"busy\" while another check runs.\n"
-            "Route \"deposit\" takes coins of the confirmed UTXO set only (\"deposit-unconfirmed\" for a mempool-only one).\n");
+            "Route \"deposit\" takes coins of the confirmed UTXO set only (\"deposit-unconfirmed\" for a mempool-only one).\n"
+            "\"checks\" (default \"all\", the check above, one at a time under -yugencheckrate): \"cheap\" runs every check but\n"
+            "the two wallet proofs (-yugencheckcheaprate per minute, several at once); \"proofs\" runs the same checks and then\n"
+            "the proofs on the persistent verifier pool (-yugencheckworkers processes of `yugen-leafverify serve`), outside\n"
+            "cs_main; -25 \"busy\" when every worker is in use. The result echoes \"checks\".\n");
     const UniValue& req = params[0];
     if (!req["tx"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "tx: hex");
     const std::string route = req["route"].isStr() ? req["route"].get_str() : "";
@@ -393,87 +414,102 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
     if (!tx.IsYugen() || tx.IsYugenBundle() || !t) throw Refusal("not a Yugen leaf transaction");
     if (route == "deposit" && (t->valueBalance >= 0 || tx.vin.empty())) throw Refusal("not-a-deposit");
 
-    std::unique_lock<std::mutex> one(g_checkTransferMutex, std::try_to_lock);
-    if (!one.owns_lock()) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
-    // Its own budget (review follow-up): -yugencheckrate checks per minute (a token bucket, burst the same); an empty
-    // bucket answers "busy" as the slot does, so a bundler backs off.
-    {
-        static std::mutex m;
-        static double tokens = -1;
-        static int64_t last = 0;
-        std::lock_guard<std::mutex> g(m);
-        const double rate = std::max<int64_t>(1, GetArg("-yugencheckrate", 60));
-        const int64_t now = GetTimeMicros();
-        if (tokens < 0) tokens = rate;
-        tokens = std::min(rate, tokens + (now - last) * rate / 60e6);
-        last = now;
-        if (tokens < 1) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
-        tokens -= 1;
+    // "Admit first, verify behind" (doc/yugen-bundler-first.md): "all" (the default) is the check as before, one at
+    // a time; "cheap" is every check but the two wallet proofs, under its own budget; "proofs" is the same checks
+    // and then the proofs on the persistent verifier pool (-yugencheckworkers), outside cs_main, so several run at
+    // once. "cheap" and "proofs" never touch the mempool, a block or the node's verdict caches.
+    const std::string checks = req["checks"].isNull() ? "all" : req["checks"].isStr() ? req["checks"].get_str() : "";
+    if (checks != "all" && checks != "cheap" && checks != "proofs")
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "checks: \"all\", \"cheap\" or \"proofs\"");
+    std::unique_lock<std::mutex> one(g_checkTransferMutex, std::defer_lock);
+    if (checks == "all") {
+        one.try_lock();
+        if (!one.owns_lock()) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
+        // Its own budget (review follow-up): -yugencheckrate checks per minute (a token bucket, burst the same); an
+        // empty bucket answers "busy" as the slot does, so a bundler backs off.
+        if (!TakeCheckToken(g_checkBucketAll, GetArg("-yugencheckrate", 60))) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");
+    } else if (checks == "cheap") {
+        if (!TakeCheckToken(g_checkBucketCheap, GetArg("-yugencheckcheaprate", 6000))) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");
+    } else if (yugen::PoolWorkers() == 0) {
+        throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25: proof checks disabled (-yugencheckworkers=0)
     }
+    std::string proofRequest;   // the helper request the trial would have sent ("cheap", "proofs")
+    {
 
-    const CChainParams& chainparams = Params();
-    const auto& consensus = chainparams.GetConsensus();
-    // Review F3: cs_main is held through the proof step, as AcceptToMemoryPool holds it (the pool state the
-    // verifier trial reads is guarded by it, so the tip and the nullifiers cannot move under the check); the
-    // mempool lock is released before the proofs, so mempool readers do not wait on them.
-    LOCK(cs_main);
-    std::optional<DebugLock<decltype(mempool.cs)>> poolLock;
-    poolLock.emplace(mempool.cs, "mempool.cs", __FILE__, __LINE__);
-    const int h = chainActive.Height() + 1;
-    if (!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) throw Refusal("bad-yugen-tx-before-activation");
-    if (mempool.exists(tx.GetHash())) throw Refusal("txn-already-in-mempool");
-    const uint32_t branchId = CurrentEpochBranchId(h, consensus);
-    CValidationState state;
-    auto verifier = ProofVerifier::Strict();
-    if (!CheckTransaction(tx, state, verifier) || !ContextualCheckTransaction(tx, state, chainparams, h, false) ||
-        !yugen::PreCheckMempoolTx(tx, mempool, chainparams, state))
-        throw CheckTransferRefusal(state);
-    if (IsExpiringSoonTx(tx, h)) throw Refusal("tx-expiring-soon");
-    for (const CTxIn& in : tx.vin)
-        if (mempool.mapNextTx.count(in.prevout))
-            throw Refusal(route == "deposit" ? "bad-yugen-bundle-deposit-in-mempool" : "txn-mempool-conflict");
-    if (route == "deposit") {
-        // Item 4 (both nodes): a deposit's coin is unspent in the confirmed UTXO set, never a mempool-only output
-        // (a bundle is checked against the coins its block's parent has), and never coinbase (N-D13).
-        for (const CTxIn& in : tx.vin) {
-            const CCoins* c = pcoinsTip->AccessCoins(in.prevout.hash);
-            if (!c || !c->IsAvailable(in.prevout.n))
-                throw Refusal(mempool.exists(in.prevout.hash) ? "bad-yugen-bundle-deposit-unconfirmed" : "bad-yugen-bundle-deposit-missing");
-            if (c->IsCoinBase()) throw Refusal("bad-yugen-bundle-deposit-coin");
-        }
-    }
-    {
-        CCoinsViewDummy dummy;
-        CCoinsViewCache view(&dummy);
-        CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
-        if (route == "deposit") view.SetBackend(*pcoinsTip); else view.SetBackend(viewMemPool);
+        const CChainParams& chainparams = Params();
+        const auto& consensus = chainparams.GetConsensus();
+        // Review F3: cs_main is held through the proof step, as AcceptToMemoryPool holds it (the pool state the
+        // verifier trial reads is guarded by it, so the tip and the nullifiers cannot move under the check); the
+        // mempool lock is released before the proofs, so mempool readers do not wait on them.
+        LOCK(cs_main);
+        std::optional<DebugLock<decltype(mempool.cs)>> poolLock;
+        poolLock.emplace(mempool.cs, "mempool.cs", __FILE__, __LINE__);
+        const int h = chainActive.Height() + 1;
+        if (!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) throw Refusal("bad-yugen-tx-before-activation");
+        if (mempool.exists(tx.GetHash())) throw Refusal("txn-already-in-mempool");
+        const uint32_t branchId = CurrentEpochBranchId(h, consensus);
+        CValidationState state;
+        auto verifier = ProofVerifier::Strict();
+        if (!CheckTransaction(tx, state, verifier) || !ContextualCheckTransaction(tx, state, chainparams, h, false) ||
+            !yugen::PreCheckMempoolTx(tx, mempool, chainparams, state))
+            throw CheckTransferRefusal(state);
+        if (IsExpiringSoonTx(tx, h)) throw Refusal("tx-expiring-soon");
         for (const CTxIn& in : tx.vin)
-            if (!view.HaveCoins(in.prevout.hash)) throw Refusal("bad-txns-inputs-missingorspent");
-        if (!view.HaveInputs(tx)) throw Refusal("bad-txns-inputs-spent");
-        view.GetBestBlock();
-        for (const CTxIn& in : tx.vin) view.AccessCoins(in.prevout.hash);   // pull the coins into the cache
-        view.SetBackend(dummy);
-        if (route == "leaf") {
-            std::vector<CTxOut> spent;
-            for (const auto& in : tx.vin) spent.push_back(view.GetOutputFor(in));
-            PrecomputedTransactionData txdata(tx, spent);
-            std::shared_ptr<const vault::SetSnapshot> snap;
-            if (consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_VAULT) && vault::g_vaultdb) snap = vault::TipSnapshot();
-            if (!ContextualCheckInputs(tx, state, view, true, STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(h, consensus), false,
-                                       txdata, consensus, branchId, nullptr, snap))
-                throw CheckTransferRefusal(state);
-        } else {
-            std::array<uint8_t, 48> th;
-            std::string err;
-            if (!yugen::LeafTransferHash(tx, chainparams, th, err)) throw Refusal("yugen-verifier-failed", err);
-            if (!yugen::CheckDepositInputs(tx, view, th, h, chainparams, state)) throw CheckTransferRefusal(state);
+            if (mempool.mapNextTx.count(in.prevout))
+                throw Refusal(route == "deposit" ? "bad-yugen-bundle-deposit-in-mempool" : "txn-mempool-conflict");
+        if (route == "deposit") {
+            // Item 4 (both nodes): a deposit's coin is unspent in the confirmed UTXO set, never a mempool-only output
+            // (a bundle is checked against the coins its block's parent has), and never coinbase (N-D13).
+            for (const CTxIn& in : tx.vin) {
+                const CCoins* c = pcoinsTip->AccessCoins(in.prevout.hash);
+                if (!c || !c->IsAvailable(in.prevout.n))
+                    throw Refusal(mempool.exists(in.prevout.hash) ? "bad-yugen-bundle-deposit-unconfirmed" : "bad-yugen-bundle-deposit-missing");
+                if (c->IsCoinBase()) throw Refusal("bad-yugen-bundle-deposit-coin");
+            }
         }
+        {
+            CCoinsViewDummy dummy;
+            CCoinsViewCache view(&dummy);
+            CCoinsViewMemPool viewMemPool(pcoinsTip, mempool);
+            if (route == "deposit") view.SetBackend(*pcoinsTip); else view.SetBackend(viewMemPool);
+            for (const CTxIn& in : tx.vin)
+                if (!view.HaveCoins(in.prevout.hash)) throw Refusal("bad-txns-inputs-missingorspent");
+            if (!view.HaveInputs(tx)) throw Refusal("bad-txns-inputs-spent");
+            view.GetBestBlock();
+            for (const CTxIn& in : tx.vin) view.AccessCoins(in.prevout.hash);   // pull the coins into the cache
+            view.SetBackend(dummy);
+            if (route == "leaf") {
+                std::vector<CTxOut> spent;
+                for (const auto& in : tx.vin) spent.push_back(view.GetOutputFor(in));
+                PrecomputedTransactionData txdata(tx, spent);
+                std::shared_ptr<const vault::SetSnapshot> snap;
+                if (consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_VAULT) && vault::g_vaultdb) snap = vault::TipSnapshot();
+                if (!ContextualCheckInputs(tx, state, view, true, STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(h, consensus), false,
+                                           txdata, consensus, branchId, nullptr, snap))
+                    throw CheckTransferRefusal(state);
+            } else {
+                std::array<uint8_t, 48> th;
+                std::string err;
+                if (!yugen::LeafTransferHash(tx, chainparams, th, err)) throw Refusal("yugen-verifier-failed", err);
+                if (!yugen::CheckDepositInputs(tx, view, th, h, chainparams, state)) throw CheckTransferRefusal(state);
+            }
+        }
+        // The proofs, last (the expensive check), as AcceptToMemoryPool orders them (review M-1).
+        poolLock.reset();
+        std::optional<yugen::LeafProofDeferScope> defer;
+        if (checks != "all") defer.emplace(&proofRequest);
+        if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
+    }   // cs_main
+    if (checks == "proofs") {
+        if (proofRequest.empty()) throw Refusal("yugen-verifier-failed", "no proof request");
+        const auto a = yugen::PoolVerify(proofRequest, GetArg("-yugenmempoolverifytimeout", 120));
+        if (a.kind == yugen::PoolAnswer::BUSY) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
+        if (a.kind == yugen::PoolAnswer::REJECT) throw Refusal("bad-yugen-proof", a.line.substr(0, 200));
+        if (a.kind != yugen::PoolAnswer::OK) throw Refusal("yugen-verifier-failed", a.line.substr(0, 200));
     }
-    // The proofs, last (the expensive check), as AcceptToMemoryPool orders them (review M-1).
-    poolLock.reset();
-    if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     UniValue o(UniValue::VOBJ);
     o.pushKV("ok", true);
+    o.pushKV("checks", checks);
     o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
     return o;
 }

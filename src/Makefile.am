@@ -445,6 +445,7 @@ libbitcoin_server_a_SOURCES = \
   rpc/yugen.cpp \
   yugen/leaf.cpp \
   yugen/spawn.cpp \
+  yugen/verifypool.cpp \
   yugen/state.cpp \
   rpc/vault.cpp \
   vault/checker.cpp \

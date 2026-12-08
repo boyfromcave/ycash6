@@ -258,6 +258,13 @@ static int NetworkByte(const CChainParams& params)
     return params.NetworkIDString() == CBaseChainParams::MAIN ? 0 : params.NetworkIDString() == CBaseChainParams::REGTEST ? 2 : 1;
 }
 
+// yugen_checktransfer's "cheap" and "proofs" modes (LeafProofDeferScope): the request VerifyProofs
+// would send, kept instead of running the helper; under cs_main.
+static std::string* g_deferDoc = nullptr;
+
+LeafProofDeferScope::LeafProofDeferScope(std::string* doc) { AssertLockHeld(cs_main); g_deferDoc = doc; }
+LeafProofDeferScope::~LeafProofDeferScope() { g_deferDoc = nullptr; }
+
 // §7.9 rules 5 and 6 through the helper.
 static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int h, int ha,
                                                const Root& anchorRoot, const uint256& anchorHash,
@@ -272,6 +279,9 @@ static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int 
         "\"reg_root\":\"%s\",\"vout\":\"%s\",\"auth_mode\":0,\"transfer\":\"%s\",\"proof_a\":\"%s\",\"proof_b\":\"%s\"}",
         CurrentEpochBranchId(h, consensus), net, ha, HexRoot(anchorRoot), HexStr(anchorHash.begin(), anchorHash.end()),
         RegRoot(), HexStr(vout.begin(), vout.end()), HexStr(tx.yugen.transfer), HexStr(tx.yugen.proofA), HexStr(tx.yugen.proofB));
+    // A deferred check (yugen_checktransfer "cheap"/"proofs", never a block or the mempool): no verdict here;
+    // the caller verifies `doc` itself, or not at all.
+    if (g_deferDoc) { *g_deferDoc = doc; return HelperResult{HelperResult::OK, "ACCEPT", ""}; }
     uint256 key = Hash(doc.begin(), doc.end());
     if (g_verified.count(key)) return HelperResult{HelperResult::OK, "ACCEPT", ""};
     fs::path p = TmpDir() / (key.GetHex() + ".json");
