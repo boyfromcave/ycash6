@@ -306,7 +306,8 @@ yugen-bundler `docs/admit-first.md`; the node side:
   admit a transfer to its planner after `"proof-a"` and learn System B's verdict from `"proof-b"` behind. Every
   result carries `"systems"`, the wallet proofs that call verified: `["a","b"]` for `"all"` and `"proofs"`,
   `["a"]`, `["b"]`, or `[]` for `"cheap"`. Only `["a","b"]` (or one `["a"]` and one `["b"]` for the same bytes)
-  means both proofs passed. The worker answers `ACCEPT a` / `ACCEPT b` for a one-proof request and the node
+  means both proofs passed, each against the chain context (anchor, registry root) of its own call; the
+  mempool and the block still verify both against theirs. The worker answers `ACCEPT a` / `ACCEPT b` for a one-proof request and the node
   takes only the line it asked for as a pass, so a one-proof pass can never read as a full one. Mempool
   admission and block validation are unchanged and always verify both.
 - No hex on the node's own hops: `"proofs"` hands the worker the request's fields as a line and the transfer, vout

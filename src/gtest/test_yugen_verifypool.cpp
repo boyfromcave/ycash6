@@ -185,10 +185,8 @@ TEST(YugenVerifyPool, RealHelperBinary)
         auto both = yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120);
         head.pushKV("systems", "a");
         auto onlyA = yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120, "ACCEPT a");
-        head.pushKV("systems", "b");
-        UniValue hb(UniValue::VOBJ);
-        for (const auto& k : head.getKeys()) hb.pushKV(k, k == "systems" ? UniValue("b") : head[k]);
-        auto onlyB = yugen::PoolVerifyBin(hb.write(), raw[0], raw[1], raw[2], raw[3], 120, "ACCEPT b");
+        head.pushKV("systems", "b");   // pushKV replaces the key
+        auto onlyB = yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120, "ACCEPT b");
         return std::vector<yugen::PoolAnswer>{both, onlyA, onlyB};
     };
     auto a = run(ok);
