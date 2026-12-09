@@ -1224,7 +1224,7 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
   helper, never a verdict. `b2verify` is built with the same target flags (the release build compiles it inside
   `contrib/yugen-leafverify/`, the image copies the config next to it), with its own manifest's thin
   LTO, and refuses a CPU without them the same way. ycashd probes it at start-up (`b2verify cpu`,
-  `init.cpp`) and refuses to start with its answer; a `b2verify` older than yugen-proof-b2 `15a6d68`
+  `init.cpp`) and refuses to start with its answer; a `b2verify` older than yugen-proof-b2 `468a6c3`
   lacks the subcommand and is refused too, so the two are upgraded together. ycashd's start-up error then names the helper
   and debug.log has its `FAIL cpu` line. `CARGO_ENCODED_RUSTFLAGS` is unset like `RUSTFLAGS`, since
   either would silently replace these flags.
