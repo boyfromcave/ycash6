@@ -444,7 +444,7 @@ void PushCheckBinding(UniValue& o, const yugen::LeafProofRequest& r, const CTran
     auto sha = [](const std::vector<unsigned char>& v) {
         unsigned char h[CSHA256::OUTPUT_SIZE];
         CSHA256().Write(v.data(), v.size()).Finalize(h);
-        return HexStr(h, h + sizeof(h));
+        return HexStr(h, h + CSHA256::OUTPUT_SIZE);
     };
     o.pushKV("txid", tx.GetHash().GetHex());
     UniValue ph(UniValue::VOBJ);
