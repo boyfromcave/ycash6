@@ -296,7 +296,9 @@ yugen-bundler `docs/admit-first.md`; the node side:
   one-shot `verify` answer. A worker that dies, times out (`-yugenmempoolverifytimeout`) or answers out of
   protocol is killed and restarted on its next use; its answer is `node-fault`, never `bad-proof`.
 - The cheap checks skip the proofs through `yugen::LeafProofDeferScope` (state.cpp `VerifyProofs` hands back
-  the request instead of running the helper), opened under cs_main only by this RPC. A `"cheap"`/`"proofs"`
+  the request's context, `LeafProofRequest`, instead of running the helper), opened under cs_main only by this
+  RPC. The request itself (~2.8 MB of hex, ~8 ms to format) is formatted by `"proofs"` after cs_main is released
+  (`LeafProofRequestDoc`) and never by `"cheap"`. A `"cheap"`/`"proofs"`
   result enters no cache (`g_verified`, `g_refused`), the mempool or a block. Block connection and mempool
   admission keep the one-shot helper: switching them to the pool is a separate decision.
 - `-rpcthreads` (default 4) bounds how many calls run at once; a bundler using N proof workers wants
@@ -304,3 +306,14 @@ yugen-bundler `docs/admit-first.md`; the node side:
 
 Measured on the 8-core arm64 Mac (load ~6), real fast-testnet leaves: one-shot `verify` 1.61 s per check; `serve`
 0.70 s per check with 1 worker, 0.19 s per check (throughput; 0.74 s latency) with 4; `transferhash` 5 ms.
+
+Where a warm check's time goes (2026-12-08, Apple M5, 100 real fast-testnet transfers, one `serve` worker, 0.70 s
+each, all ACCEPT): request parse and hex ~10 ms, System A 22 ms, System B 0.66 s, of which ~85 % is the wiring
+claim (binius `WiringEvalClaim::check_native`, a sparse multilinear evaluation over every operand term of the
+leaf circuit at a point drawn from the proof's transcript) on one core. No setup is rebuilt per check: both setups
+are built once per worker (`a::cached`, `b::cached`), and System A's canonical-program check is cached per process.
+So one check costs ~0.7 core-seconds and does not shrink with more workers: 20 checks a second need ~14 cores of
+this speed for the workers alone, beside the node, the bundler and its own verifiers. A worker uses one core;
+workers beyond the host's physical cores only queue. A bundle check held cs_main for its whole length in
+`submitbundle` before `-yugenbundleworkers` (~17 s with the one-shot b2verify), and `"proofs"` needs cs_main for
+its cheap checks: set `-yugenbundleworkers` on a bundler's node.

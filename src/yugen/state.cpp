@@ -264,30 +264,36 @@ static int NetworkByte(const CChainParams& params)
     return params.NetworkIDString() == CBaseChainParams::MAIN ? 0 : params.NetworkIDString() == CBaseChainParams::REGTEST ? 2 : 1;
 }
 
-// yugen_checktransfer's "cheap" and "proofs" modes (LeafProofDeferScope): the request VerifyProofs
-// would send, kept instead of running the helper; under cs_main.
-static std::string* g_deferDoc = nullptr;
+// yugen_checktransfer's "cheap" and "proofs" modes (LeafProofDeferScope): the context of the request
+// VerifyProofs would send, kept instead of running the helper; under cs_main.
+static std::optional<LeafProofRequest>* g_deferReq = nullptr;
 
-LeafProofDeferScope::LeafProofDeferScope(std::string* doc) { AssertLockHeld(cs_main); g_deferDoc = doc; }
-LeafProofDeferScope::~LeafProofDeferScope() { g_deferDoc = nullptr; }
+LeafProofDeferScope::LeafProofDeferScope(std::optional<LeafProofRequest>* req) { AssertLockHeld(cs_main); g_deferReq = req; }
+LeafProofDeferScope::~LeafProofDeferScope() { g_deferReq = nullptr; }
+
+std::string LeafProofRequestDoc(const LeafProofRequest& r, const CTransaction& tx)
+{
+    if (tx.GetHash() != r.txid) return "";
+    CDataStream vout(SER_NETWORK, PROTOCOL_VERSION);
+    vout << tx.vout;
+    return strprintf(
+        "{\"branch_id\":%u,\"network\":%d,\"anchor_height\":%d,\"anchor_root\":\"%s\",\"anchor_block_hash\":\"%s\","
+        "\"reg_root\":\"%s\",\"vout\":\"%s\",\"auth_mode\":0,\"transfer\":\"%s\",\"proof_a\":\"%s\",\"proof_b\":\"%s\"}",
+        r.branchId, r.network, r.anchorHeight, HexRoot(r.anchorRoot), HexStr(r.anchorHash.begin(), r.anchorHash.end()),
+        r.regRoot, HexStr(vout.begin(), vout.end()), HexStr(tx.yugen.transfer), HexStr(tx.yugen.proofA), HexStr(tx.yugen.proofB));
+}
 
 // §7.9 rules 5 and 6 through the helper.
 static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int h, int ha,
                                                const Root& anchorRoot, const uint256& anchorHash,
                                                const CChainParams& params)
 {
-    CDataStream vout(SER_NETWORK, PROTOCOL_VERSION);
-    vout << tx.vout;
-    const auto& consensus = params.GetConsensus();
-    int net = NetworkByte(params);
-    std::string doc = strprintf(
-        "{\"branch_id\":%u,\"network\":%d,\"anchor_height\":%d,\"anchor_root\":\"%s\",\"anchor_block_hash\":\"%s\","
-        "\"reg_root\":\"%s\",\"vout\":\"%s\",\"auth_mode\":0,\"transfer\":\"%s\",\"proof_a\":\"%s\",\"proof_b\":\"%s\"}",
-        CurrentEpochBranchId(h, consensus), net, ha, HexRoot(anchorRoot), HexStr(anchorHash.begin(), anchorHash.end()),
-        RegRoot(), HexStr(vout.begin(), vout.end()), HexStr(tx.yugen.transfer), HexStr(tx.yugen.proofA), HexStr(tx.yugen.proofB));
+    LeafProofRequest r{tx.GetHash(), CurrentEpochBranchId(h, params.GetConsensus()), NetworkByte(params), ha, anchorRoot,
+                       anchorHash, RegRoot()};
     // A deferred check (yugen_checktransfer "cheap"/"proofs", never a block or the mempool): no verdict here;
-    // the caller verifies `doc` itself, or not at all.
-    if (g_deferDoc) { *g_deferDoc = doc; return HelperResult{HelperResult::OK, "ACCEPT", ""}; }
+    // the caller formats and verifies the request itself, without cs_main, or not at all.
+    if (g_deferReq) { *g_deferReq = std::move(r); return HelperResult{HelperResult::OK, "ACCEPT", ""}; }
+    std::string doc = LeafProofRequestDoc(r, tx);
     uint256 key = Hash(doc.begin(), doc.end());
     if (g_verified.count(key)) return HelperResult{HelperResult::OK, "ACCEPT", ""};
     fs::path p = TmpDir() / (key.GetHex() + ".json");
