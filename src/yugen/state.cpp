@@ -279,6 +279,10 @@ static std::optional<LeafProofRequest>* g_deferReq = nullptr;
 LeafProofDeferScope::LeafProofDeferScope(std::optional<LeafProofRequest>* req) { AssertLockHeld(cs_main); g_deferReq = req; }
 LeafProofDeferScope::~LeafProofDeferScope() { g_deferReq = nullptr; }
 
+static std::optional<LeafProofRequest>* g_captureReq = nullptr;
+LeafProofCaptureScope::LeafProofCaptureScope(std::optional<LeafProofRequest>* req) { AssertLockHeld(cs_main); g_captureReq = req; }
+LeafProofCaptureScope::~LeafProofCaptureScope() { g_captureReq = nullptr; }
+
 std::string LeafProofRequestDoc(const LeafProofRequest& r, const CTransaction& tx)
 {
     if (tx.GetHash() != r.txid) return "";
@@ -300,6 +304,7 @@ static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int 
                        anchorHash, RegRoot()};
     // A deferred check (yugen_checktransfer "cheap"/"proofs", never a block or the mempool): no verdict here;
     // the caller formats and verifies the request itself, without cs_main, or not at all.
+    if (g_captureReq) *g_captureReq = r;
     if (g_deferReq) { *g_deferReq = std::move(r); return HelperResult{HelperResult::OK, "ACCEPT", ""}; }
     std::string doc = LeafProofRequestDoc(r, tx);
     uint256 key = Hash(doc.begin(), doc.end());

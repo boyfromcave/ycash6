@@ -15,6 +15,8 @@
 #include "gtest/json_test_vectors.h"
 #include "primitives/transaction.h"
 #include "rpc/yugen_json.h"
+#include "primitives/yugen.h"
+#include "yugen/state.h"
 #include "test/data/yugen_rpc_decode.json.h"
 
 #include "crypto/sha256.h"
@@ -126,4 +128,53 @@ TEST(YugenRpc, CheckTransferFile) {
     mapArgs.erase("-yugencheckdir");
     boost::system::error_code ec;
     fs::remove_all(dir, ec);
+}
+
+// The binding of a yugen_checktransfer pass: two passes on other proofs (same txid) or at another tip differ.
+void PushCheckBinding(UniValue& o, const yugen::LeafProofRequest& r, const CTransaction& tx, bool a, bool b,
+                      int tipHeight, const uint256& tipHash);
+
+TEST(YugenRpc, CheckBindingDistinguishesPasses) {
+    CMutableTransaction m;
+    m.fOverwintered = true;
+    m.nVersion = SAPLING_TX_VERSION;
+    m.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
+    m.yugen.transfer = {0x00, 0x87, 0x41};
+    m.yugen.proofA = {0xaa};
+    m.yugen.proofB = {0xbb};
+    const CTransaction tx(m);
+    m.yugen.proofB = {0xbc};
+    const CTransaction other(m);   // other proof B bytes: the same txid
+    ASSERT_EQ(tx.GetHash(), other.GetHash());
+    yugen::LeafProofRequest r;
+    r.txid = tx.GetHash();
+    r.anchorHeight = 512;
+    r.regRoot = std::string(96, 'f');
+    auto bind = [&](const CTransaction& t, bool a, bool b, int th, const uint256& hh) {
+        UniValue o(UniValue::VOBJ);
+        PushCheckBinding(o, r, t, a, b, th, hh);
+        return o;
+    };
+    const uint256 tipA = uint256S("01"), tipB = uint256S("02");
+    UniValue pa = bind(tx, true, false, 600, tipA);
+    UniValue pb = bind(tx, false, true, 600, tipA);
+    EXPECT_EQ(pa["txid"].get_str(), tx.GetHash().GetHex());
+    EXPECT_EQ(pa["anchor_height"].get_int(), 512);
+    EXPECT_EQ(pa["reg_root"].get_str(), r.regRoot);
+    EXPECT_TRUE(pa["proof_sha256"]["b"].isNull());
+    EXPECT_EQ(pa["proof_sha256"]["a"].get_str().size(), 64u);
+    EXPECT_EQ(pb["tip_hash"].get_str(), pa["tip_hash"].get_str());   // a combinable pair
+    // Another tip: tip_height or tip_hash differ.
+    UniValue later = bind(tx, false, true, 601, tipB);
+    EXPECT_NE(later["tip_height"].get_int(), pa["tip_height"].get_int());
+    EXPECT_NE(later["tip_hash"].get_str(), pa["tip_hash"].get_str());
+    UniValue reorg = bind(tx, false, true, 600, tipB);
+    EXPECT_NE(reorg["tip_hash"].get_str(), pa["tip_hash"].get_str());
+    // Other bytes under the same txid: proof_sha256 differs.
+    UniValue swapped = bind(other, false, true, 600, tipA);
+    EXPECT_EQ(swapped["txid"].get_str(), pb["txid"].get_str());
+    EXPECT_NE(swapped["proof_sha256"]["b"].get_str(), pb["proof_sha256"]["b"].get_str());
+    UniValue both = bind(tx, true, true, 600, tipA);
+    EXPECT_EQ(both["proof_sha256"]["a"].get_str(), pa["proof_sha256"]["a"].get_str());
+    EXPECT_EQ(both["proof_sha256"]["b"].get_str(), pb["proof_sha256"]["b"].get_str());
 }

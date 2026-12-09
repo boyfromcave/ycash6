@@ -434,6 +434,29 @@ static bool ReadCheckFile(const UniValue& req, std::vector<unsigned char>& raw, 
     return true;
 }
 
+// What a yugen_checktransfer pass was checked on (doc/yugen-bundler-first.md, "Combining one-proof passes"): the
+// transaction, the hash of each proof verified (SHA-256 of its bytes, keyed "a"/"b"; the proofs are outside the
+// txid), the anchor height and registry root of the request, and the tip it ran against. Two one-proof passes
+// combine only when txid, anchor_height, reg_root and the tip are equal.
+void PushCheckBinding(UniValue& o, const yugen::LeafProofRequest& r, const CTransaction& tx, bool a, bool b,
+                      int tipHeight, const uint256& tipHash)
+{
+    auto sha = [](const std::vector<unsigned char>& v) {
+        unsigned char h[CSHA256::OUTPUT_SIZE];
+        CSHA256().Write(v.data(), v.size()).Finalize(h);
+        return HexStr(h, h + sizeof(h));
+    };
+    o.pushKV("txid", tx.GetHash().GetHex());
+    UniValue ph(UniValue::VOBJ);
+    if (a) ph.pushKV("a", sha(tx.yugen.proofA));
+    if (b) ph.pushKV("b", sha(tx.yugen.proofB));
+    o.pushKV("proof_sha256", ph);
+    o.pushKV("anchor_height", r.anchorHeight);
+    o.pushKV("reg_root", r.regRoot);
+    o.pushKV("tip_height", tipHeight);
+    o.pushKV("tip_hash", tipHash.GetHex());
+}
+
 UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() != 1 || !params[0].isObject())
@@ -454,7 +477,9 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
             "the proofs on the persistent verifier pool (-yugencheckworkers processes of `yugen-leafverify serve`), outside\n"
             "cs_main; -25 \"busy\" when every worker is in use. \"proof-a\" and \"proof-b\" are \"proofs\" with System A only or\n"
             "System B only. The result echoes \"checks\", and \"systems\" lists the wallet proofs verified ([\"a\",\"b\"], [\"a\"],\n"
-            "[\"b\"] or [] for \"cheap\"): only [\"a\",\"b\"] is a full pass.\n"
+            "[\"b\"] or [] for \"cheap\"): only [\"a\",\"b\"] is a full pass. A pass that verified a proof adds \"txid\",\n"
+            "\"proof_sha256\" ({\"a\"?, \"b\"?}), \"anchor_height\", \"reg_root\", \"tip_height\" and \"tip_hash\": an \"a\" pass and a \"b\"\n"
+            "pass combine only when txid, anchor_height, reg_root and the tip are equal.\n"
             "A caller on the same host may pass {\"txfile\": name, \"sha256\": hex} instead of \"tx\": the serialized\n"
             "transaction in the file `name` directly inside -yugencheckdir, with that SHA-256 (no hex on the wire). A file\n"
             "that is missing, outside the directory, a symbolic link, not a regular file, or does not match sha256 is refused (\"malformed\").\n");
@@ -510,6 +535,8 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25: proof checks disabled (-yugencheckworkers=0)
     }
     std::optional<yugen::LeafProofRequest> proofRequest;   // the context of the request the trial would have sent
+    int tipHeight = -1;
+    uint256 tipHash;
     {
 
         const CChainParams& chainparams = Params();
@@ -521,6 +548,8 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         std::optional<DebugLock<decltype(mempool.cs)>> poolLock;
         poolLock.emplace(mempool.cs, "mempool.cs", __FILE__, __LINE__);
         const int h = chainActive.Height() + 1;
+        tipHeight = chainActive.Height();
+        tipHash = chainActive.Tip()->GetBlockHash();
         if (!consensus.NetworkUpgradeActive(h, Consensus::UPGRADE_YUGEN)) throw Refusal("bad-yugen-tx-before-activation");
         if (mempool.exists(tx.GetHash())) throw Refusal("txn-already-in-mempool");
         const uint32_t branchId = CurrentEpochBranchId(h, consensus);
@@ -574,6 +603,8 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         poolLock.reset();
         std::optional<yugen::LeafProofDeferScope> defer;
         if (checks != "all") defer.emplace(&proofRequest);
+        std::optional<yugen::LeafProofCaptureScope> capture;
+        if (checks == "all") capture.emplace(&proofRequest);   // recorded only, the check runs as before
         if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     }   // cs_main
     if (pool) {
@@ -604,6 +635,11 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
     if (checks == "all" || checks == "proofs" || checks == "proof-a") systems.push_back("a");
     if (checks == "all" || checks == "proofs" || checks == "proof-b") systems.push_back("b");
     o.pushKV("systems", systems);
+    // A pass that verified a proof says what it was checked on, so two one-proof passes are combined only when
+    // they agree. "all" without a recorded context (none reached the proof check) adds nothing.
+    if (!systems.empty() && proofRequest && proofRequest->txid == tx.GetHash())
+        PushCheckBinding(o, *proofRequest, tx, systems.size() == 2 || checks == "proof-a", systems.size() == 2 || checks == "proof-b",
+                         tipHeight, tipHash);
     o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
     return o;
 }

@@ -310,6 +310,12 @@ yugen-bundler `docs/admit-first.md`; the node side:
   mempool and the block still verify both against theirs. The worker answers `ACCEPT a` / `ACCEPT b` for a one-proof request and the node
   takes only the line it asked for as a pass, so a one-proof pass can never read as a full one. Mempool
   admission and block validation are unchanged and always verify both.
+- Combining one-proof passes: every result that verified a proof also carries `"txid"`, `"proof_sha256"`
+  (`{"a": hex, "b": hex}`, SHA-256 of each proof verified, as the proofs are outside the txid), `"anchor_height"`,
+  `"reg_root"`, `"tip_height"` and `"tip_hash"` (the chain tip the check ran against). A caller may treat a
+  transfer as fully checked only if it holds an `"a"` pass and a `"b"` pass whose `txid`, `anchor_height`,
+  `reg_root`, `tip_height` and `tip_hash` are equal, and whose `proof_sha256` values are those of the bytes it
+  will relay. Mempool admission and block validation verify both proofs regardless.
 - No hex on the node's own hops: `"proofs"` hands the worker the request's fields as a line and the transfer, vout
   and both proofs as raw bytes after it (`serve`'s `verifybin`, `PoolVerifyBin`); a worker that answers a failure
   after raw bytes is restarted. A caller on the same host may pass `{"txfile": name, "sha256": hex}` instead of

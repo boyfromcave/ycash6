@@ -392,6 +392,15 @@ struct LeafProofDeferScope {
     LeafProofDeferScope& operator=(const LeafProofDeferScope&) = delete;
 };
 
+// While open (under cs_main): a leaf's proof check records the context of its request in *req and runs as
+// usual (no deferral); yugen_checktransfer "all" reports it beside its verdict.
+struct LeafProofCaptureScope {
+    explicit LeafProofCaptureScope(std::optional<LeafProofRequest>* req);
+    ~LeafProofCaptureScope();
+    LeafProofCaptureScope(const LeafProofCaptureScope&) = delete;
+    LeafProofCaptureScope& operator=(const LeafProofCaptureScope&) = delete;
+};
+
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).
 bool HelperAvailable();
 
