@@ -301,6 +301,14 @@ yugen-bundler `docs/admit-first.md`; the node side:
   (`LeafProofRequestDoc`) and never by `"cheap"`. A `"cheap"`/`"proofs"`
   result enters no cache (`g_verified`, `g_refused`), the mempool or a block. Block connection and mempool
   admission keep the one-shot helper: switching them to the pool is a separate decision.
+- `"proof-a"` and `"proof-b"`: `"proofs"` with one wallet proof only, on the same pool and the same cheap checks
+  first. System A costs ~35 ms of CPU, System B ~0.7 s (Apple M5, 100 real transfers), so a bundler can
+  admit a transfer to its planner after `"proof-a"` and learn System B's verdict from `"proof-b"` behind. Every
+  result carries `"systems"`, the wallet proofs that call verified: `["a","b"]` for `"all"` and `"proofs"`,
+  `["a"]`, `["b"]`, or `[]` for `"cheap"`. Only `["a","b"]` (or one `["a"]` and one `["b"]` for the same bytes)
+  means both proofs passed. The worker answers `ACCEPT a` / `ACCEPT b` for a one-proof request and the node
+  takes only the line it asked for as a pass, so a one-proof pass can never read as a full one. Mempool
+  admission and block validation are unchanged and always verify both.
 - No hex on the node's own hops: `"proofs"` hands the worker the request's fields as a line and the transfer, vout
   and both proofs as raw bytes after it (`serve`'s `verifybin`, `PoolVerifyBin`); a worker that answers a failure
   after raw bytes is restarted. A caller on the same host may pass `{"txfile": name, "sha256": hex}` instead of

@@ -452,7 +452,9 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
             "\"checks\" (default \"all\", the check above, one at a time under -yugencheckrate): \"cheap\" runs every check but\n"
             "the two wallet proofs (-yugencheckcheaprate per minute, several at once); \"proofs\" runs the same checks and then\n"
             "the proofs on the persistent verifier pool (-yugencheckworkers processes of `yugen-leafverify serve`), outside\n"
-            "cs_main; -25 \"busy\" when every worker is in use. The result echoes \"checks\".\n"
+            "cs_main; -25 \"busy\" when every worker is in use. \"proof-a\" and \"proof-b\" are \"proofs\" with System A only or\n"
+            "System B only. The result echoes \"checks\", and \"systems\" lists the wallet proofs verified ([\"a\",\"b\"], [\"a\"],\n"
+            "[\"b\"] or [] for \"cheap\"): only [\"a\",\"b\"] is a full pass.\n"
             "A caller on the same host may pass {\"txfile\": name, \"sha256\": hex} instead of \"tx\": the serialized\n"
             "transaction in the file `name` directly inside -yugencheckdir, with that SHA-256 (no hex on the wire). A file\n"
             "that is missing, outside the directory, a symbolic link, not a regular file, or does not match sha256 is refused (\"malformed\").\n");
@@ -490,8 +492,11 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
     // and then the proofs on the persistent verifier pool (-yugencheckworkers), outside cs_main, so several run at
     // once. "cheap" and "proofs" never touch the mempool, a block or the node's verdict caches.
     const std::string checks = req["checks"].isNull() ? "all" : req["checks"].isStr() ? req["checks"].get_str() : "";
-    if (checks != "all" && checks != "cheap" && checks != "proofs")
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "checks: \"all\", \"cheap\" or \"proofs\"");
+    // "proof-a" / "proof-b": "proofs" with one wallet proof only (System A, ~2 % of a check; System B, the rest), for
+    // a bundler that admits on A and learns B's verdict behind. The result's "systems" says which proofs ran.
+    const bool pool = checks == "proofs" || checks == "proof-a" || checks == "proof-b";
+    if (checks != "all" && checks != "cheap" && !pool)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "checks: \"all\", \"cheap\", \"proofs\", \"proof-a\" or \"proof-b\"");
     std::unique_lock<std::mutex> one(g_checkTransferMutex, std::defer_lock);
     if (checks == "all") {
         one.try_lock();
@@ -571,15 +576,22 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         if (checks != "all") defer.emplace(&proofRequest);
         if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     }   // cs_main
-    if (checks == "proofs") {
+    if (pool) {
         // After cs_main is released, and without hex: the request's fields as a line, its four byte fields raw
         // after it (the worker's `verifybin`), from the very transaction checked above.
         if (!proofRequest || proofRequest->txid != tx.GetHash()) throw Refusal("yugen-verifier-failed", "no proof request");
         CDataStream voutStream(SER_NETWORK, PROTOCOL_VERSION);
         voutStream << tx.vout;
         const std::vector<unsigned char> vout(voutStream.begin(), voutStream.end());
-        const auto a = yugen::PoolVerifyBin(yugen::LeafProofRequestHead(*proofRequest), tx.yugen.transfer, vout, tx.yugen.proofA,
-                                            tx.yugen.proofB, GetArg("-yugenmempoolverifytimeout", 120));
+        std::string head = yugen::LeafProofRequestHead(*proofRequest);
+        std::string expect = "ACCEPT";
+        if (checks != "proofs") {
+            const std::string sys = checks == "proof-a" ? "a" : "b";
+            head.insert(head.size() - 1, ",\"systems\":\"" + sys + "\"");
+            expect += " " + sys;
+        }
+        const auto a = yugen::PoolVerifyBin(head, tx.yugen.transfer, vout, tx.yugen.proofA, tx.yugen.proofB,
+                                            GetArg("-yugenmempoolverifytimeout", 120), expect);
         if (a.kind == yugen::PoolAnswer::BUSY) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
         if (a.kind == yugen::PoolAnswer::REJECT) throw Refusal("bad-yugen-proof", a.line.substr(0, 200));
         if (a.kind != yugen::PoolAnswer::OK) throw Refusal("yugen-verifier-failed", a.line.substr(0, 200));
@@ -587,6 +599,11 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
     UniValue o(UniValue::VOBJ);
     o.pushKV("ok", true);
     o.pushKV("checks", checks);
+    // The wallet proofs this call verified: both for "all" and "proofs", one for "proof-a"/"proof-b", none for "cheap".
+    UniValue systems(UniValue::VARR);
+    if (checks == "all" || checks == "proofs" || checks == "proof-a") systems.push_back("a");
+    if (checks == "all" || checks == "proofs" || checks == "proof-b") systems.push_back("b");
+    o.pushKV("systems", systems);
     o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
     return o;
 }

@@ -124,6 +124,7 @@ TEST(YugenVerifyPool, RealHelper)
     auto slurp = [](const char* p) { std::ifstream i(p); std::stringstream s; s << i.rdbuf(); return s.str(); };
     mapArgs["-yugenverifier"] = h;
     mapArgs["-yugencheckworkers"] = "1";
+    yugen::PoolVerify("{}", 0);   // a worker left by another test ends (a timeout kills it)
     auto a = yugen::PoolVerify(slurp(ok), 120);
     EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line;
     const int64_t t0 = GetTimeMillis();
@@ -151,11 +152,14 @@ TEST(YugenVerifyPool, BinaryFailRestartsWorker)
     EXPECT_EQ(a.kind, yugen::PoolAnswer::OK);
     EXPECT_EQ(f.Starts(), starts + 2);
     EXPECT_EQ(yugen::PoolVerifyBin("{\"x\":\n1}", t, v, pa, pb, 10).kind, yugen::PoolAnswer::FAIL);   // never sent
+    // A one-proof check passes only on its own accept line: a plain "ACCEPT" (the fake's) is a failure.
+    EXPECT_EQ(yugen::PoolVerifyBin("{\"x\":\"good\",\"systems\":\"a\"}", t, v, pa, pb, 10, "ACCEPT a").kind, yugen::PoolAnswer::FAIL);
+    EXPECT_EQ(yugen::PoolVerifyBin("{\"x\":\"good\"}", t, v, pa, pb, 10).kind, yugen::PoolAnswer::OK);
     yugen::PoolVerify("{\"x\":\"slow\"}", 0);   // ends this test's worker
 }
 
-// The real helper's `verifybin` (YUGEN_LEAFVERIFY, YUGEN_POOL_ACCEPT, YUGEN_POOL_REJECT as RealHelper): the same
-// verdicts as `verify` on the same requests.
+// The real helper's `verifybin` (YUGEN_LEAFVERIFY, YUGEN_POOL_ACCEPT, YUGEN_POOL_REJECT as RealHelper, the reject
+// request differing in proof B only): the same verdicts as `verify`, and each proof on its own ("systems").
 TEST(YugenVerifyPool, RealHelperBinary)
 {
     const char* h = std::getenv("YUGEN_LEAFVERIFY");
@@ -178,12 +182,22 @@ TEST(YugenVerifyPool, RealHelperBinary)
             head.pushKV(k, req[k]);
         }
         for (const char* k : {"transfer", "vout", "proof_a", "proof_b"}) raw.push_back(ParseHex(req[k].get_str()));
-        return yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120);
+        auto both = yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120);
+        head.pushKV("systems", "a");
+        auto onlyA = yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120, "ACCEPT a");
+        head.pushKV("systems", "b");
+        UniValue hb(UniValue::VOBJ);
+        for (const auto& k : head.getKeys()) hb.pushKV(k, k == "systems" ? UniValue("b") : head[k]);
+        auto onlyB = yugen::PoolVerifyBin(hb.write(), raw[0], raw[1], raw[2], raw[3], 120, "ACCEPT b");
+        return std::vector<yugen::PoolAnswer>{both, onlyA, onlyB};
     };
     auto a = run(ok);
-    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line;
+    for (const auto& x : a) EXPECT_EQ(x.kind, yugen::PoolAnswer::OK) << x.line;
+    // YUGEN_POOL_REJECT is expected to differ in proof B only: A passes on its own, B and both refuse.
     a = run(bad);
-    EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT) << a.line;
+    EXPECT_EQ(a[0].kind, yugen::PoolAnswer::REJECT) << a[0].line;
+    EXPECT_EQ(a[1].kind, yugen::PoolAnswer::OK) << a[1].line;
+    EXPECT_EQ(a[2].kind, yugen::PoolAnswer::REJECT) << a[2].line;
     mapArgs.erase("-yugenverifier");
     mapArgs.erase("-yugencheckworkers");
 }

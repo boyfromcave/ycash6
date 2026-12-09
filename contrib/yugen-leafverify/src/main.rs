@@ -86,6 +86,23 @@ fn verify(req: &Value) -> Result<(), String> {
     verify_with(req, &Parts::Hex)
 }
 
+/// A `verify` request's `"systems"`: absent, both proofs; `"a"` or `"b"`, that proof only (yugen_checktransfer
+/// "proof-a"/"proof-b"). Anything else is a failure, never fewer checks.
+fn systems(req: &Value) -> Result<(bool, bool), String> {
+    match &req["systems"] {
+        Value::Null => Ok((true, true)),
+        Value::String(s) if s == "a" => Ok((true, false)),
+        Value::String(s) if s == "b" => Ok((false, true)),
+        _ => Err("FAIL request: systems".into()),
+    }
+}
+
+/// The accept line of a `verify` request: `ACCEPT` for both proofs, `ACCEPT a` / `ACCEPT b` for one, so a
+/// one-proof pass never reads as a full one.
+fn accept_line(req: &Value) -> String {
+    match req["systems"].as_str() { Some(x) => format!("ACCEPT {x}"), None => "ACCEPT".into() }
+}
+
 /// Where a `verify` request's byte fields come from: hex in the request (the one-shot form and `serve`'s
 /// `verify`), or the raw bytes `serve`'s `verifybin` read after its line (no hex either way).
 enum Parts { Hex, Raw { transfer: Vec<u8>, vout: Vec<u8>, proof_a: Vec<u8>, proof_b: Vec<u8> } }
@@ -104,6 +121,7 @@ impl Parts {
 }
 
 fn verify_with(req: &Value, parts: &Parts) -> Result<(), String> {
+    let (run_a, run_b) = systems(req)?;
     let t = Transfer::decode(&fail(parts.get(req, "transfer"))?).map_err(|e| format!("decode {e:?}"))?;
     let num = |k: &str| fail(req[k].as_u64().ok_or(k.to_string()));
     let ctx = TxContext {
@@ -129,8 +147,8 @@ fn verify_with(req: &Value, parts: &Parts) -> Result<(), String> {
     if pb.len() > b::LEAF_PROOF_MAX_B {
         return Err(format!("proof B: {} bytes, above LEAF_PROOF_MAX_B {}", pb.len(), b::LEAF_PROOF_MAX_B));
     }
-    a::verify(a::cached(), &public, &pa).map_err(|e| if e.starts_with("FAIL") { e } else { format!("proof A: {e}") })?;
-    b::verify(b::cached(), &public, &pb).map_err(|e| format!("proof B: {e}"))?;
+    if run_a { a::verify(a::cached(), &public, &pa).map_err(|e| if e.starts_with("FAIL") { e } else { format!("proof A: {e}") })?; }
+    if run_b { b::verify(b::cached(), &public, &pb).map_err(|e| format!("proof B: {e}"))?; }
     Ok(())
 }
 
@@ -552,7 +570,7 @@ fn serve_bin(line: &str, lens: &[usize; 4], mut raw: Vec<u8>) -> String {
     let vout = raw.split_off(lens[0]);
     let parts = Parts::Raw { transfer: raw, vout, proof_a, proof_b };
     match verify_with(&msg["req"], &parts) {
-        Ok(()) => "ACCEPT".into(),
+        Ok(()) => accept_line(&msg["req"]),
         Err(e) if e.starts_with("FAIL") => e,
         Err(e) => format!("REJECT {e}"),
     }
@@ -563,7 +581,7 @@ fn serve_one(line: &str) -> String {
     let req = &msg["req"];
     match msg["cmd"].as_str() {
         Some("verify") => match verify(req) {
-            Ok(()) => "ACCEPT".into(),
+            Ok(()) => accept_line(req),
             Err(e) if e.starts_with("FAIL") => e,
             Err(e) => format!("REJECT {e}"),
         },
@@ -596,8 +614,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("verify") if args.len() == 3 => {
-            match verify(&read_req(&args[2])) {
-                Ok(()) => println!("ACCEPT"),
+            let req = read_req(&args[2]);
+            match verify(&req) {
+                Ok(()) => println!("{}", accept_line(&req)),
                 Err(e) if e.starts_with("FAIL") => { println!("{}", e.replace('\n', " ")); exit(EXIT_FAIL) }
                 Err(e) => { println!("REJECT {}", e.replace('\n', " ")); exit(EXIT_REJECT) }
             }
@@ -701,6 +720,21 @@ mod tests {
         assert!(bin_lens(&json!({"cmd": "verifybin", "lens": [1, 2]}).to_string()).unwrap().is_err());
         assert!(bin_lens(&json!({"cmd": "verifybin", "lens": [BIN_MAX, 1, 0, 0]}).to_string()).unwrap().is_err());
         assert!(bin_lens(&json!({"cmd": "verify"}).to_string()).is_none());
+    }
+
+    /// `"systems"`: a one-proof pass answers `ACCEPT a`/`ACCEPT b`, never `ACCEPT`; an unknown value is a FAIL.
+    #[test]
+    fn systems_answer_lines() {
+        assert_eq!(systems(&json!({})).unwrap(), (true, true));
+        assert_eq!(systems(&json!({"systems": "a"})).unwrap(), (true, false));
+        assert_eq!(systems(&json!({"systems": "b"})).unwrap(), (false, true));
+        for bad in [json!({"systems": "ab"}), json!({"systems": ""}), json!({"systems": 1})] {
+            assert!(systems(&bad).unwrap_err().starts_with("FAIL"));
+        }
+        assert_eq!(accept_line(&json!({})), "ACCEPT");
+        assert_eq!(accept_line(&json!({"systems": "a"})), "ACCEPT a");
+        let a = serve_one(&json!({"cmd": "verify", "req": {"systems": "x", "transfer": "00"}}).to_string());
+        assert!(a.starts_with("FAIL request: systems"), "{a}");
     }
 
     /// The served root verifier refuses to start on a plan it cannot load (no READY), so the node

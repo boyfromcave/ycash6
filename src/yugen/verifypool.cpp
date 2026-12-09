@@ -161,7 +161,7 @@ int PoolWorkers()
 }
 
 static PoolAnswer Verify(const std::string& line, const std::vector<const std::vector<unsigned char>*>& raw,
-                         int64_t timeoutSeconds);
+                         int64_t timeoutSeconds, const std::string& expect = "ACCEPT");
 
 PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds)
 {
@@ -169,17 +169,18 @@ PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds)
 }
 
 PoolAnswer PoolVerifyBin(const std::string& head, const std::vector<unsigned char>& transfer, const std::vector<unsigned char>& vout,
-                         const std::vector<unsigned char>& proofA, const std::vector<unsigned char>& proofB, int64_t timeoutSeconds)
+                         const std::vector<unsigned char>& proofA, const std::vector<unsigned char>& proofB, int64_t timeoutSeconds,
+                         const std::string& expect)
 {
     PoolAnswer r;
     if (head.find_first_of("\r\n") != std::string::npos) { r.line = "helper not run: request has a line break"; return r; }
     const std::string line = strprintf("{\"cmd\":\"verifybin\",\"req\":%s,\"lens\":[%u,%u,%u,%u]}\n", head,
                                        transfer.size(), vout.size(), proofA.size(), proofB.size());
-    return Verify(line, {&transfer, &vout, &proofA, &proofB}, timeoutSeconds);
+    return Verify(line, {&transfer, &vout, &proofA, &proofB}, timeoutSeconds, expect);
 }
 
 static PoolAnswer Verify(const std::string& request, const std::vector<const std::vector<unsigned char>*>& raw,
-                         int64_t timeoutSeconds)
+                         int64_t timeoutSeconds, const std::string& expect)
 {
     PoolAnswer r;
     Worker* w = nullptr;
@@ -205,7 +206,8 @@ static PoolAnswer Verify(const std::string& request, const std::vector<const std
         r.line = "serve: no answer";
         return r;
     }
-    if (line == "ACCEPT") r.kind = PoolAnswer::OK;
+    // Only the accept line of the checks asked for is a pass: "ACCEPT" (both proofs), "ACCEPT a" or "ACCEPT b".
+    if (line == expect) r.kind = PoolAnswer::OK;
     else if (line.rfind("REJECT ", 0) == 0) r.kind = PoolAnswer::REJECT;
     else r.kind = PoolAnswer::FAIL;
     // A failure after raw bytes (a helper without `verifybin` reads them as lines): the worker may be out of
