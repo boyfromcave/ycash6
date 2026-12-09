@@ -9,11 +9,13 @@
 #include "util/time.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <fcntl.h>
@@ -32,6 +34,11 @@ struct Worker {
     int out{-1};         // the worker's stdout (we read)
     std::string buf;     // bytes read past the last answer line
     bool busy{false};
+    // The longest answer line taken (bytes). A bundle's ACCEPT line grows with its transfers (125 KB for
+    // 28 on the fast testnet), so bundle workers take far more than the transfer pool's 1 MiB.
+    size_t maxLine{1 << 20};
+    // Set while the node shuts down: a READY wait or an answer wait gives up (a failure, never a pass).
+    const std::atomic<bool>* stop{nullptr};
 
     void Kill()
     {
@@ -52,7 +59,8 @@ struct Worker {
         for (;;) {
             size_t nl = buf.find('\n');
             if (nl != std::string::npos) { line = buf.substr(0, nl); buf.erase(0, nl + 1); return true; }
-            if (buf.size() > (1 << 20)) return false;   // no answer line is this long
+            if (buf.size() > maxLine) return false;   // no answer line is this long
+            if (stop && stop->load()) return false;
             int64_t left = deadline - GetTimeMillis();
             if (left <= 0) return false;
             struct pollfd p{out, POLLIN, 0};
@@ -129,6 +137,20 @@ std::vector<std::unique_ptr<Worker>> g_workers;
 std::mutex g_bundleMutex;
 std::condition_variable g_bundleFree;
 std::vector<std::unique_ptr<Worker>> g_bundleWorkers;
+std::atomic<bool> g_bundleStop{false};
+std::thread g_bundleStarter;   // StartBundleWorkers' thread, joined by StopBundleWorkers
+// 256 MiB: far above the ACCEPT line of any bundle a block can carry; the one-shot path reads without a cap.
+const size_t BUNDLE_MAX_LINE = (size_t)256 << 20;
+
+// Under g_bundleMutex: the configured workers exist.
+void EnsureBundleWorkers(size_t n)
+{
+    while (g_bundleWorkers.size() < n) {
+        g_bundleWorkers.emplace_back(new Worker());
+        g_bundleWorkers.back()->maxLine = BUNDLE_MAX_LINE;
+        g_bundleWorkers.back()->stop = &g_bundleStop;
+    }
+}
 
 } // namespace
 
@@ -182,8 +204,8 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
     {
         std::unique_lock<std::mutex> g(g_bundleMutex);
         for (;;) {
-            const size_t n = (size_t)BundleWorkers();
-            while (g_bundleWorkers.size() < n) g_bundleWorkers.emplace_back(new Worker());
+            const size_t n = g_bundleStop ? 0 : (size_t)BundleWorkers();
+            EnsureBundleWorkers(n);
             for (size_t k = 0; k < n && !w; k++)
                 if (!g_bundleWorkers[k]->busy) { w = g_bundleWorkers[k].get(); w->busy = true; }
             if (w || n == 0) break;
@@ -209,7 +231,12 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
         return r;
     }
     std::string line;
-    if (!w->WriteAll("{\"cmd\":\"bundle\",\"req\":" + doc + "}\n")) {
+    // One request a line: a raw newline in JSON is whitespace (never inside a valid string), so it is
+    // replaced, as the one-shot helper's file reader would skip it.
+    std::string one = doc;
+    std::replace(one.begin(), one.end(), '\n', ' ');
+    std::replace(one.begin(), one.end(), '\r', ' ');
+    if (!w->WriteAll("{\"cmd\":\"bundle\",\"req\":" + one + "}\n")) {
         w->Kill();
         r.line = "helper not run: serve: write failed";
         r.fault = PoolAnswer::NOT_RUN;
@@ -221,6 +248,12 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
         // Timed out, died or answered out of protocol: killed, restarted on its next use. A failure.
         const bool timedOut = GetTimeMillis() >= checkDeadline;
         w->Kill();
+        if (g_bundleStop) {   // shutting down: no verdict, and nothing to count against the bytes
+            r.line = "helper not run: shutting down";
+            r.fault = PoolAnswer::NOT_RUN;
+            return r;
+        }
+        // As a one-shot helper that crashes: a FAIL with no fault (state.cpp RunHelper), never a verdict.
         r.line = timedOut ? "timeout" : "serve: no answer";
         r.fault = timedOut ? PoolAnswer::TIMEOUT : PoolAnswer::NONE;
         return r;
@@ -231,6 +264,50 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
     else r.kind = PoolAnswer::FAIL;
     r.line = line;
     return r;
+}
+
+void StartBundleWorkers()
+{
+    if (g_bundleStarter.joinable()) return;
+    g_bundleStop = false;
+    if (BundleWorkers() <= 0) return;
+    const std::string plan = GetArg("-yugenbplan", "");
+    g_bundleStarter = std::thread([plan] {
+        const size_t n = (size_t)BundleWorkers();
+        // Each worker is held (busy) while it loads, so a check meanwhile waits for it (or its timeout).
+        std::vector<Worker*> mine;
+        {
+            std::lock_guard<std::mutex> g(g_bundleMutex);
+            EnsureBundleWorkers(n);
+            for (size_t k = 0; k < n; k++)
+                if (!g_bundleWorkers[k]->busy && g_bundleWorkers[k]->pid < 0) { g_bundleWorkers[k]->busy = true; mine.push_back(g_bundleWorkers[k].get()); }
+        }
+        for (Worker* w : mine) {
+            std::string err;
+            if (!g_bundleStop && !w->Start(600, err, {"--bplan", plan}))
+                LogPrintf("Yugen: a bundle worker did not start (it is retried on its next check): %s\n", err);
+            { std::lock_guard<std::mutex> g(g_bundleMutex); w->busy = false; }
+            g_bundleFree.notify_all();
+        }
+    });
+}
+
+void StopBundleWorkers()
+{
+    g_bundleStop = true;
+    g_bundleFree.notify_all();
+    if (g_bundleStarter.joinable()) g_bundleStarter.join();
+    // Checks in flight end on g_bundleStop (a failure); then every idle worker is killed.
+    for (;;) {
+        std::unique_lock<std::mutex> g(g_bundleMutex);
+        bool busy = false;
+        for (auto& w : g_bundleWorkers) busy = busy || w->busy;
+        if (!busy) {
+            for (auto& w : g_bundleWorkers) w->Kill();
+            return;
+        }
+        g_bundleFree.wait_for(g, std::chrono::milliseconds(100));
+    }
 }
 
 } // namespace yugen

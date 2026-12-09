@@ -46,6 +46,13 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds);
 int BundleWorkers();
 static const int DEFAULT_BUNDLE_WORKERS = 0;
 
+//! Init: starts the bundle workers on a thread the pool owns, so the first bundle check after a
+//! start does not pay the plan load. A worker is held while it loads: a check meanwhile waits for it
+//! up to its own timeout, then is a failure (never a pass). Returns at once.
+void StartBundleWorkers();
+//! Shutdown: stops and joins that thread, ends waits in flight (failures), and kills the workers.
+void StopBundleWorkers();
+
 
 } // namespace yugen
 

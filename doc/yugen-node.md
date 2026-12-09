@@ -795,7 +795,7 @@ file).
   the request, the cache (`g_bundleOk`), the timeouts and where the check runs (under `cs_main`) are
   unchanged. A check waits for a free worker up to its timeout; a worker that dies, times out or
   never says READY (no plan) is a failure (`HELPER_NOT_RUN` or a timeout where it never ran), never a
-  pass, and is restarted on its next use. A worker starts on first use (its plan load counts against that check's timeout, as the one-shot's does). With 0, a bundle check
+  pass, and is restarted on its next use. Init starts the workers on a thread the pool owns (`StartBundleWorkers`); a check during the load waits for its worker up to its own timeout, and a worker that fails to start is started again by its next check. Shutdown joins that thread and kills the workers (`StopBundleWorkers`); a check cut off by it is a helper that never ran. An answer line may be up to 256 MiB (the one-shot path reads without a cap; a 28-transfer bundle answers 125 KB). The served helper also keeps System A's bundle programs (`ba::cached`, about 1.3-1.9 s to build) for its life. With 0, a bundle check
   runs the helper, and the helper b2verify, per check as before. The served verifier is the
   `yugen-proof-b2` library the helper pins (`contrib/yugen-leafverify/PINS`), called as `b2verify root
   <plan> 2 0 <t|t0> <inout> <proof> <bstmt>` calls it; `-yugenb2verify` is still required and is

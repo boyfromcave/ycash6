@@ -287,18 +287,35 @@ fn bundle(req: &Value, bound: &mut bool) -> Result<Value, String> {
 /// decision C-29): masked leaf row 8, node row 9, mode 0.
 mod ba {
     use yugen_proof_a::bundle2::{self as bundle, BundleProof, LeafProgram, Programs};
-    use yugen_proof_a::circuit::{build, Params};
+    use yugen_proof_a::circuit::{build, Circuit, Params};
     use yugen_proof_a::e2;
-    pub fn verify(stmt: &[u8; 32], bytes: &[u8]) -> Result<(), String> {
+    pub struct Setup { leaf: Circuit, key: e2::Key, programs: Programs }
+    fn setup() -> Result<Setup, String> {
         let leaf = build(&Params::wallet04_masked(), &[]);
         let key = e2::Key::new(&leaf);
-        let lp = || LeafProgram { circuit: &leaf, key: &key };
-        let programs = Programs::build(&verifier_e2::params::CAT1_TREE_LEAF_SALTED, &verifier_e2::params::CAT1_TREE_NODE, lp())
+        let programs = Programs::build(&verifier_e2::params::CAT1_TREE_LEAF_SALTED, &verifier_e2::params::CAT1_TREE_NODE,
+                                       LeafProgram { circuit: &leaf, key: &key })
             .map_err(|e| format!("FAIL proof A programs: {e}"))?;
         if !programs.is_consensus() { return Err("FAIL proof A: not the consensus programs".into()); }
+        Ok(Setup { leaf, key, programs })
+    }
+    /// The leaf circuit, its key and the bundle programs (about 1.3-1.9 s to build, most of a System A
+    /// check), built once per thread on first success, as `a::cached`: a pure function of the consensus
+    /// parameters, so reusing it changes no verdict. A build that fails is not kept (the call is a FAIL).
+    pub fn cached() -> Result<&'static Setup, String> {
+        thread_local! { static S: std::cell::Cell<Option<&'static Setup>> = const { std::cell::Cell::new(None) }; }
+        if let Some(s) = S.with(|c| c.get()) { return Ok(s) }
+        let s: &'static Setup = Box::leak(Box::new(setup()?));
+        S.with(|c| c.set(Some(s)));
+        Ok(s)
+    }
+    pub fn verify(stmt: &[u8; 32], bytes: &[u8]) -> Result<(), String> {
+        let s = cached()?;
+        let lp = || LeafProgram { circuit: &s.leaf, key: &s.key };
+        let programs = &s.programs;
         let proof = BundleProof::from_bytes(bytes).ok_or("proof A does not decode")?;
         let kind = proof.points.kind();
-        bundle::verify(&programs, lp(), 0, stmt, kind, &proof).map_err(|e| format!("proof A: {e}"))
+        bundle::verify(programs, lp(), 0, stmt, kind, &proof).map_err(|e| format!("proof A: {e}"))
     }
 }
 
@@ -456,6 +473,8 @@ fn serve(bplan: Option<&str>) {
     // No READY without the plan: the node counts that as a helper that never ran, never a pass.
     if let Some(dir) = bplan {
         if let Err(e) = bb::load(dir) { println!("FAIL {}", e.replace('\n', " ")); exit(2) }
+        // System A's programs too, before READY (a failure here is retried, and reported, per check).
+        let _ = ba::cached();
     }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();

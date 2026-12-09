@@ -150,6 +150,7 @@ struct FakeBundleServe {
             o << "#!/bin/sh\n"
                  "[ \"$1\" = serve ] && [ \"$2\" = --bplan ] && [ \"$3\" = \"" << (dir / "plan").string() << "\" ] || exit 2\n"
                  "echo $$ >> \"" << (dir / "starts").string() << "\"\n"
+                 "sleep 1\n"   // the plan load
               << (ready ? "echo READY\n" : "echo 'FAIL plan: unreadable'; exit 2\n") <<
                  "while IFS= read -r l; do\n"
                  "  case \"$l\" in\n"
@@ -245,4 +246,67 @@ TEST(YugenVerifyPool, BundleWorkerWithoutPlanIsNotRun)
     EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);   // no READY (plan not loaded): never a pass
     EXPECT_EQ(a.fault, yugen::PoolAnswer::NOT_RUN);
     EXPECT_EQ(a.line.rfind("helper not run: ", 0), 0u);
+}
+
+TEST(YugenVerifyPool, BundleWorkersStartAtInitAndStop)
+{
+    FakeBundleServe f;
+    mapArgs["-yugenbundleworkers"] = "2";
+    const int64_t t0 = GetTimeMillis();
+    yugen::StartBundleWorkers();                  // returns at once; the loads run on the pool's thread
+    EXPECT_LT(GetTimeMillis() - t0, 500);
+    // A check during the load waits for a worker (never a pass), then is answered.
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    MilliSleep(1500);
+    EXPECT_EQ(f.Starts(), 2);                     // both workers loaded once, before their first check
+    const int64_t t1 = GetTimeMillis();
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    EXPECT_LT(GetTimeMillis() - t1, 500);         // warm: no load
+    // Shutdown: a check in flight ends as a check that never ran (no verdict), the workers are gone.
+    auto s1 = std::async(std::launch::async, [] { return yugen::PoolBundle("{\"x\":\"slow\"}", 10); });
+    MilliSleep(200);
+    yugen::StopBundleWorkers();
+    auto a = s1.get();
+    EXPECT_TRUE(a.kind == yugen::PoolAnswer::OK || a.fault == yugen::PoolAnswer::NOT_RUN) << a.line;
+    EXPECT_NE(a.kind, yugen::PoolAnswer::REJECT);
+    a = yugen::PoolBundle("{\"x\":\"good\"}", 1);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::NOT_RUN);
+    mapArgs["-yugenbundleworkers"] = "0";
+    yugen::StartBundleWorkers();                  // clears the stop for the tests that follow; starts none
+}
+
+// A real mined bundle through a real worker, when given: YUGEN_LEAFVERIFY, YUGEN_BPLAN (the plan directory)
+// and YUGEN_BUNDLE_ACCEPT / YUGEN_BUNDLE_REJECT (one-shot `bundle` request files; the second with a proof
+// byte changed and its committed hash rebound). Heavy (one ~9.6 GB worker). Skipped otherwise.
+TEST(YugenVerifyPool, RealBundleWorker)
+{
+    const char* h = std::getenv("YUGEN_LEAFVERIFY");
+    const char* plan = std::getenv("YUGEN_BPLAN");
+    const char* ok = std::getenv("YUGEN_BUNDLE_ACCEPT");
+    const char* bad = std::getenv("YUGEN_BUNDLE_REJECT");
+    if (!h || !plan || !ok || !bad) GTEST_SKIP() << "YUGEN_LEAFVERIFY, YUGEN_BPLAN, YUGEN_BUNDLE_ACCEPT, YUGEN_BUNDLE_REJECT not set";
+    auto slurp = [](const char* p) { std::ifstream i(p); std::stringstream s; s << i.rdbuf(); return s.str(); };
+    mapArgs["-yugenverifier"] = h;
+    mapArgs["-yugenbplan"] = plan;
+    mapArgs["-yugenbundleworkers"] = "1";
+    int64_t t0 = GetTimeMillis();
+    yugen::StartBundleWorkers();
+    auto a = yugen::PoolBundle(slurp(ok), 600);   // waits for the load
+    std::cout << "first check (load included): " << GetTimeMillis() - t0 << " ms" << std::endl;
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line.substr(0, 200);
+    for (int i = 0; i < 3; i++) {
+        t0 = GetTimeMillis();
+        a = yugen::PoolBundle(slurp(ok), 600);
+        std::cout << "warm check: " << GetTimeMillis() - t0 << " ms" << std::endl;
+        EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line.substr(0, 200);
+    }
+    a = yugen::PoolBundle(slurp(bad), 600);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT) << a.line.substr(0, 200);
+    yugen::StopBundleWorkers();
+    mapArgs["-yugenbundleworkers"] = "0";
+    yugen::StartBundleWorkers();
+    mapArgs.erase("-yugenverifier");
+    mapArgs.erase("-yugenbplan");
+    mapArgs.erase("-yugenbundleworkers");
 }

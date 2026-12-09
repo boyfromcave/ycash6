@@ -230,6 +230,8 @@ void Shutdown()
     StopREST();
     StopRPC();
     StopHTTPServer();
+    // The Yugen bundle workers: their starter thread is joined and the workers killed (none if unused).
+    yugen::StopBundleWorkers();
     // The YED wallet's completion thread runs completions that take cs_main and the wallet:
     // join it before anything it uses is torn down (cf. DigiByte v9.26.7 c9d6abdf26).
 #ifdef ENABLE_WALLET
@@ -1740,6 +1742,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             }
             if (yugen::BundleWorkers() > 0) {
                 if (plan.empty()) return InitError("-yugenbundleworkers needs -yugenbplan=<plan directory>");
+                yugen::StartBundleWorkers();
             }
         }
         if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT && yugenHeight % yugen::ANCHOR_GRID != 0) {
