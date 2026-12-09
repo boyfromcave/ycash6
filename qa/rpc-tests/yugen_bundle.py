@@ -189,7 +189,8 @@ class YugenBundleTest(BitcoinTestFramework):
             txhex = n0.getrawtransaction(pooled[0])
             self.check_modes(n1, txhex)
             connect_nodes_bi(self.nodes, 0, 1)
-            n1.sendrawtransaction(txhex)   # a pooled transaction is not announced again to a new peer
+            if pooled[0] not in n1.getrawmempool():
+                n1.sendrawtransaction(txhex)   # a pooled transaction is not announced again to a new peer
         sync_mempools([n0, n1])
         n0.generate(1)
         sync_blocks([n0, n1])
