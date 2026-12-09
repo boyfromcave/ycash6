@@ -206,6 +206,9 @@ void Interrupt(boost::thread_group& threadGroup)
     InterruptRPC();
     InterruptREST();
     InterruptTorControl();
+    // Yugen bundle checks waiting on a worker end now (helper not run), so joining the threads below
+    // does not wait out a check's timeout.
+    yugen::InterruptBundleWorkers();
     threadGroup.interrupt_all();
 }
 
@@ -230,8 +233,6 @@ void Shutdown()
     StopREST();
     StopRPC();
     StopHTTPServer();
-    // The Yugen bundle workers: their starter thread is joined and the workers killed (none if unused).
-    yugen::StopBundleWorkers();
     // The YED wallet's completion thread runs completions that take cs_main and the wallet:
     // join it before anything it uses is torn down (cf. DigiByte v9.26.7 c9d6abdf26).
 #ifdef ENABLE_WALLET
@@ -244,6 +245,9 @@ void Shutdown()
     GenerateBitcoins(false, 0, Params());
 #endif
     StopNode();
+    // The Yugen bundle workers, once nothing checks blocks: their starter thread is joined and the
+    // workers killed (none if unused).
+    yugen::StopBundleWorkers();
     StopTorControl();
     UnregisterNodeSignals(GetNodeSignals());
     // Yellowback (plan D2): unregister, then stop and flush under cs_yellowback; never deleted here.

@@ -254,14 +254,15 @@ TEST(YugenVerifyPool, BundleWorkersStartAtInitAndStop)
     mapArgs["-yugenbundleworkers"] = "2";
     const int64_t t0 = GetTimeMillis();
     yugen::StartBundleWorkers();                  // returns at once; the loads run on the pool's thread
-    EXPECT_LT(GetTimeMillis() - t0, 500);
+    EXPECT_LT(GetTimeMillis() - t0, 900);         // well under one load (1 s)
     // A check during the load waits for a worker (never a pass), then is answered.
     EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
-    MilliSleep(1500);
+    for (int64_t until = GetTimeMillis() + 10000; f.Starts() < 2 && GetTimeMillis() < until;) MilliSleep(50);
+    MilliSleep(300);                              // the second worker's READY after its start line
     EXPECT_EQ(f.Starts(), 2);                     // both workers loaded once, before their first check
-    const int64_t t1 = GetTimeMillis();
     EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
-    EXPECT_LT(GetTimeMillis() - t1, 500);         // warm: no load
+    EXPECT_EQ(f.Starts(), 2);                     // warm: no further load
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\n\"}", 10).fault, yugen::PoolAnswer::NOT_RUN);   // never rewritten
     // Shutdown: a check in flight ends as a check that never ran (no verdict), the workers are gone.
     auto s1 = std::async(std::launch::async, [] { return yugen::PoolBundle("{\"x\":\"slow\"}", 10); });
     MilliSleep(200);
@@ -286,7 +287,8 @@ TEST(YugenVerifyPool, RealBundleWorker)
     const char* ok = std::getenv("YUGEN_BUNDLE_ACCEPT");
     const char* bad = std::getenv("YUGEN_BUNDLE_REJECT");
     if (!h || !plan || !ok || !bad) GTEST_SKIP() << "YUGEN_LEAFVERIFY, YUGEN_BPLAN, YUGEN_BUNDLE_ACCEPT, YUGEN_BUNDLE_REJECT not set";
-    auto slurp = [](const char* p) { std::ifstream i(p); std::stringstream s; s << i.rdbuf(); return s.str(); };
+    auto slurp = [](const char* p) { std::ifstream i(p); std::stringstream s; s << i.rdbuf(); std::string t = s.str();
+                                     while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back(); return t; };
     mapArgs["-yugenverifier"] = h;
     mapArgs["-yugenbplan"] = plan;
     mapArgs["-yugenbundleworkers"] = "1";

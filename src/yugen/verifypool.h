@@ -52,6 +52,8 @@ static const int DEFAULT_BUNDLE_WORKERS = 0;
 void StartBundleWorkers();
 //! Shutdown: stops and joins that thread, ends waits in flight (failures), and kills the workers.
 void StopBundleWorkers();
+//! Interrupt: ends waits in flight and refuses new checks (helper not run); StopBundleWorkers follows.
+void InterruptBundleWorkers();
 
 
 } // namespace yugen

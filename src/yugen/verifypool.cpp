@@ -231,12 +231,14 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
         return r;
     }
     std::string line;
-    // One request a line: a raw newline in JSON is whitespace (never inside a valid string), so it is
-    // replaced, as the one-shot helper's file reader would skip it.
-    std::string one = doc;
-    std::replace(one.begin(), one.end(), '\n', ' ');
-    std::replace(one.begin(), one.end(), '\r', ' ');
-    if (!w->WriteAll("{\"cmd\":\"bundle\",\"req\":" + one + "}\n")) {
+    // One request a line. The node's request has no raw line break (BundleHelper's strprintf); one that
+    // had would not be one line, so it is refused as a check that never ran, never rewritten.
+    if (doc.find_first_of("\r\n") != std::string::npos) {
+        r.line = "helper not run: request has a line break";
+        r.fault = PoolAnswer::NOT_RUN;
+        return r;
+    }
+    if (!w->WriteAll("{\"cmd\":\"bundle\",\"req\":" + doc + "}\n")) {
         w->Kill();
         r.line = "helper not run: serve: write failed";
         r.fault = PoolAnswer::NOT_RUN;
@@ -292,10 +294,15 @@ void StartBundleWorkers()
     });
 }
 
-void StopBundleWorkers()
+void InterruptBundleWorkers()
 {
     g_bundleStop = true;
     g_bundleFree.notify_all();
+}
+
+void StopBundleWorkers()
+{
+    InterruptBundleWorkers();
     if (g_bundleStarter.joinable()) g_bundleStarter.join();
     // Checks in flight end on g_bundleStop (a failure); then every idle worker is killed.
     for (;;) {
