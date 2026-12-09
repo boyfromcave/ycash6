@@ -3279,3 +3279,50 @@ TEST(Yugen, LeafPoolCapCountsLeavesOnly) {
     pool.clear();
     EXPECT_EQ(pool.YugenLeafBytes(), 0u);
 }
+
+// yugen_checktransfer "proofs": the helper request is formatted from the context taken under cs_main and the
+// transaction, after cs_main is released; it is the same request, field for field, as a block's or the
+// mempool's proof check sends, and it is never formatted for another transaction than the one it was taken for.
+TEST(Yugen, LeafProofRequestDoc) {
+    CMutableTransaction mtx;
+    mtx.fOverwintered = true;
+    mtx.nVersion = SAPLING_TX_VERSION;
+    mtx.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
+    mtx.yugen.transfer = {0x00, 0x87, 0x41};
+    mtx.yugen.proofA = {0xaa};
+    mtx.yugen.proofB = {0xbb, 0xcc};
+    const CTransaction tx(mtx);
+    yugen::LeafProofRequest r;
+    r.txid = tx.GetHash();
+    r.branchId = 0x59474e30;
+    r.network = 1;
+    r.anchorHeight = 518256;
+    r.anchorRoot.fill(0x11);
+    r.anchorHash = uint256S("0x02");
+    r.regRoot = std::string(96, 'f');
+    // The exact request (anchor root 48 bytes of 0x11; uint256S("0x02") is the byte 0x02 first in memory).
+    const std::string want = "{\"branch_id\":1497845296,\"network\":1,\"anchor_height\":518256,\"anchor_root\":\"" +
+        std::string(96, '1') + "\",\"anchor_block_hash\":\"02" + std::string(62, '0') + "\",\"reg_root\":\"" +
+        std::string(96, 'f') + "\",\"vout\":\"00\",\"auth_mode\":0,\"transfer\":\"008741\",\"proof_a\":\"aa\",\"proof_b\":\"bbcc\"}";
+    EXPECT_EQ(yugen::LeafProofRequestDoc(r, tx), want);
+
+    // Another transaction (another transfer; the proofs are outside the txid, N-D7): no request, so the caller
+    // refuses ("no proof request"). yugen_checktransfer formats the request from the very object it checked.
+    CMutableTransaction other = mtx;
+    other.yugen.transfer = {0x00, 0x87, 0x42};
+    EXPECT_EQ(yugen::LeafProofRequestDoc(r, CTransaction(other)), "");
+
+    // A leaf of the fast testnet's size (proofs of 647,748 and 757,744 bytes): the formatting yugen_checktransfer
+    // no longer does under cs_main.
+    mtx.yugen.transfer.assign(1906, 7);
+    mtx.yugen.proofA.assign(647748, 1);
+    mtx.yugen.proofB.assign(757744, 2);
+    const CTransaction big(mtx);
+    r.txid = big.GetHash();
+    const std::string doc = yugen::LeafProofRequestDoc(r, big);
+    EXPECT_EQ(doc.size(), want.size() - 6 - 2 - 4 + 2 * (1906 + 647748 + 757744));
+    UniValue v;
+    ASSERT_TRUE(v.read(doc));
+    EXPECT_EQ(v["proof_b"].get_str().size(), 2u * 757744);
+    EXPECT_EQ(v["anchor_height"].get_int(), 518256);
+}

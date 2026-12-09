@@ -437,7 +437,7 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
     } else if (yugen::PoolWorkers() == 0) {
         throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25: proof checks disabled (-yugencheckworkers=0)
     }
-    std::string proofRequest;   // the helper request the trial would have sent ("cheap", "proofs")
+    std::optional<yugen::LeafProofRequest> proofRequest;   // the context of the request the trial would have sent
     {
 
         const CChainParams& chainparams = Params();
@@ -505,8 +505,10 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     }   // cs_main
     if (checks == "proofs") {
-        if (proofRequest.empty()) throw Refusal("yugen-verifier-failed", "no proof request");
-        const auto a = yugen::PoolVerify(proofRequest, GetArg("-yugenmempoolverifytimeout", 120));
+        // The request (about 2.8 MB of hex) is formatted here, after cs_main is released.
+        const std::string doc = proofRequest ? yugen::LeafProofRequestDoc(*proofRequest, tx) : "";
+        if (doc.empty()) throw Refusal("yugen-verifier-failed", "no proof request");
+        const auto a = yugen::PoolVerify(doc, GetArg("-yugenmempoolverifytimeout", 120));
         if (a.kind == yugen::PoolAnswer::BUSY) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
         if (a.kind == yugen::PoolAnswer::REJECT) throw Refusal("bad-yugen-proof", a.line.substr(0, 200));
         if (a.kind != yugen::PoolAnswer::OK) throw Refusal("yugen-verifier-failed", a.line.substr(0, 200));

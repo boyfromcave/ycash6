@@ -360,12 +360,31 @@ struct CoinbaseTail {
 };
 CoinbaseTail TemplateCoinbaseTail(const std::vector<CTransaction>& vtx, int h, const CChainParams& params);
 
+// What a leaf's proof check reads from the chain state (spec 0.5.1 §7.2): taken under cs_main, so the
+// helper request can be formatted from it and the transaction without cs_main (LeafProofRequestDoc).
+struct LeafProofRequest {
+    uint256 txid;            // the transaction it was taken for
+    uint32_t branchId{0};
+    int network{0};
+    int anchorHeight{-1};
+    Root anchorRoot{};
+    uint256 anchorHash;
+    std::string regRoot;     // hex
+};
+
+// The helper's `verify` request for `tx` under `r`, byte for byte what a block's or the mempool's proof
+// check sends; empty if `tx`'s txid is not the one `r` was taken for (a guard only: the proofs are outside
+// the txid, so the caller passes the very object it checked). Needs no lock.
+std::string LeafProofRequestDoc(const LeafProofRequest& r, const CTransaction& tx);
+
 // yugen_checktransfer's "cheap" and "proofs" modes (doc/yugen-bundler-first.md, "Admit first, verify
 // behind"): while a scope is open, a leaf's proof check in a trial (CheckMempoolTx) is not run and
-// passes; the helper request it would have sent is stored in *doc (empty if no leaf reached it). Open
-// it only under cs_main, around a check whose result never enters the mempool, a block or a cache.
+// passes; the context of the request it would have sent is stored in *req (unset if no leaf reached
+// it), and the request itself is not formatted (about 2.8 MB of hex: "proofs" formats it after cs_main
+// is released, "cheap" never). Open it only under cs_main, around a check whose result never enters
+// the mempool, a block or a cache.
 struct LeafProofDeferScope {
-    explicit LeafProofDeferScope(std::string* doc);
+    explicit LeafProofDeferScope(std::optional<LeafProofRequest>* req);
     ~LeafProofDeferScope();
     LeafProofDeferScope(const LeafProofDeferScope&) = delete;
     LeafProofDeferScope& operator=(const LeafProofDeferScope&) = delete;
