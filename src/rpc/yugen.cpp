@@ -347,6 +347,8 @@ std::string YugenRefusalCode(const std::string& reason)
         {"bad-yugen-bundle-anchor-root", "anchor-window"},
         {"bad-yugen-bundle-expiry", "anchor-window"},
         {"tx-expiring-soon", "anchor-window"},
+        // expired at the next block: a deposit the wallet kept retrying past its expiry is stale, not malformed
+        {"tx-overwinter-expired", "anchor-window"},
         {"bad-yugen-nullifier-spent", "spent"},
         {"bad-yugen-bundle-deposit-missing", "spent"},
         {"bad-txns-inputs-missingorspent", "spent"},
