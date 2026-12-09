@@ -199,6 +199,13 @@ int BundleWorkers()
 PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
 {
     PoolAnswer r;
+    // One request a line. The node's request has no raw line break (BundleHelper's strprintf); one that
+    // had would not be one line, so it is refused as a check that never ran, never rewritten.
+    if (doc.find_first_of("\r\n") != std::string::npos) {
+        r.line = "helper not run: request has a line break";
+        r.fault = PoolAnswer::NOT_RUN;
+        return r;
+    }
     const int64_t deadline = GetTimeMillis() + 1000 * std::max<int64_t>(timeoutSeconds, 0);
     Worker* w = nullptr;
     {
@@ -231,13 +238,6 @@ PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds)
         return r;
     }
     std::string line;
-    // One request a line. The node's request has no raw line break (BundleHelper's strprintf); one that
-    // had would not be one line, so it is refused as a check that never ran, never rewritten.
-    if (doc.find_first_of("\r\n") != std::string::npos) {
-        r.line = "helper not run: request has a line break";
-        r.fault = PoolAnswer::NOT_RUN;
-        return r;
-    }
     if (!w->WriteAll("{\"cmd\":\"bundle\",\"req\":" + doc + "}\n")) {
         w->Kill();
         r.line = "helper not run: serve: write failed";
