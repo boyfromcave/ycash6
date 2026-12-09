@@ -287,18 +287,35 @@ fn bundle(req: &Value, bound: &mut bool) -> Result<Value, String> {
 /// decision C-29): masked leaf row 8, node row 9, mode 0.
 mod ba {
     use yugen_proof_a::bundle2::{self as bundle, BundleProof, LeafProgram, Programs};
-    use yugen_proof_a::circuit::{build, Params};
+    use yugen_proof_a::circuit::{build, Circuit, Params};
     use yugen_proof_a::e2;
-    pub fn verify(stmt: &[u8; 32], bytes: &[u8]) -> Result<(), String> {
+    pub struct Setup { leaf: Circuit, key: e2::Key, programs: Programs }
+    fn setup() -> Result<Setup, String> {
         let leaf = build(&Params::wallet04_masked(), &[]);
         let key = e2::Key::new(&leaf);
-        let lp = || LeafProgram { circuit: &leaf, key: &key };
-        let programs = Programs::build(&verifier_e2::params::CAT1_TREE_LEAF_SALTED, &verifier_e2::params::CAT1_TREE_NODE, lp())
+        let programs = Programs::build(&verifier_e2::params::CAT1_TREE_LEAF_SALTED, &verifier_e2::params::CAT1_TREE_NODE,
+                                       LeafProgram { circuit: &leaf, key: &key })
             .map_err(|e| format!("FAIL proof A programs: {e}"))?;
         if !programs.is_consensus() { return Err("FAIL proof A: not the consensus programs".into()); }
+        Ok(Setup { leaf, key, programs })
+    }
+    /// The leaf circuit, its key and the bundle programs (about 1.3-1.9 s to build, most of a System A
+    /// check), built once per thread on first success, as `a::cached`: a pure function of the consensus
+    /// parameters, so reusing it changes no verdict. A build that fails is not kept (the call is a FAIL).
+    pub fn cached() -> Result<&'static Setup, String> {
+        thread_local! { static S: std::cell::Cell<Option<&'static Setup>> = const { std::cell::Cell::new(None) }; }
+        if let Some(s) = S.with(|c| c.get()) { return Ok(s) }
+        let s: &'static Setup = Box::leak(Box::new(setup()?));
+        S.with(|c| c.set(Some(s)));
+        Ok(s)
+    }
+    pub fn verify(stmt: &[u8; 32], bytes: &[u8]) -> Result<(), String> {
+        let s = cached()?;
+        let lp = || LeafProgram { circuit: &s.leaf, key: &s.key };
+        let programs = &s.programs;
         let proof = BundleProof::from_bytes(bytes).ok_or("proof A does not decode")?;
         let kind = proof.points.kind();
-        bundle::verify(&programs, lp(), 0, stmt, kind, &proof).map_err(|e| format!("proof A: {e}"))
+        bundle::verify(programs, lp(), 0, stmt, kind, &proof).map_err(|e| format!("proof A: {e}"))
     }
 }
 
@@ -307,13 +324,40 @@ mod ba {
 /// word || proof bytes` (the prover's `.inout` words, then its proof).
 mod bb {
     use super::*;
+    use yugen_proof_b2::nodeverify::{Kind, Plan, RootVerifier};
+
+    /// `serve --bplan <dir>`: the root verifier, its plan loaded once for the life of the process
+    /// (`b2verify root` loads it on every call, about 14 s of a 17 s call). Same library and the
+    /// same call as `b2verify root <plan> 2 0 <kind> <inout> <proof> <digest>`: rate 2, mode 0,
+    /// leaf rate 3 (b2verify's LEAF_RATE).
+    static SERVED: std::sync::OnceLock<(String, RootVerifier)> = std::sync::OnceLock::new();
+
+    pub fn load(dir: &str) -> Result<(), String> {
+        let plan = Plan::load(dir, 2, 0).map_err(|e| format!("plan: {e}"))?;
+        let rv = RootVerifier::new(plan, 3).map_err(|e| format!("root verifier: {e}"))?;
+        SERVED.set((dir.to_string(), rv)).map_err(|_| "plan loaded twice".to_string())
+    }
+
     pub fn verify(req: &Value, tree: &Node, stmt: &[u8; 32], blob: &[u8]) -> Result<(), String> {
-        let bin = req["b2verify"].as_str().filter(|s| !s.is_empty()).ok_or("FAIL no -yugenb2verify")?;
+        let served = SERVED.get();
+        // The one-shot path needs b2verify; the served verifier does not run it.
+        let bin = req["b2verify"].as_str().filter(|s| !s.is_empty());
+        let bin = if served.is_some() { bin.unwrap_or("") } else { bin.ok_or("FAIL no -yugenb2verify")? };
         let plan = req["b_plan"].as_str().filter(|s| !s.is_empty()).ok_or("FAIL no -yugenbplan")?;
         if blob.len() < 4 { return Err("proof B: truncated".into()); }
         let n = u32::from_le_bytes(blob[..4].try_into().unwrap()) as usize;
         let end = 4usize.checked_add(n.checked_mul(8).ok_or("proof B: words")?).ok_or("proof B: words")?;
         if blob.len() <= end { return Err("proof B: truncated".into()); }
+        if let Some((dir, rv)) = served {
+            // A request for another plan than the one loaded is a fault of this node, never a verdict.
+            if dir != plan { return Err(format!("FAIL b_plan {plan} is not the served plan {dir}")); }
+            let words: Vec<binius_core::word::Word> = blob[4..end].chunks(8)
+                .map(|c| binius_core::word::Word::from_u64(u64::from_le_bytes(c.try_into().unwrap()))).collect();
+            let kind = if matches!(tree, Node::Sub { .. }) { Kind::Top0 } else { Kind::Top };
+            // b2verify prints `REJECT <label>: <reason>` and exits 1 for exactly this Err: a verdict.
+            return rv.verify(kind, &words, &blob[end..], Some(stmt))
+                .map_err(|e| format!("proof B: REJECT root {kind:?}: {e}"));
+        }
         let dir = std::env::temp_dir().join(format!("yugen-b-{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("FAIL {e}"))?;
         let (inout, proof) = (dir.join("root.inout"), dir.join("root.proof"));
@@ -422,10 +466,16 @@ fn testbundle(req: &Value) -> Result<String, String> {
 /// A panic while judging a request answers `FAIL panic: ...` and the process keeps serving (the setups
 /// are read-only). EOF on stdin ends it. One request at a time: the node runs N of these for N workers.
 /// Used for yugen_checktransfer's proof checks only; block connection keeps the one-shot `verify`.
-fn serve() {
+fn serve(bplan: Option<&str>) {
     use std::io::{BufRead, Write};
     let _ = a::cached();
     let _ = b::cached();
+    // No READY without the plan: the node counts that as a helper that never ran, never a pass.
+    if let Some(dir) = bplan {
+        if let Err(e) = bb::load(dir) { println!("FAIL {}", e.replace('\n', " ")); exit(2) }
+        // System A's programs too, before READY (a failure here is retried, and reported, per check).
+        let _ = ba::cached();
+    }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     if writeln!(out, "READY").and_then(|_| out.flush()).is_err() { exit(2) }
@@ -453,6 +503,15 @@ fn serve_one(line: &str) -> String {
             Err(e) if e.starts_with("FAIL") => e,
             Err(e) => format!("REJECT {e}"),
         },
+        // As the one-shot `bundle` prints it (main below); the node maps the line as it maps that output.
+        Some("bundle") => {
+            let mut bound = false;
+            match bundle(req, &mut bound) {
+                Ok(v) => format!("ACCEPT {v}"),
+                Err(e) if e.starts_with("FAIL") => e,
+                Err(e) => format!("REJECT {}", json!({"proofs_bound": bound, "reason": e})),
+            }
+        }
         _ => "FAIL unknown command".into(),
     }
 }
@@ -501,7 +560,8 @@ fn main() {
             Err(e) if e.starts_with("FAIL") => { println!("{}", e.replace('\n', " ")); exit(EXIT_FAIL) }
             Err(e) => { println!("REJECT {}", e.replace('\n', " ")); exit(EXIT_REJECT) }
         },
-        Some("serve") if args.len() == 2 => serve(),
+        Some("serve") if args.len() == 2 => serve(None),
+        Some("serve") if args.len() == 4 && args[2] == "--bplan" => serve(Some(&args[3])),
         Some("regroot") => println!("{}", hx(&yugen_ref::registry::Registry::default().root())),
         _ => { eprintln!("usage: yugen-leafverify verify <request.json> | root <file> | regroot"); exit(2) }
     }
@@ -539,5 +599,27 @@ mod tests {
             let e = bb::outcome(code, out, "").unwrap_err();
             assert!(e.starts_with("FAIL"), "{code:?} {out:?}: {e}");
         }
+    }
+
+    /// `serve`'s `bundle` answers as the one-shot `bundle` prints: a decode refusal is a bound REJECT,
+    /// a missing request field a FAIL, an unknown command a FAIL; none of them is an ACCEPT.
+    #[test]
+    fn serve_bundle_answers_like_the_one_shot() {
+        let req = json!({"bundle": "80", "height": 100, "branch_id": 1, "network": 2, "activation": 16,
+                         "proof_a": "00", "proof_b": "00"});
+        let a = serve_one(&json!({"cmd": "bundle", "req": req}).to_string());
+        assert!(a.starts_with("REJECT {"), "{a}");
+        assert!(a.contains("\"proofs_bound\":true"), "{a}");
+        let a = serve_one(&json!({"cmd": "bundle", "req": {"bundle": "80"}}).to_string());
+        assert!(a.starts_with("FAIL"), "{a}");
+        assert!(serve_one(&json!({"cmd": "nope"}).to_string()).starts_with("FAIL"));
+        assert!(serve_one("not json").starts_with("FAIL"));
+    }
+
+    /// The served root verifier refuses to start on a plan it cannot load (no READY), so the node
+    /// never reads that as a pass.
+    #[test]
+    fn served_plan_that_does_not_load_is_an_error() {
+        assert!(bb::load("/nonexistent/yugen-bplan").is_err());
     }
 }

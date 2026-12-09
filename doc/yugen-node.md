@@ -788,6 +788,18 @@ file).
 - Item 5: with a Yugen height, `-yugenb2verify` and `-yugenbplan` are required at startup (a file
   and a directory); on regtest they may both be left out (leaf-only suites, stub bundle proofs), with
   a warning in the log.
+- Bundle workers (`-yugenbundleworkers=<n>`, default 0, at most 8): each a `yugen-leafverify serve
+  --bplan <-yugenbplan>` that loads System B's root verifier once (about 9.6 GB, the plan load
+  `b2verify root` repeats on every call) and answers `bundle` requests with the line the one-shot
+  `yugen-leafverify bundle` prints. The node maps that line exactly as it maps the one-shot output;
+  the request, the cache (`g_bundleOk`), the timeouts and where the check runs (under `cs_main`) are
+  unchanged. A check waits for a free worker up to its timeout; a worker that dies, times out or
+  never says READY (no plan) is a failure (`HELPER_NOT_RUN` or a timeout where it never ran), never a
+  pass, and is restarted on its next use. Init starts the workers on a thread the pool owns (`StartBundleWorkers`); a check during the load waits for its worker up to its own timeout, and a worker that fails to start is started again by its next check. Interrupt ends checks waiting on a worker (`InterruptBundleWorkers`, a helper that never ran); Shutdown, after `StopNode`, joins the starter thread and kills the workers (`StopBundleWorkers`). The workers load one after another, about 14-40 s each. An answer line may be up to 256 MiB (the one-shot path reads without a cap; a 28-transfer bundle answers 125 KB). The served helper also keeps System A's bundle programs (`ba::cached`, about 1.3-1.9 s to build) for its life. With 0, a bundle check
+  runs the helper, and the helper b2verify, per check as before. The served verifier is the
+  `yugen-proof-b2` library the helper pins (`contrib/yugen-leafverify/PINS`), called as `b2verify root
+  <plan> 2 0 <t|t0> <inout> <proof> <bstmt>` calls it; `-yugenb2verify` is still required and is
+  what the one-shot path runs.
 - Item 6: `YugenRelayDepth` answers 0 at once for a transaction that is neither Yugen nor has a Yugen
   ancestor in the pool (a set kept at admission) and walks at most 100 ancestors otherwise.
 - Lows: `bad-yugen-leaf-weight` is a verdict when the excess is in committed bytes; bytes after

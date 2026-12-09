@@ -132,3 +132,183 @@ TEST(YugenVerifyPool, RealHelper)
     mapArgs.erase("-yugenverifier");
     mapArgs.erase("-yugencheckworkers");
 }
+
+// The bundle workers (PoolBundle, -yugenbundleworkers), against a fake `yugen-leafverify serve --bplan <plan>`
+// that answers as the one-shot `bundle` prints: the plan is loaded once per worker, answers map to
+// OK / REJECT / FAIL by their prefix, and a failure (death, timeout, no READY) is never a pass.
+namespace {
+struct FakeBundleServe {
+    fs::path dir;
+    explicit FakeBundleServe(bool ready = true)
+    {
+        signal(SIGPIPE, SIG_IGN);
+        dir = fs::temp_directory_path() / fs::unique_path();
+        fs::create_directories(dir);
+        fs::path helper = dir / "fake-serve";
+        {
+            std::ofstream o(helper.string());
+            o << "#!/bin/sh\n"
+                 "[ \"$1\" = serve ] && [ \"$2\" = --bplan ] && [ \"$3\" = \"" << (dir / "plan").string() << "\" ] || exit 2\n"
+                 "echo $$ >> \"" << (dir / "starts").string() << "\"\n"
+                 "sleep 1\n"   // the plan load
+              << (ready ? "echo READY\n" : "echo 'FAIL plan: unreadable'; exit 2\n") <<
+                 "while IFS= read -r l; do\n"
+                 "  case \"$l\" in\n"
+                 "  *'\"cmd\":\"bundle\"'*) ;;\n"
+                 "  *) echo 'FAIL unknown command'; continue ;;\n"
+                 "  esac\n"
+                 "  case \"$l\" in\n"
+                 "  *bad*) echo 'REJECT {\"proofs_bound\":true,\"reason\":\"proof B: REJECT root Top: x\"}' ;;\n"
+                 "  *die*) exit 1 ;;\n"
+                 "  *slow*) sleep 1; echo 'ACCEPT {\"records\":[]}' ;;\n"
+                 "  *odd*) echo 'FAIL b_plan other' ;;\n"
+                 "  *) echo 'ACCEPT {\"records\":[]}' ;;\n"
+                 "  esac\n"
+                 "done\n";
+        }
+        fs::permissions(helper, fs::owner_all);
+        mapArgs["-yugenverifier"] = helper.string();
+        mapArgs["-yugenbplan"] = (dir / "plan").string();
+    }
+    ~FakeBundleServe()
+    {
+        // The fake's worker ends itself on "die", so the next test starts its own.
+        mapArgs["-yugenbundleworkers"] = "1";
+        yugen::PoolBundle("{\"x\":\"die\"}", 10);
+        mapArgs.erase("-yugenverifier");
+        mapArgs.erase("-yugenbplan");
+        mapArgs.erase("-yugenbundleworkers");
+        boost::system::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    int Starts()
+    {
+        std::ifstream i((dir / "starts").string());
+        int n = 0;
+        std::string l;
+        while (std::getline(i, l)) n++;
+        return n;
+    }
+};
+} // namespace
+
+TEST(YugenVerifyPool, BundleWorkerAnswersAndRestarts)
+{
+    FakeBundleServe f;
+    EXPECT_EQ(yugen::BundleWorkers(), 0);   // off by default: the one-shot helper per check
+    mapArgs["-yugenbundleworkers"] = "1";
+    auto a = yugen::PoolBundle("{\"x\":\"good\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(a.line, "ACCEPT {\"records\":[]}");
+    a = yugen::PoolBundle("{\"x\":\"bad\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT);
+    a = yugen::PoolBundle("{\"x\":\"odd\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);   // a FAIL line is never a verdict
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::NONE);
+    for (int i = 0; i < 5; i++) EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(f.Starts(), 1);                     // the plan loaded once for every check
+    a = yugen::PoolBundle("{\"x\":\"die\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);   // the worker died: a failure, never a reject or a pass
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);   // restarted
+    EXPECT_EQ(f.Starts(), 2);
+    a = yugen::PoolBundle("{\"x\":\"slow\"}", 0);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);   // timed out: killed, a failure
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::TIMEOUT);
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(f.Starts(), 3);
+}
+
+TEST(YugenVerifyPool, BundleWorkerWaitsWhenBusy)
+{
+    FakeBundleServe f;
+    mapArgs["-yugenbundleworkers"] = "1";
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);   // warm
+    auto s1 = std::async(std::launch::async, [] { return yugen::PoolBundle("{\"x\":\"slow\"}", 10).kind; });
+    MilliSleep(200);
+    // One worker, in use: the next check waits for it (never "busy", never a pass) ...
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(s1.get(), yugen::PoolAnswer::OK);
+    // ... and one that cannot get it in time is a failure the helper never ran.
+    auto s2 = std::async(std::launch::async, [] { return yugen::PoolBundle("{\"x\":\"slow\"}", 10).kind; });
+    MilliSleep(500);
+    auto a = yugen::PoolBundle("{\"x\":\"good\"}", 0);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::NOT_RUN);
+    EXPECT_EQ(s2.get(), yugen::PoolAnswer::OK);
+    EXPECT_EQ(f.Starts(), 1);
+}
+
+TEST(YugenVerifyPool, BundleWorkerWithoutPlanIsNotRun)
+{
+    FakeBundleServe f(/*ready=*/false);
+    mapArgs["-yugenbundleworkers"] = "1";
+    auto a = yugen::PoolBundle("{\"x\":\"good\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);   // no READY (plan not loaded): never a pass
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::NOT_RUN);
+    EXPECT_EQ(a.line.rfind("helper not run: ", 0), 0u);
+}
+
+TEST(YugenVerifyPool, BundleWorkersStartAtInitAndStop)
+{
+    FakeBundleServe f;
+    mapArgs["-yugenbundleworkers"] = "2";
+    const int64_t t0 = GetTimeMillis();
+    yugen::StartBundleWorkers();                  // returns at once; the loads run on the pool's thread
+    EXPECT_LT(GetTimeMillis() - t0, 900);         // well under one load (1 s)
+    // A check during the load waits for a worker (never a pass), then is answered.
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    for (int64_t until = GetTimeMillis() + 10000; f.Starts() < 2 && GetTimeMillis() < until;) MilliSleep(50);
+    MilliSleep(300);                              // the second worker's READY after its start line
+    EXPECT_EQ(f.Starts(), 2);                     // both workers loaded once, before their first check
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\"}", 10).kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(f.Starts(), 2);                     // warm: no further load
+    EXPECT_EQ(yugen::PoolBundle("{\"x\":\"good\n\"}", 10).fault, yugen::PoolAnswer::NOT_RUN);   // never rewritten
+    // Shutdown: a check in flight ends as a check that never ran (no verdict), the workers are gone.
+    auto s1 = std::async(std::launch::async, [] { return yugen::PoolBundle("{\"x\":\"slow\"}", 10); });
+    MilliSleep(200);
+    yugen::StopBundleWorkers();
+    auto a = s1.get();
+    EXPECT_TRUE(a.kind == yugen::PoolAnswer::OK || a.fault == yugen::PoolAnswer::NOT_RUN) << a.line;
+    EXPECT_NE(a.kind, yugen::PoolAnswer::REJECT);
+    a = yugen::PoolBundle("{\"x\":\"good\"}", 1);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);
+    EXPECT_EQ(a.fault, yugen::PoolAnswer::NOT_RUN);
+    mapArgs["-yugenbundleworkers"] = "0";
+    yugen::StartBundleWorkers();                  // clears the stop for the tests that follow; starts none
+}
+
+// A real mined bundle through a real worker, when given: YUGEN_LEAFVERIFY, YUGEN_BPLAN (the plan directory)
+// and YUGEN_BUNDLE_ACCEPT / YUGEN_BUNDLE_REJECT (one-shot `bundle` request files; the second with a proof
+// byte changed and its committed hash rebound). Heavy (one ~9.6 GB worker). Skipped otherwise.
+TEST(YugenVerifyPool, RealBundleWorker)
+{
+    const char* h = std::getenv("YUGEN_LEAFVERIFY");
+    const char* plan = std::getenv("YUGEN_BPLAN");
+    const char* ok = std::getenv("YUGEN_BUNDLE_ACCEPT");
+    const char* bad = std::getenv("YUGEN_BUNDLE_REJECT");
+    if (!h || !plan || !ok || !bad) GTEST_SKIP() << "YUGEN_LEAFVERIFY, YUGEN_BPLAN, YUGEN_BUNDLE_ACCEPT, YUGEN_BUNDLE_REJECT not set";
+    auto slurp = [](const char* p) { std::ifstream i(p); std::stringstream s; s << i.rdbuf(); std::string t = s.str();
+                                     while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back(); return t; };
+    mapArgs["-yugenverifier"] = h;
+    mapArgs["-yugenbplan"] = plan;
+    mapArgs["-yugenbundleworkers"] = "1";
+    int64_t t0 = GetTimeMillis();
+    yugen::StartBundleWorkers();
+    auto a = yugen::PoolBundle(slurp(ok), 600);   // waits for the load
+    std::cout << "first check (load included): " << GetTimeMillis() - t0 << " ms" << std::endl;
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line.substr(0, 200);
+    for (int i = 0; i < 3; i++) {
+        t0 = GetTimeMillis();
+        a = yugen::PoolBundle(slurp(ok), 600);
+        std::cout << "warm check: " << GetTimeMillis() - t0 << " ms" << std::endl;
+        EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line.substr(0, 200);
+    }
+    a = yugen::PoolBundle(slurp(bad), 600);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT) << a.line.substr(0, 200);
+    yugen::StopBundleWorkers();
+    mapArgs["-yugenbundleworkers"] = "0";
+    yugen::StartBundleWorkers();
+    mapArgs.erase("-yugenverifier");
+    mapArgs.erase("-yugenbplan");
+    mapArgs.erase("-yugenbundleworkers");
+}
