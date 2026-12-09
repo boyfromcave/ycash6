@@ -1,0 +1,20 @@
+# Copyright (c) 2026 The Ycash developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://www.opensource.org/licenses/mit-license.php .
+#
+# The helper's own code-generation flags (src/Makefile.yugen.include unsets RUSTFLAGS, which would
+# override these). On x86-64 the verifiers' binary-field products use the carry-less multiply
+# instruction only when the build enables it: Binius64 picks its multiplier at compile time, and
+# without PCLMULQDQ it falls back to a software product. The minimum CPU is therefore x86-64 with
+# PCLMULQDQ and SSE4.1 (Intel Westmere, 2010; AMD Bulldozer and Jaguar, 2011, and later);
+# main.rs refuses to start on a CPU without them (doc/yugen-node.md "Helper build").
+# Other architectures are unchanged (aarch64 builds already use PMULL through `neon` + `aes`).
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-feature=+pclmulqdq,+sse4.1"]
+
+# aarch64 Linux: the target's baseline is `neon` only, so without this the products are the software
+# fallback there too. `aes` also enables PMULL (the Armv8 Cryptographic Extension: AWS Graviton, Ampere,
+# Cortex-A53/A72 with the extension and later; not the Raspberry Pi 4). main.rs checks HWCAP at start.
+# Apple aarch64 targets already enable it by default.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+aes"]
