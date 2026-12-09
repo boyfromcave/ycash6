@@ -302,9 +302,9 @@ static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int 
 {
     LeafProofRequest r{tx.GetHash(), CurrentEpochBranchId(h, params.GetConsensus()), NetworkByte(params), ha, anchorRoot,
                        anchorHash, RegRoot()};
+    if (g_captureReq) *g_captureReq = r;   // yugen_checktransfer "all": recorded only
     // A deferred check (yugen_checktransfer "cheap"/"proofs", never a block or the mempool): no verdict here;
     // the caller formats and verifies the request itself, without cs_main, or not at all.
-    if (g_captureReq) *g_captureReq = r;
     if (g_deferReq) { *g_deferReq = std::move(r); return HelperResult{HelperResult::OK, "ACCEPT", ""}; }
     std::string doc = LeafProofRequestDoc(r, tx);
     uint256 key = Hash(doc.begin(), doc.end());

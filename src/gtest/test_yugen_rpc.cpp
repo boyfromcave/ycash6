@@ -131,8 +131,6 @@ TEST(YugenRpc, CheckTransferFile) {
 }
 
 // The binding of a yugen_checktransfer pass: two passes on other proofs (same txid) or at another tip differ.
-void PushCheckBinding(UniValue& o, const yugen::LeafProofRequest& r, const CTransaction& tx, bool a, bool b,
-                      int tipHeight, const uint256& tipHash);
 
 TEST(YugenRpc, CheckBindingDistinguishesPasses) {
     CMutableTransaction m;

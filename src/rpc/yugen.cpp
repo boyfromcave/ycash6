@@ -479,7 +479,8 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
             "System B only. The result echoes \"checks\", and \"systems\" lists the wallet proofs verified ([\"a\",\"b\"], [\"a\"],\n"
             "[\"b\"] or [] for \"cheap\"): only [\"a\",\"b\"] is a full pass. A pass that verified a proof adds \"txid\",\n"
             "\"proof_sha256\" ({\"a\"?, \"b\"?}), \"anchor_height\", \"reg_root\", \"tip_height\" and \"tip_hash\": an \"a\" pass and a \"b\"\n"
-            "pass combine only when txid, anchor_height, reg_root and the tip are equal.\n"
+            "pass combine only when txid, anchor_height, reg_root, tip_height and tip_hash (display order, as getbestblockhash)\n"
+            "are equal and proof_sha256 matches the bytes relayed. \"all\" adds nothing when no proof check was reached.\n"
             "A caller on the same host may pass {\"txfile\": name, \"sha256\": hex} instead of \"tx\": the serialized\n"
             "transaction in the file `name` directly inside -yugencheckdir, with that SHA-256 (no hex on the wire). A file\n"
             "that is missing, outside the directory, a symbolic link, not a regular file, or does not match sha256 is refused (\"malformed\").\n");

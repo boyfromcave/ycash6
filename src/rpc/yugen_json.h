@@ -41,4 +41,12 @@ struct YugenTxContext {
 // The object from the bytes and a context (a pure function; the shared vector's context cases).
 UniValue YugenTxToJSONCore(const CTransaction& tx, const YugenTxContext& ctx);
 
+
+
+namespace yugen { struct LeafProofRequest; }
+//! yugen_checktransfer's binding of a proof pass (rpc/yugen.cpp): txid, proof_sha256, anchor_height, reg_root,
+//! tip_height, tip_hash.
+void PushCheckBinding(UniValue& o, const yugen::LeafProofRequest& r, const CTransaction& tx, bool a, bool b,
+                      int tipHeight, const uint256& tipHash);
+
 #endif
