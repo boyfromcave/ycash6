@@ -430,7 +430,7 @@ static bool ReadCheckFile(const UniValue& req, std::vector<unsigned char>& raw, 
     if (!ok) { why = "txfile: not a regular file of a transaction's size, or changed while read"; return false; }
     unsigned char h[CSHA256::OUTPUT_SIZE];
     CSHA256().Write(raw.data(), raw.size()).Finalize(h);
-    if (HexStr(h, h + sizeof(h)) != want) { why = "txfile: sha256 differs"; return false; }
+    if (HexStr(h, h + CSHA256::OUTPUT_SIZE) != want) { why = "txfile: sha256 differs"; return false; }
     return true;
 }
 
