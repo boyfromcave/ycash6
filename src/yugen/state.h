@@ -376,6 +376,8 @@ struct LeafProofRequest {
 // check sends; empty if `tx`'s txid is not the one `r` was taken for (a guard only: the proofs are outside
 // the txid, so the caller passes the very object it checked). Needs no lock.
 std::string LeafProofRequestDoc(const LeafProofRequest& r, const CTransaction& tx);
+// The same request without its four byte fields (transfer, vout, proof_a, proof_b), for PoolVerifyBin.
+std::string LeafProofRequestHead(const LeafProofRequest& r);
 
 // yugen_checktransfer's "cheap" and "proofs" modes (doc/yugen-bundler-first.md, "Admit first, verify
 // behind"): while a scope is open, a leaf's proof check in a trial (CheckMempoolTx) is not run and
@@ -388,6 +390,15 @@ struct LeafProofDeferScope {
     ~LeafProofDeferScope();
     LeafProofDeferScope(const LeafProofDeferScope&) = delete;
     LeafProofDeferScope& operator=(const LeafProofDeferScope&) = delete;
+};
+
+// While open (under cs_main): a leaf's proof check records the context of its request in *req and runs as
+// usual (no deferral); yugen_checktransfer "all" reports it beside its verdict.
+struct LeafProofCaptureScope {
+    explicit LeafProofCaptureScope(std::optional<LeafProofRequest>* req);
+    ~LeafProofCaptureScope();
+    LeafProofCaptureScope(const LeafProofCaptureScope&) = delete;
+    LeafProofCaptureScope& operator=(const LeafProofCaptureScope&) = delete;
 };
 
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).

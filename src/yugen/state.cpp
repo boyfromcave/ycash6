@@ -264,12 +264,24 @@ static int NetworkByte(const CChainParams& params)
     return params.NetworkIDString() == CBaseChainParams::MAIN ? 0 : params.NetworkIDString() == CBaseChainParams::REGTEST ? 2 : 1;
 }
 
+std::string LeafProofRequestHead(const LeafProofRequest& r)
+{
+    return strprintf(
+        "{\"branch_id\":%u,\"network\":%d,\"anchor_height\":%d,\"anchor_root\":\"%s\",\"anchor_block_hash\":\"%s\","
+        "\"reg_root\":\"%s\",\"auth_mode\":0}",
+        r.branchId, r.network, r.anchorHeight, HexRoot(r.anchorRoot), HexStr(r.anchorHash.begin(), r.anchorHash.end()), r.regRoot);
+}
+
 // yugen_checktransfer's "cheap" and "proofs" modes (LeafProofDeferScope): the context of the request
 // VerifyProofs would send, kept instead of running the helper; under cs_main.
 static std::optional<LeafProofRequest>* g_deferReq = nullptr;
 
 LeafProofDeferScope::LeafProofDeferScope(std::optional<LeafProofRequest>* req) { AssertLockHeld(cs_main); g_deferReq = req; }
 LeafProofDeferScope::~LeafProofDeferScope() { g_deferReq = nullptr; }
+
+static std::optional<LeafProofRequest>* g_captureReq = nullptr;
+LeafProofCaptureScope::LeafProofCaptureScope(std::optional<LeafProofRequest>* req) { AssertLockHeld(cs_main); g_captureReq = req; }
+LeafProofCaptureScope::~LeafProofCaptureScope() { g_captureReq = nullptr; }
 
 std::string LeafProofRequestDoc(const LeafProofRequest& r, const CTransaction& tx)
 {
@@ -290,6 +302,7 @@ static HelperResult VerifyProofs(const CTransaction& tx, const Transfer& t, int 
 {
     LeafProofRequest r{tx.GetHash(), CurrentEpochBranchId(h, params.GetConsensus()), NetworkByte(params), ha, anchorRoot,
                        anchorHash, RegRoot()};
+    if (g_captureReq) *g_captureReq = r;   // yugen_checktransfer "all": recorded only
     // A deferred check (yugen_checktransfer "cheap"/"proofs", never a block or the mempool): no verdict here;
     // the caller formats and verifies the request itself, without cs_main, or not at all.
     if (g_deferReq) { *g_deferReq = std::move(r); return HelperResult{HelperResult::OK, "ACCEPT", ""}; }

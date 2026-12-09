@@ -42,6 +42,7 @@ import os
 import struct
 import subprocess
 import tempfile
+import time
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
@@ -116,8 +117,41 @@ class YugenBundleTest(BitcoinTestFramework):
         assert out.returncode == 0, out.stdout + out.stderr
         return out.stdout.strip()
 
-    def fund_pool(self, n0, n1, amount):
-        """One deposit by the Yugen wallet engine, mined: B = amount - fee."""
+    def check_modes(self, node, txhex):
+        """yugen_checktransfer on a real deposit (real proofs) in every mode: which proofs each verified ("systems"),
+        and, for every mode that verified one, what it was checked on (doc/yugen-bundler-first.md, "Combining
+        one-proof passes"); "cheap" verified none and says nothing about it."""
+        tip = {'tip_height': node.getblockcount(), 'tip_hash': node.getbestblockhash()}
+        res = {m: node.yugen_checktransfer({'tx': txhex, 'route': 'leaf', 'checks': m})
+               for m in ('cheap', 'proof-a', 'proof-b', 'proofs', 'all')}
+        want = {'cheap': [], 'proof-a': ['a'], 'proof-b': ['b'], 'proofs': ['a', 'b'], 'all': ['a', 'b']}
+        bound = ('txid', 'proof_sha256', 'anchor_height', 'reg_root', 'tip_height', 'tip_hash')
+        for m, r in res.items():
+            assert r['ok'] and r['checks'] == m and r['systems'] == want[m], (m, r)
+            if m == 'cheap':
+                assert not any(k in r for k in bound), r
+                continue
+            assert all(k in r for k in bound), (m, r)
+            assert_equal(sorted(r['proof_sha256'].keys()), want[m])
+            assert_equal(r['tip_height'], tip['tip_height'])
+            assert_equal(r['tip_hash'], tip['tip_hash'])
+            assert_equal(r['reg_root'], self.reg)
+            assert_equal(r['txid'], node.decoderawtransaction(txhex)['txid'])
+        # One "a" pass and one "b" pass on these bytes at this tip combine: the same binding as "proofs".
+        for k in ('txid', 'anchor_height', 'reg_root', 'tip_height', 'tip_hash'):
+            assert_equal(res['proof-a'][k], res['proof-b'][k])
+            assert_equal(res['proof-a'][k], res['proofs'][k])
+        assert_equal(res['proof-a']['proof_sha256']['a'], res['proofs']['proof_sha256']['a'])
+        assert_equal(res['proof-b']['proof_sha256']['b'], res['all']['proof_sha256']['b'])
+        # A pass at another tip is told apart: mine an empty block on this node only and check again.
+        node.generate(1)
+        later = node.yugen_checktransfer({'tx': txhex, 'route': 'leaf', 'checks': 'proof-b'})
+        assert later['tip_height'] == tip['tip_height'] + 1 and later['tip_hash'] != tip['tip_hash'], later
+        node.invalidateblock(node.getbestblockhash())
+
+    def fund_pool(self, n0, n1, amount, check_modes=False):
+        """One deposit by the Yugen wallet engine, mined: B = amount - fee. With `check_modes`, node 1 checks it
+        with yugen_checktransfer in every mode first (check_modes)."""
         wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         u, p = rpc_auth_pair(0)
 
@@ -139,7 +173,24 @@ class YugenBundleTest(BitcoinTestFramework):
         dep = dep if isinstance(dep, str) else dep['address']
         fund = n0.sendtoaddress(dep, amount)
         n0.generate(1)
+        sync_blocks([n0, n1])
+        if check_modes:
+            # Node 1 must not see the deposit before it checks it (a pooled one is a duplicate).
+            for peer in n0.getpeerinfo():
+                n0.disconnectnode(peer['addr'])
+            wait = time.time() + 30
+            while (n0.getpeerinfo() or n1.getpeerinfo()) and time.time() < wait:
+                time.sleep(0.2)
+            assert not n0.getpeerinfo() and not n1.getpeerinfo()
         wallet('shield', json.dumps([fund]))
+        if check_modes:
+            pooled = n0.getrawmempool()
+            assert_equal(len(pooled), 1)
+            txhex = n0.getrawtransaction(pooled[0])
+            self.check_modes(n1, txhex)
+            connect_nodes_bi(self.nodes, 0, 1)
+            if pooled[0] not in n1.getrawmempool():
+                n1.sendrawtransaction(txhex)   # a pooled transaction is not announced again to a new peer
         sync_mempools([n0, n1])
         n0.generate(1)
         sync_blocks([n0, n1])
@@ -177,7 +228,7 @@ class YugenBundleTest(BitcoinTestFramework):
         # B = 0: the stub transfers' fees are not backed by any deposit.
         b0, pa0, pb0 = self.make(n0, 2, 99, payee)
         self.refused(n0, bundle_tx(b0), [pa0, pb0], 'bad-yugen-turnstile')
-        self.fund_pool(n0, n1, 5)
+        self.fund_pool(n0, n1, 5, check_modes=True)
         b1 = n0.yugen_getinfo()['pool_balance_zat']
         assert b1 > 0
 

@@ -5,6 +5,7 @@
 #include "yugen/verifypool.h"
 #include "yugen/spawn.h"
 
+#include "tinyformat.h"
 #include "util/system.h"
 #include "util/time.h"
 
@@ -159,7 +160,27 @@ int PoolWorkers()
     return (int)std::max<int64_t>(0, std::min<int64_t>(64, GetArg("-yugencheckworkers", DEFAULT_CHECK_WORKERS)));
 }
 
+static PoolAnswer Verify(const std::string& line, const std::vector<const std::vector<unsigned char>*>& raw,
+                         int64_t timeoutSeconds, const std::string& expect = "ACCEPT");
+
 PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds)
+{
+    return Verify("{\"cmd\":\"verify\",\"req\":" + doc + "}\n", {}, timeoutSeconds);
+}
+
+PoolAnswer PoolVerifyBin(const std::string& head, const std::vector<unsigned char>& transfer, const std::vector<unsigned char>& vout,
+                         const std::vector<unsigned char>& proofA, const std::vector<unsigned char>& proofB, int64_t timeoutSeconds,
+                         const std::string& expect)
+{
+    PoolAnswer r;
+    if (head.find_first_of("\r\n") != std::string::npos) { r.line = "helper not run: request has a line break"; return r; }
+    const std::string line = strprintf("{\"cmd\":\"verifybin\",\"req\":%s,\"lens\":[%u,%u,%u,%u]}\n", head,
+                                       transfer.size(), vout.size(), proofA.size(), proofB.size());
+    return Verify(line, {&transfer, &vout, &proofA, &proofB}, timeoutSeconds, expect);
+}
+
+static PoolAnswer Verify(const std::string& request, const std::vector<const std::vector<unsigned char>*>& raw,
+                         int64_t timeoutSeconds, const std::string& expect)
 {
     PoolAnswer r;
     Worker* w = nullptr;
@@ -178,15 +199,20 @@ PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds)
         return r;
     }
     std::string line;
-    if (!w->WriteAll("{\"cmd\":\"verify\",\"req\":" + doc + "}\n") ||
-        !w->ReadLine(GetTimeMillis() + 1000 * timeoutSeconds, line)) {
+    bool written = w->WriteAll(request);
+    for (const auto* b : raw) written = written && w->WriteAll(std::string(b->begin(), b->end()));
+    if (!written || !w->ReadLine(GetTimeMillis() + 1000 * timeoutSeconds, line)) {
         w->Kill();
         r.line = "serve: no answer";
         return r;
     }
-    if (line == "ACCEPT") r.kind = PoolAnswer::OK;
+    // Only the accept line of the checks asked for is a pass: "ACCEPT" (both proofs), "ACCEPT a" or "ACCEPT b".
+    if (line == expect) r.kind = PoolAnswer::OK;
     else if (line.rfind("REJECT ", 0) == 0) r.kind = PoolAnswer::REJECT;
     else r.kind = PoolAnswer::FAIL;
+    // A failure after raw bytes (a helper without `verifybin` reads them as lines): the worker may be out of
+    // step with the node, so it is restarted.
+    if (r.kind == PoolAnswer::FAIL && !raw.empty()) w->Kill();
     r.line = line;
     return r;
 }

@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace yugen {
 
@@ -28,6 +29,14 @@ struct PoolAnswer {
 //! cs_main. BUSY when every worker is in use (the caller answers "busy", -25). A worker that times
 //! out, dies or answers out of protocol is killed and restarted on its next use (FAIL).
 PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds);
+
+//! PoolVerify with the request's byte fields (transfer, vout, proof_a, proof_b) sent raw after the line
+//! (`serve`'s `verifybin`), not as hex: `head` is the `verify` request without those four fields. The
+//! answer is the `verify` answer; a worker that answers a failure is restarted. Only `expect` is a pass: "ACCEPT",
+//! or "ACCEPT a" / "ACCEPT b" for a `head` with "systems" "a" / "b" (one proof only).
+PoolAnswer PoolVerifyBin(const std::string& head, const std::vector<unsigned char>& transfer, const std::vector<unsigned char>& vout,
+                         const std::vector<unsigned char>& proofA, const std::vector<unsigned char>& proofB, int64_t timeoutSeconds,
+                         const std::string& expect = "ACCEPT");
 
 //! The configured number of workers (-yugencheckworkers, default DEFAULT_CHECK_WORKERS, 0 disables the pool).
 int PoolWorkers();
