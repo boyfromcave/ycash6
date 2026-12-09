@@ -335,7 +335,7 @@ jobs:
           [ "$(git -C "$d" rev-parse HEAD)" = "$want" ] || { echo "yugen-proof-b2 is not at its pin $want"; exit 1; }
           tc=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$d/rust-toolchain.toml")
           rustup toolchain install "$tc" --profile minimal
-          (cd "$d" && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
+          (cd "$d" && env -u RUSTC -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
             cargo build --release --locked --features cat1t,blake3 --bin b2verify --target-dir target)
           mkdir -p b2out && cp "$d/target/release/b2verify" b2out/
 

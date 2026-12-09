@@ -150,10 +150,14 @@ static int64_t HelperTimeout(const std::string& cmd)
 // of this node, never a verdict: reviews H-1, H-2, M-2). A FAIL where the helper never ran on the
 // input (a pipe, fork or exec failure) says HELPER_NOT_RUN. It runs under cs_main, as all block
 // validation here does.
-static HelperResult RunHelper(const std::vector<std::string>& args)
+static HelperResult RunHelperAt(const std::string& bin, const std::vector<std::string>& args);
+static HelperResult RunHelper(const std::vector<std::string>& args) { return RunHelperAt(Helper(), args); }
+
+// RunHelper for another binary (b2verify's start-up probe).
+static HelperResult RunHelperAt(const std::string& bin, const std::vector<std::string>& args)
 {
     HelperResult r;
-    std::vector<std::string> argv{Helper()};
+    std::vector<std::string> argv{bin};
     argv.insert(argv.end(), args.begin(), args.end());
     std::vector<char*> cargv;
     for (auto& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
@@ -243,15 +247,26 @@ static std::string RegRoot()
 {
     if (!g_regRoot) {
         auto hr = RunHelper({"regroot"});
-        if (hr.kind != HelperResult::OK || hr.line.size() != 96) throw std::runtime_error("yugen: regroot helper failed");
+        // The helper's own line (e.g. "FAIL cpu: ...") goes into the error, so the operator sees why.
+        if (hr.kind != HelperResult::OK || hr.line.size() != 96) throw std::runtime_error("yugen: regroot helper failed: " + hr.line.substr(0, 300));
         g_regRoot = hr.line;
     }
     return *g_regRoot;
 }
 
+bool B2VerifyCpuOk(const std::string& b2verify, std::string& why)
+{
+    // `b2verify cpu`: OK when this CPU has the features the build was compiled for (doc/yugen-node.md
+    // "Helper build"). A b2verify without the subcommand (an older build) prints its usage and fails too.
+    auto hr = RunHelperAt(b2verify, {"cpu"});
+    if (hr.kind == HelperResult::OK && hr.line == "OK") return true;
+    why = hr.line.empty() ? "no answer to 'cpu' (a b2verify older than yugen-proof-b2 15a6d68?)" : hr.line.substr(0, 300);
+    return false;
+}
+
 bool HelperAvailable()
 {
-    try { RegRoot(); return true; } catch (const std::exception&) { return false; }
+    try { RegRoot(); return true; } catch (const std::exception& e) { LogPrintf("%s\n", e.what()); return false; }
 }
 
 static int ActivationHeight(const CChainParams& params)

@@ -1213,6 +1213,21 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
 - Offline (default configure): depends vendors the helpers' crates.io dependencies into ycashd's
   vendored directory (`depends/Makefile`, `NO_YUGEN_HELPERS=1` to skip), so the helpers build from
   a cold cargo cache; see `doc/yugen-release.md`.
+- `yugen-leafverify` is built with whole-program LTO and one codegen unit (its `Cargo.toml`), and
+  with its own `.cargo/config.toml` flags, since the makefile unsets `RUSTFLAGS`: `+pclmulqdq,+sse4.1`
+  on x86-64 and `+aes` (which brings PMULL) on aarch64 Linux, so System B's binary-field products use
+  the carry-less multiply instruction and not the software fallback (Binius64 picks its multiplier at
+  compile time). **Minimum CPU:** x86-64 with PCLMULQDQ and SSE4.1 (Intel Westmere 2010, AMD
+  Bulldozer 2011, or later), or aarch64 with the Cryptographic Extension (AWS Graviton, Ampere,
+  Apple silicon; not the Raspberry Pi 4). On a CPU without them the helper prints
+  `FAIL cpu: ...` (on stdout and stderr) and exits 3 before any check, so ycashd sees a failed
+  helper, never a verdict. `b2verify` is built with the same target flags (the release build compiles it inside
+  `contrib/yugen-leafverify/`, the image copies the config next to it), with its own manifest's thin
+  LTO, and refuses a CPU without them the same way. ycashd probes it at start-up (`b2verify cpu`,
+  `init.cpp`) and refuses to start with its answer; a `b2verify` older than yugen-proof-b2 `15a6d68`
+  lacks the subcommand and is refused too, so the two are upgraded together. ycashd's start-up error then names the helper
+  and debug.log has its `FAIL cpu` line. `CARGO_ENCODED_RUSTFLAGS` is unset like `RUSTFLAGS`, since
+  either would silently replace these flags.
 - Tests: `qa/rpc-tests/test_framework/yugen_util.py` points every Yugen test at `src/<helper>`;
   `YUGEN_LEAFVERIFY`, `YUGEN_SENDBUILD` and `YEWD_YUGEN` still override.
 - Spend matrix: `qa/yugen/run-spend-matrix.sh <1-4>` runs one part of `spend_matrix.py` (optionally

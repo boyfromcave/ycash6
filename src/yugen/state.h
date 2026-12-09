@@ -403,6 +403,8 @@ struct LeafProofCaptureScope {
 
 // Whether the -yugenverifier helper runs (checked at startup when Yugen has a height).
 bool HelperAvailable();
+// Runs `<b2verify> cpu` (init): false with the helper's line in `why` on a CPU the build cannot run on.
+bool B2VerifyCpuOk(const std::string& b2verify, std::string& why);
 
 // The bundler route (doc/yugen-bundler-first.md), outside every consensus path: yugen_checktransfer and
 // the wallet only.

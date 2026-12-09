@@ -25,3 +25,8 @@ yugen-falcon = { path = "deps/yugen-falcon" }
 
 [profile.release]
 opt-level = 3
+# One codegen unit, whole-program link-time optimisation: the verifiers' field arithmetic lives in
+# other crates, and without LTO part of it stays behind real calls (yugen-proof-b2 VENDOR.md 50).
+# Measured on one Apple M5 core, System B leaf verification: 0.709 s -> 0.116 s from LTO alone.
+lto = "fat"
+codegen-units = 1

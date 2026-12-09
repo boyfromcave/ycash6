@@ -1728,7 +1728,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
         const int yugenHeight = chainparams.GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight;
         if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT && !yugen::HelperAvailable()) {
-            return InitError("The Yugen upgrade needs the verifier helper: set -yugenverifier=<path to yugen-leafverify>");
+            return InitError("The Yugen upgrade needs the verifier helper: set -yugenverifier=<path to yugen-leafverify> (debug.log has the helper's answer; it refuses a CPU without the features of doc/yugen-node.md \"Helper build\")");
         }
         // Review item (5): a bundle's System B proof is verified by b2verify with its plan. Without them
         // the first bundle could never connect, so they are checked here: required off regtest; on
@@ -1744,6 +1744,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError(strprintf("-yugenb2verify: %s is not a file", b2));
             } else if (!fs::is_directory(plan)) {
                 return InitError(strprintf("-yugenbplan: %s is not a directory", plan));
+            }
+            if (!b2.empty()) {
+                std::string why;
+                if (!yugen::B2VerifyCpuOk(b2, why))
+                    return InitError(strprintf("-yugenb2verify: %s cannot run here: %s (doc/yugen-node.md \"Helper build\")", b2, why));
             }
             if (yugen::BundleWorkers() > 0) {
                 if (plan.empty()) return InitError("-yugenbundleworkers needs -yugenbplan=<plan directory>");

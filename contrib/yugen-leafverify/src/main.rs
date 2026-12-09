@@ -610,7 +610,44 @@ fn read_req(p: &str) -> Value {
     }
 }
 
+/// The CPU features the build's binary-field arithmetic is compiled for (`.cargo/config.toml`):
+/// on x86-64 PCLMULQDQ and SSE4.1, on aarch64 Linux AES and PMULL. A CPU without them would stop
+/// on an illegal instruction in the middle of a check; this names the missing feature instead.
+/// Read from the CPU directly, not with `is_x86_feature_detected!`, which answers from the build's
+/// own flags when they enable the feature.
+fn missing_cpu_features() -> Option<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // CPUID leaf 1, ECX: bit 1 PCLMULQDQ, bit 19 SSE4.1.
+        let ecx = std::arch::x86_64::__cpuid(1).ecx;
+        if ecx & (1 << 1) == 0 || ecx & (1 << 19) == 0 {
+            return Some("x86-64 with PCLMULQDQ and SSE4.1 (Intel Westmere 2010, AMD Bulldozer 2011, or later)");
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        extern "C" {
+            fn getauxval(kind: std::os::raw::c_ulong) -> std::os::raw::c_ulong;
+        }
+        const AT_HWCAP: std::os::raw::c_ulong = 16;
+        const HWCAP_AES: std::os::raw::c_ulong = 1 << 3;
+        const HWCAP_PMULL: std::os::raw::c_ulong = 1 << 4;
+        let hwcap = unsafe { getauxval(AT_HWCAP) };
+        if hwcap & HWCAP_AES == 0 || hwcap & HWCAP_PMULL == 0 {
+            return Some("aarch64 with the Cryptographic Extension (AES and PMULL)");
+        }
+    }
+    None
+}
+
 fn main() {
+    // Before anything that could run the field arithmetic.
+    if let Some(need) = missing_cpu_features() {
+        let line = format!("FAIL cpu: this yugen-leafverify needs {need}; this CPU lacks it (doc/yugen-node.md \"Helper build\")");
+        eprintln!("{line}");
+        println!("{line}");
+        exit(EXIT_FAIL);
+    }
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(|s| s.as_str()) {
         Some("verify") if args.len() == 3 => {
