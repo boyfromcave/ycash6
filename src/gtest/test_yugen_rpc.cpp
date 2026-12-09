@@ -25,6 +25,7 @@
 #include "version.h"
 
 #include <fstream>
+#include <sys/stat.h>
 #include <univalue.h>
 
 static YugenTxContext Context(const UniValue& c)
@@ -106,6 +107,11 @@ TEST(YugenRpc, CheckTransferFile) {
     EXPECT_NE(msg(req("t1.bin", sha)).find("-yugencheckdir is not set"), std::string::npos);
     mapArgs["-yugencheckdir"] = dir.string();
     EXPECT_EQ(msg(req("t1.bin", sha)), "malformed: not a Yugen leaf transaction");   // read, hashed and decoded
+    std::string upper = sha;
+    for (char& c : upper) c = toupper(c);
+    EXPECT_EQ(msg(req("t1.bin", upper)), "malformed: not a Yugen leaf transaction");
+    mkfifo((dir / "fifo.bin").string().c_str(), 0600);
+    EXPECT_NE(msg(req("fifo.bin", sha)).find("not a regular file"), std::string::npos);   // never blocks
     EXPECT_NE(msg(req("../t1.bin", sha)).find("not a plain file name"), std::string::npos);
     EXPECT_NE(msg(req(".t1", sha)).find("not a plain file name"), std::string::npos);
     EXPECT_NE(msg(req("missing.bin", sha)).find("cannot open"), std::string::npos);

@@ -305,8 +305,8 @@ yugen-bundler `docs/admit-first.md`; the node side:
   and both proofs as raw bytes after it (`serve`'s `verifybin`, `PoolVerifyBin`); a worker that answers a failure
   after raw bytes is restarted. A caller on the same host may pass `{"txfile": name, "sha256": hex}` instead of
   `"tx"`: the serialized transaction in the file `name` directly inside `-yugencheckdir` (a plain name only, opened
-  without following a link, a regular file of at most a transaction's size, read once and hashed; any mismatch is
-  a `malformed` refusal, never a pass). The hex `"tx"` form is unchanged. For a bundler to use it: share a
+  without following a symbolic link or blocking, a regular file of at most a transaction's size, read once and hashed; any mismatch is
+  a `malformed` refusal, never a pass). The file must hold exactly one transaction (no trailing bytes) and `sha256` is its lowercase or uppercase hex digest. The hex `"tx"` form is unchanged. For a bundler to use it: share a
   directory with the node (the same host or a shared volume), write each submitted transaction's bytes there once
   (for example as `<sha256>.bin`, written to a temporary name and renamed), call `"cheap"` and then `"proofs"`
   with `txfile`/`sha256` instead of `tx`, and delete the file after the `"proofs"` answer.

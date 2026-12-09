@@ -530,13 +530,14 @@ const BIN_MAX: usize = 64 << 20;
 /// proof_a, proof_b]}`: None for any other line; Err when the counts are missing or too large.
 fn bin_lens(line: &str) -> Option<Result<[usize; 4], String>> {
     if !line.contains("\"verifybin\"") { return None }
-    let msg: Value = match serde_json::from_str(line) { Ok(v) => v, Err(_) => return Some(Err("request unreadable".into())) };
+    // Not JSON: an ordinary line (serve_one answers "FAIL request unreadable" and serving goes on).
+    let Ok(msg) = serde_json::from_str::<Value>(line) else { return None };
     if msg["cmd"].as_str() != Some("verifybin") { return None }
     let l = msg["lens"].as_array().filter(|a| a.len() == 4);
     let Some(l) = l else { return Some(Err("verifybin: lens".into())) };
     let mut lens = [0usize; 4];
     for (i, x) in l.iter().enumerate() {
-        match x.as_u64() { Some(n) if (n as usize) <= BIN_MAX => lens[i] = n as usize, _ => return Some(Err("verifybin: lens".into())) }
+        match x.as_u64() { Some(n) if n <= BIN_MAX as u64 => lens[i] = n as usize, _ => return Some(Err("verifybin: lens".into())) }
     }
     if lens.iter().sum::<usize>() > BIN_MAX { return Some(Err("verifybin: too long".into())) }
     Some(Ok(lens))
