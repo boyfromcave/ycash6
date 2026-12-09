@@ -61,7 +61,7 @@ Every source is a public URL at an exact commit:
 | Yugen specification and `yugen-ref` | `contrib/yugen-*/PINS` | `https://github.com/boyfromcave/yugen-spec.git` @ `4166114c6131` (0.6.0) |
 | Falcon | same | `https://github.com/boyfromcave/yugen-falcon.git` @ `874438b9f6c1` |
 | proof system A | same | `https://github.com/boyfromcave/yugen-proof-a.git` @ `bbe5c5f6441a` |
-| proof system B2 | same | `https://github.com/boyfromcave/yugen-proof-b2.git` @ `3e7a5d061285` |
+| proof system B2 | same | `https://github.com/boyfromcave/yugen-proof-b2.git` @ `468a6c3b0dba` |
 | wallet (yew, `upgrade/yugen`) | `contrib/yugen-sendbuild/PINS` | `https://github.com/boyfromcave/yew.git` @ the commit on the `clones/yew` line of that file (the one place it is set) |
 
 When the librustzcash6 commit moves, change it in all three files together.
