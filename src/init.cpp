@@ -11,6 +11,7 @@
 
 #include "init.h"
 #include "yugen/state.h"
+#include "yugen/verifypool.h"
 #ifdef ENABLE_WALLET
 #include "wallet/yugenaccount.h"
 #endif
@@ -564,6 +565,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenleafwait=<n>", strprintf("Yugen: seconds a leaf transfer waits in the pool before a block template takes it, so that a bundler's bundle carrying it is mined instead; deposits never wait (mining policy; default: %d, 0: no wait)", yugen::DEFAULT_LEAF_WAIT));
         strUsage += HelpMessageOpt("-yugenleafpoolbytes=<n>", strprintf("Yugen: bytes of leaf transactions (transfers and deposits, about 1.41 MB each; bundles are not counted) the mempool holds at most; a leaf over it is refused for capacity, not as invalid, and is taken if it arrives again (another peer, the sender's resend) once there is room (mempool policy; default: %d, 0: no cap)", yugen::DEFAULT_LEAF_POOL_BYTES));
         strUsage += HelpMessageOpt("-yugenb2verify=<path>", "Yugen: System B's root verifier binary (yugen-proof-b2 b2verify), for bundles");
+        strUsage += HelpMessageOpt("-yugenbundleworkers=<n>", strprintf("Yugen: persistent bundle verifiers (yugen-leafverify serve --bplan), each holding System B's root verifier with -yugenbplan loaded once (~9.6 GB each), instead of a helper and a b2verify run per bundle check; 0 runs them per check (default: %d)", yugen::DEFAULT_BUNDLE_WORKERS));
         strUsage += HelpMessageOpt("-yugenbplan=<dir>", "Yugen: System B's verifying plan directory (recbench vplan), for bundles");
         strUsage += HelpMessageOpt("-yugentestvaluecap=<zat>[,<height>:<zat>...]", "Yugen, regtest only, TEST ONLY: the pool cap schedule of the deposit rules (S3, the leaf deposit): the cap from activation, then (height, cap) raises, in zatoshi");
         strUsage += HelpMessageOpt("-yugenteststubproofs", "Yugen, regtest only, TEST ONLY: bundle proofs are stubs that bind the statement and nothing else");
@@ -1735,6 +1737,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError(strprintf("-yugenb2verify: %s is not a file", b2));
             } else if (!fs::is_directory(plan)) {
                 return InitError(strprintf("-yugenbplan: %s is not a directory", plan));
+            }
+            if (yugen::BundleWorkers() > 0) {
+                if (plan.empty()) return InitError("-yugenbundleworkers needs -yugenbplan=<plan directory>");
             }
         }
         if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT && yugenHeight % yugen::ANCHOR_GRID != 0) {

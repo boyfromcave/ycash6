@@ -788,6 +788,18 @@ file).
 - Item 5: with a Yugen height, `-yugenb2verify` and `-yugenbplan` are required at startup (a file
   and a directory); on regtest they may both be left out (leaf-only suites, stub bundle proofs), with
   a warning in the log.
+- Bundle workers (`-yugenbundleworkers=<n>`, default 0, at most 8): each a `yugen-leafverify serve
+  --bplan <-yugenbplan>` that loads System B's root verifier once (about 9.6 GB, the plan load
+  `b2verify root` repeats on every call) and answers `bundle` requests with the line the one-shot
+  `yugen-leafverify bundle` prints. The node maps that line exactly as it maps the one-shot output;
+  the request, the cache (`g_bundleOk`), the timeouts and where the check runs (under `cs_main`) are
+  unchanged. A check waits for a free worker up to its timeout; a worker that dies, times out or
+  never says READY (no plan) is a failure (`HELPER_NOT_RUN` or a timeout where it never ran), never a
+  pass, and is restarted on its next use. A worker starts on first use (its plan load counts against that check's timeout, as the one-shot's does). With 0, a bundle check
+  runs the helper, and the helper b2verify, per check as before. The served verifier is the
+  `yugen-proof-b2` library the helper pins (`contrib/yugen-leafverify/PINS`), called as `b2verify root
+  <plan> 2 0 <t|t0> <inout> <proof> <bstmt>` calls it; `-yugenb2verify` is still required and is
+  what the one-shot path runs.
 - Item 6: `YugenRelayDepth` answers 0 at once for a transaction that is neither Yugen nor has a Yugen
   ancestor in the pool (a set kept at admission) and walks at most 100 ancestors otherwise.
 - Lows: `bad-yugen-leaf-weight` is a verdict when the excess is in committed bytes; bytes after

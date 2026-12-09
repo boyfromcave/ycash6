@@ -4,6 +4,7 @@
 
 #include "yugen/state.h"
 #include "yugen/spawn.h"
+#include "yugen/verifypool.h"
 
 #include "chain.h"
 #include "chainparams.h"
@@ -129,6 +130,18 @@ static fs::path TmpDir()
     return d;
 }
 
+// Round 3: at connect time a leaf proof check (and the registry root) gets the timeout it already
+// gets as a mempool candidate (at least 120 s, at most -yugenverifytimeout), since relay depends on
+// it anyway; a bundle (System B root verification) and the note-tree root keep the full timeout.
+static int64_t HelperTimeout(const std::string& cmd)
+{
+    int64_t timeout = GetArg("-yugenverifytimeout", 600);
+    if (g_timeoutOverride > 0) timeout = g_timeoutOverride;
+    else if (cmd == "verify" || cmd == "regroot")
+        timeout = std::min(timeout, std::max<int64_t>(GetArg("-yugenmempoolverifytimeout", DEFAULT_MEMPOOL_VERIFY_TIMEOUT), 120));
+    return timeout;
+}
+
 // Runs the helper without a shell (fork/execv), reading stdout with a deadline of
 // -yugenverifytimeout seconds (default 600; a System B root verification loads ~9.6 GB of
 // verifying systems), -yugenmempoolverifytimeout for a mempool candidate. Exit 0 = OK; exit 10
@@ -164,14 +177,7 @@ static HelperResult RunHelper(const std::vector<std::string>& args)
         _exit(127);
     }
     close(fd[1]);
-    // Round 3: at connect time a leaf proof check (and the registry root) gets the timeout it already
-    // gets as a mempool candidate (at least 120 s, at most -yugenverifytimeout), since relay depends on
-    // it anyway; a bundle (System B root verification) and the note-tree root keep the full timeout.
-    int64_t timeout = GetArg("-yugenverifytimeout", 600);
-    if (g_timeoutOverride > 0) timeout = g_timeoutOverride;
-    else if (!args.empty() && (args[0] == "verify" || args[0] == "regroot"))
-        timeout = std::min(timeout, std::max<int64_t>(GetArg("-yugenmempoolverifytimeout", DEFAULT_MEMPOOL_VERIFY_TIMEOUT), 120));
-    const int64_t deadline = GetTimeMillis() + 1000 * timeout;
+    const int64_t deadline = GetTimeMillis() + 1000 * HelperTimeout(args.empty() ? "" : args[0]);
     bool timedOut = false;
     char buf[4096];
     for (;;) {
@@ -936,18 +942,32 @@ static HelperResult BundleHelper(const CTransaction& tx, const std::vector<std::
         HexStr(tx.yugen.transfer), HexStr(proofs[0]), HexStr(proofs[1]), CurrentEpochBranchId(h, consensus),
         NetworkByte(params), h, ActivationHeight(params), StubProofs() ? "true" : "false", applied.empty() ? "true" : "false",
         GetArg("-yugenb2verify", ""), GetArg("-yugenbplan", ""), applied.empty() ? "" : ",\"applied\":[" + mask + "]");
-    fs::path p = TmpDir() / (key.GetHex() + ".json");
-    {
-        std::ofstream o(p.string());
-        if (!(o << doc).flush()) {
-            boost::system::error_code ec;
-            fs::remove(p, ec);
-            return {HelperResult::FAIL, std::string(HELPER_NOT_RUN) + "temp file write failed", "", false, HelperResult::NOT_RUN};
-        }
-    }
     int64_t t0 = GetTimeMillis();
-    auto hr = RunHelper({"bundle", p.string()});
-    fs::remove(p);
+    HelperResult hr;
+    if (BundleWorkers() > 0) {
+        // -yugenbundleworkers: the same request and the same answer line on a persistent worker that
+        // holds System B's root verifier, instead of a helper and a b2verify (plan reload) per check.
+        // The line is mapped as the one-shot's output is below; only the process model differs.
+        const PoolAnswer a = PoolBundle(doc, HelperTimeout("bundle"));
+        hr.line = a.line;
+        hr.all = a.line;
+        hr.kind = a.kind == PoolAnswer::OK ? HelperResult::OK : a.kind == PoolAnswer::REJECT ? HelperResult::REJECT : HelperResult::FAIL;
+        if (a.fault == PoolAnswer::NOT_RUN) { hr.fault = HelperResult::NOT_RUN; if (hr.line.rfind(HELPER_NOT_RUN, 0) != 0) hr.line = std::string(HELPER_NOT_RUN) + hr.line; }
+        if (a.fault == PoolAnswer::TIMEOUT) hr.fault = HelperResult::TIMEOUT;
+        if (hr.kind != HelperResult::OK) LogPrint("yugen", "yugen: bundle worker: %s\n", hr.line.substr(0, 200));
+    } else {
+        fs::path p = TmpDir() / (key.GetHex() + ".json");
+        {
+            std::ofstream o(p.string());
+            if (!(o << doc).flush()) {
+                boost::system::error_code ec;
+                fs::remove(p, ec);
+                return {HelperResult::FAIL, std::string(HELPER_NOT_RUN) + "temp file write failed", "", false, HelperResult::NOT_RUN};
+            }
+        }
+        hr = RunHelper({"bundle", p.string()});
+        fs::remove(p);
+    }
     LogPrint("yugen", "yugen: bundle %s: %s (%d ms)\n", tx.GetHash().ToString(), hr.line.substr(0, 120), GetTimeMillis() - t0);
     if (hr.kind == HelperResult::REJECT) {
         // `REJECT {"proofs_bound":b,"reason":r}`: a verdict on the block only when bound (review H-1).

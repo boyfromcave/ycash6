@@ -8,7 +8,8 @@
 // The persistent verifier pool of yugen_checktransfer's proof checks (doc/yugen-bundler-first.md,
 // "Admit first, verify behind"): -yugencheckworkers processes of `yugen-leafverify serve`, each with
 // the wallet-proof setups built once, one request at a time each. Never used to connect a block or
-// to admit a transaction to the mempool: those keep the one-shot helper (state.cpp RunHelper).
+// to admit a transaction to the mempool: those keep the one-shot helper (state.cpp RunHelper), except
+// a bundle's check, which runs on the bundle workers (PoolBundle) when -yugenbundleworkers is set.
 
 #include <cstdint>
 #include <string>
@@ -18,6 +19,9 @@ namespace yugen {
 struct PoolAnswer {
     enum Kind { OK, REJECT, FAIL, BUSY } kind{FAIL};
     std::string line;    // the helper's answer line (OK: "ACCEPT"; REJECT: "REJECT <reason>"; FAIL: why)
+    // A FAIL that is no verdict on the bytes (PoolBundle): the worker never ran the check (NOT_RUN) or
+    // ran out of time (TIMEOUT), as the one-shot helper's faults (state.cpp HelperResult).
+    enum Fault { NONE, NOT_RUN, TIMEOUT } fault{NONE};
 };
 
 //! Verifies the `verify` request `doc` (the one-shot helper's request JSON) on an idle worker, without
@@ -28,6 +32,20 @@ PoolAnswer PoolVerify(const std::string& doc, int64_t timeoutSeconds);
 //! The configured number of workers (-yugencheckworkers, default DEFAULT_CHECK_WORKERS, 0 disables the pool).
 int PoolWorkers();
 static const int DEFAULT_CHECK_WORKERS = 2;
+
+//! A bundle check (the one-shot helper's `bundle` request JSON) on a persistent bundle worker,
+//! `yugen-leafverify serve --bplan <-yugenbplan>`, which loads System B's root verifier once instead
+//! of running b2verify (and reloading its plan) per check. Waits up to `timeoutSeconds` for a free
+//! worker. The answer line is the one-shot `bundle` output line: OK "ACCEPT <json>", REJECT
+//! "REJECT <json>", anything else FAIL. A worker that times out, dies or answers out of protocol is
+//! killed and restarted on its next use; that check is a FAIL, never a pass or a reject.
+PoolAnswer PoolBundle(const std::string& doc, int64_t timeoutSeconds);
+
+//! The configured number of bundle workers (-yugenbundleworkers, default DEFAULT_BUNDLE_WORKERS);
+//! 0 keeps the one-shot helper (and b2verify) per bundle check.
+int BundleWorkers();
+static const int DEFAULT_BUNDLE_WORKERS = 0;
+
 
 } // namespace yugen
 
