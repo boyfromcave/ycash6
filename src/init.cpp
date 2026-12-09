@@ -1728,7 +1728,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
         const int yugenHeight = chainparams.GetConsensus().vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight;
         if (yugenHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT && !yugen::HelperAvailable()) {
-            return InitError("The Yugen upgrade needs the verifier helper: set -yugenverifier=<path to yugen-leafverify>");
+            return InitError("The Yugen upgrade needs the verifier helper: set -yugenverifier=<path to yugen-leafverify> (debug.log has the helper's answer; it refuses a CPU without the features of doc/yugen-node.md \"Helper build\")");
         }
         // Review item (5): a bundle's System B proof is verified by b2verify with its plan. Without them
         // the first bundle could never connect, so they are checked here: required off regtest; on

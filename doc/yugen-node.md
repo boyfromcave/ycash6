@@ -1221,8 +1221,11 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
   Bulldozer 2011, or later), or aarch64 with the Cryptographic Extension (AWS Graviton, Ampere,
   Apple silicon; not the Raspberry Pi 4). On a CPU without them the helper prints
   `FAIL cpu: ...` (on stdout and stderr) and exits 3 before any check, so ycashd sees a failed
-  helper, never a verdict. `b2verify` is built with the same flags (the release build compiles it inside
-  `contrib/yugen-leafverify/`, the image copies the config next to it).
+  helper, never a verdict. `b2verify` is built with the same target flags (the release build compiles it inside
+  `contrib/yugen-leafverify/`, the image copies the config next to it), with its own manifest's thin
+  LTO, and refuses a CPU without them the same way. ycashd's start-up error then names the helper
+  and debug.log has its `FAIL cpu` line. `CARGO_ENCODED_RUSTFLAGS` is unset like `RUSTFLAGS`, since
+  either would silently replace these flags.
 - Tests: `qa/rpc-tests/test_framework/yugen_util.py` points every Yugen test at `src/<helper>`;
   `YUGEN_LEAFVERIFY`, `YUGEN_SENDBUILD` and `YEWD_YUGEN` still override.
 - Spend matrix: `qa/yugen/run-spend-matrix.sh <1-4>` runs one part of `spend_matrix.py` (optionally

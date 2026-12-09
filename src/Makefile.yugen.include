@@ -23,7 +23,7 @@ YUGEN_CARGO_OPTS += --offline
 endif
 # Clear what the ycashd Rust build or the caller's shell sets, so each helper builds with its own
 # toolchain file and into YUGEN_TARGET_DIR (a global CARGO_TARGET_DIR would otherwise hide it).
-YUGEN_ENV = env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET
+YUGEN_ENV = env -u RUSTC -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET
 YUGEN_SENDBUILD_WALLET = $(YUGEN_CONTRIB)/yugen-sendbuild/deps/clones/yew/yewd/yugen
 
 YUGEN_HELPER_BINS = yugen-leafverify$(EXEEXT) yugen-sendbuild$(EXEEXT) yewd-yugen$(EXEEXT)

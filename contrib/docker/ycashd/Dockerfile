@@ -51,7 +51,7 @@ RUN --mount=type=cache,id=ycash6-depends-built,target=/src/depends/built \
    && [ "$(git -C "$d" rev-parse HEAD)" = "$want" ] \
    && rm -rf /tmp/b2 && cp -a "$d" /tmp/b2 \
    && mkdir -p /tmp/b2/.cargo && cp contrib/yugen-leafverify/.cargo/config.toml /tmp/b2/.cargo/config.toml \
-   && (cd /tmp/b2 && env -u RUSTC -u RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
+   && (cd /tmp/b2 && env -u RUSTC -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u RUSTUP_TOOLCHAIN -u CARGO_TARGET_DIR \
         cargo build --release --locked --features cat1t,blake3 --bin b2verify --target-dir target) \
    && cp /tmp/b2/target/release/b2verify /out/; \
    fi \

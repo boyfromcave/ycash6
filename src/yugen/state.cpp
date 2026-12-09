@@ -243,7 +243,8 @@ static std::string RegRoot()
 {
     if (!g_regRoot) {
         auto hr = RunHelper({"regroot"});
-        if (hr.kind != HelperResult::OK || hr.line.size() != 96) throw std::runtime_error("yugen: regroot helper failed");
+        // The helper's own line (e.g. "FAIL cpu: ...") goes into the error, so the operator sees why.
+        if (hr.kind != HelperResult::OK || hr.line.size() != 96) throw std::runtime_error("yugen: regroot helper failed: " + hr.line.substr(0, 300));
         g_regRoot = hr.line;
     }
     return *g_regRoot;
@@ -251,7 +252,7 @@ static std::string RegRoot()
 
 bool HelperAvailable()
 {
-    try { RegRoot(); return true; } catch (const std::exception&) { return false; }
+    try { RegRoot(); return true; } catch (const std::exception& e) { LogPrintf("%s\n", e.what()); return false; }
 }
 
 static int ActivationHeight(const CChainParams& params)
