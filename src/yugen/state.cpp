@@ -260,7 +260,7 @@ bool B2VerifyCpuOk(const std::string& b2verify, std::string& why)
     // "Helper build"). A b2verify without the subcommand (an older build) prints its usage and fails too.
     auto hr = RunHelperAt(b2verify, {"cpu"});
     if (hr.kind == HelperResult::OK && hr.line == "OK") return true;
-    why = hr.line.substr(0, 300);
+    why = hr.line.empty() ? "no answer to 'cpu' (a b2verify older than yugen-proof-b2 15a6d68?)" : hr.line.substr(0, 300);
     return false;
 }
 
