@@ -301,6 +301,15 @@ yugen-bundler `docs/admit-first.md`; the node side:
   (`LeafProofRequestDoc`) and never by `"cheap"`. A `"cheap"`/`"proofs"`
   result enters no cache (`g_verified`, `g_refused`), the mempool or a block. Block connection and mempool
   admission keep the one-shot helper: switching them to the pool is a separate decision.
+- No hex on the node's own hops: `"proofs"` hands the worker the request's fields as a line and the transfer, vout
+  and both proofs as raw bytes after it (`serve`'s `verifybin`, `PoolVerifyBin`); a worker that answers a failure
+  after raw bytes is restarted. A caller on the same host may pass `{"txfile": name, "sha256": hex}` instead of
+  `"tx"`: the serialized transaction in the file `name` directly inside `-yugencheckdir` (a plain name only, opened
+  without following a link, a regular file of at most a transaction's size, read once and hashed; any mismatch is
+  a `malformed` refusal, never a pass). The hex `"tx"` form is unchanged. For a bundler to use it: share a
+  directory with the node (the same host or a shared volume), write each submitted transaction's bytes there once
+  (for example as `<sha256>.bin`, written to a temporary name and renamed), call `"cheap"` and then `"proofs"`
+  with `txfile`/`sha256` instead of `tx`, and delete the file after the `"proofs"` answer.
 - `-rpcthreads` (default 4) bounds how many calls run at once; a bundler using N proof workers wants
   `-rpcthreads` of at least N + 2.
 
@@ -316,4 +325,6 @@ So one check costs ~0.7 core-seconds and does not shrink with more workers: 20 c
 this speed for the workers alone, beside the node, the bundler and its own verifiers. A worker uses one core;
 workers beyond the host's physical cores only queue. A bundle check held cs_main for its whole length in
 `submitbundle` before `-yugenbundleworkers` (~17 s with the one-shot b2verify), and `"proofs"` needs cs_main for
-its cheap checks: set `-yugenbundleworkers` on a bundler's node.
+its cheap checks: set `-yugenbundleworkers` on a bundler's node. The hex hops cost little beside the proofs: parsing a
+1.41 MB transfer's JSON-RPC body and its hex ~8.5 ms a call (two calls a transfer), formatting the worker's request
+~8 ms and parsing it in the worker ~5 ms; ~35 ms of a ~0.7 s check, ~5 %.

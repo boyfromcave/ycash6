@@ -28,6 +28,12 @@
 #endif
 
 #include <map>
+#include "crypto/sha256.h"
+#include "consensus/consensus.h"
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <mutex>
 
 #include <univalue.h>
@@ -385,6 +391,48 @@ static UniValue CheckTransferRefusal(const CValidationState& state)
     return Refusal(state.GetRejectReason(), state.GetDebugMessage());
 }
 
+// yugen_checktransfer's "txfile" (a caller on the same host, doc/yugen-bundler-first.md): the transaction's
+// serialized bytes in a file named `txfile` directly inside -yugencheckdir, whose SHA-256 is `sha256` (hex, as
+// sha256sum prints it). Only a plain name is taken (letters, digits, '.', '_', '-'; not starting with '.'), so no
+// path leaves the directory; the file is opened without following a link, must be a regular file of at most
+// MAX_TX_SIZE_AFTER_SAPLING bytes, and is read once: the bytes checked are the bytes hashed. Any failure is false.
+static bool ReadCheckFile(const UniValue& req, std::vector<unsigned char>& raw, std::string& why)
+{
+    const std::string dir = GetArg("-yugencheckdir", "");
+    if (dir.empty()) { why = "txfile: -yugencheckdir is not set"; return false; }
+    if (!req["txfile"].isStr() || !req["sha256"].isStr()) { why = "txfile: name and sha256"; return false; }
+    const std::string name = req["txfile"].get_str();
+    const std::string want = req["sha256"].get_str();
+    if (name.empty() || name.size() > 128 || name[0] == '.' ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos) {
+        why = "txfile: not a plain file name";
+        return false;
+    }
+    if (want.size() != 64 || !IsHex(want)) { why = "sha256: 64 hex digits"; return false; }
+    const std::string path = dir + "/" + name;
+    const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { why = "txfile: cannot open"; return false; }
+    struct stat st;
+    bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size <= MAX_TX_SIZE_AFTER_SAPLING;
+    if (ok) {
+        raw.resize(st.st_size);
+        size_t off = 0;
+        while (ok && off < raw.size()) {
+            const ssize_t k = read(fd, raw.data() + off, raw.size() - off);
+            if (k < 0 && errno == EINTR) continue;
+            if (k <= 0) ok = false; else off += k;
+        }
+        unsigned char extra;
+        if (ok && read(fd, &extra, 1) != 0) ok = false;   // grew while read: not the file that was hashed
+    }
+    close(fd);
+    if (!ok) { why = "txfile: not a regular file of a transaction's size, or changed while read"; return false; }
+    unsigned char h[CSHA256::OUTPUT_SIZE];
+    CSHA256().Write(raw.data(), raw.size()).Finalize(h);
+    if (HexStr(h, h + sizeof(h)) != want) { why = "txfile: sha256 differs"; return false; }
+    return true;
+}
+
 UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() != 1 || !params[0].isObject())
@@ -403,16 +451,34 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
             "\"checks\" (default \"all\", the check above, one at a time under -yugencheckrate): \"cheap\" runs every check but\n"
             "the two wallet proofs (-yugencheckcheaprate per minute, several at once); \"proofs\" runs the same checks and then\n"
             "the proofs on the persistent verifier pool (-yugencheckworkers processes of `yugen-leafverify serve`), outside\n"
-            "cs_main; -25 \"busy\" when every worker is in use. The result echoes \"checks\".\n");
+            "cs_main; -25 \"busy\" when every worker is in use. The result echoes \"checks\".\n"
+            "A caller on the same host may pass {\"txfile\": name, \"sha256\": hex} instead of \"tx\": the serialized\n"
+            "transaction in the file `name` directly inside -yugencheckdir, with that SHA-256 (no hex on the wire). A file\n"
+            "that is missing, outside the directory, a link, or does not match sha256 is refused (\"malformed\").\n");
     const UniValue& req = params[0];
-    if (!req["tx"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "tx: hex");
+    const bool fromFile = req.exists("txfile");
+    if (fromFile == req.exists("tx")) throw JSONRPCError(RPC_INVALID_PARAMETER, "tx: hex, or txfile and sha256");
+    if (!fromFile && !req["tx"].isStr()) throw JSONRPCError(RPC_INVALID_PARAMETER, "tx: hex");
     const std::string route = req["route"].isStr() ? req["route"].get_str() : "";
     if (route != "leaf" && route != "deposit") throw JSONRPCError(RPC_INVALID_PARAMETER, "route: \"leaf\" or \"deposit\"");
     CTransaction tx;
-    try {
-        DecodeHexTx(tx, req["tx"].get_str());
-    } catch (const std::exception&) {
-        throw Refusal("TX decode failed");
+    if (fromFile) {
+        std::vector<unsigned char> raw;
+        std::string why;
+        if (!ReadCheckFile(req, raw, why)) throw Refusal("TX decode failed", why);
+        try {
+            CDataStream ss(raw, SER_NETWORK, PROTOCOL_VERSION);
+            ss >> tx;
+            if (!ss.empty()) throw std::runtime_error("trailing bytes");
+        } catch (const std::exception&) {
+            throw Refusal("TX decode failed");
+        }
+    } else {
+        try {
+            DecodeHexTx(tx, req["tx"].get_str());
+        } catch (const std::exception&) {
+            throw Refusal("TX decode failed");
+        }
     }
     const auto t = tx.GetYugenTransfer();
     if (!tx.IsYugen() || tx.IsYugenBundle() || !t) throw Refusal("not a Yugen leaf transaction");
@@ -505,10 +571,14 @@ UniValue yugen_checktransfer(const UniValue& params, bool fHelp)
         if (!yugen::CheckMempoolTx(tx, mempool, chainparams, state)) throw CheckTransferRefusal(state);
     }   // cs_main
     if (checks == "proofs") {
-        // The request (about 2.8 MB of hex) is formatted here, after cs_main is released.
-        const std::string doc = proofRequest ? yugen::LeafProofRequestDoc(*proofRequest, tx) : "";
-        if (doc.empty()) throw Refusal("yugen-verifier-failed", "no proof request");
-        const auto a = yugen::PoolVerify(doc, GetArg("-yugenmempoolverifytimeout", 120));
+        // After cs_main is released, and without hex: the request's fields as a line, its four byte fields raw
+        // after it (the worker's `verifybin`), from the very transaction checked above.
+        if (!proofRequest || proofRequest->txid != tx.GetHash()) throw Refusal("yugen-verifier-failed", "no proof request");
+        CDataStream voutStream(SER_NETWORK, PROTOCOL_VERSION);
+        voutStream << tx.vout;
+        const std::vector<unsigned char> vout(voutStream.begin(), voutStream.end());
+        const auto a = yugen::PoolVerifyBin(yugen::LeafProofRequestHead(*proofRequest), tx.yugen.transfer, vout, tx.yugen.proofA,
+                                            tx.yugen.proofB, GetArg("-yugenmempoolverifytimeout", 120));
         if (a.kind == yugen::PoolAnswer::BUSY) throw JSONRPCError(RPC_VERIFY_ERROR, "busy");   // -25
         if (a.kind == yugen::PoolAnswer::REJECT) throw Refusal("bad-yugen-proof", a.line.substr(0, 200));
         if (a.kind != yugen::PoolAnswer::OK) throw Refusal("yugen-verifier-failed", a.line.substr(0, 200));

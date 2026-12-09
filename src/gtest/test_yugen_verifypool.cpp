@@ -9,7 +9,10 @@
 #include "fs.h"
 #include "util/system.h"
 #include "util/time.h"
+#include "util/strencodings.h"
 #include "yugen/verifypool.h"
+
+#include <univalue.h>
 
 #include <cstdlib>
 #include <fstream>
@@ -128,6 +131,58 @@ TEST(YugenVerifyPool, RealHelper)
     EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line;
     std::cout << "warm pool check: " << GetTimeMillis() - t0 << " ms" << std::endl;
     a = yugen::PoolVerify(slurp(bad), 120);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT) << a.line;
+    mapArgs.erase("-yugenverifier");
+    mapArgs.erase("-yugencheckworkers");
+}
+
+// PoolVerifyBin: the same request with its byte fields raw after the line (`verifybin`). A FAIL after raw bytes
+// restarts the worker (a helper without `verifybin` would read the bytes as lines).
+TEST(YugenVerifyPool, BinaryFailRestartsWorker)
+{
+    FakeServe f;
+    mapArgs["-yugencheckworkers"] = "1";
+    yugen::PoolVerify("{\"x\":\"slow\"}", 0);   // a worker left by another test ends (a timeout kills it)
+    const int starts = f.Starts();
+    const std::vector<unsigned char> t{0x00}, v{0x00}, pa{'\n', 'x', '\n'}, pb{0xbb};
+    auto a = yugen::PoolVerifyBin("{\"x\":\"odd\"}", t, v, pa, pb, 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::FAIL);
+    a = yugen::PoolVerify("{\"x\":\"good\"}", 10);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK);
+    EXPECT_EQ(f.Starts(), starts + 2);
+    EXPECT_EQ(yugen::PoolVerifyBin("{\"x\":\n1}", t, v, pa, pb, 10).kind, yugen::PoolAnswer::FAIL);   // never sent
+    yugen::PoolVerify("{\"x\":\"slow\"}", 0);   // ends this test's worker
+}
+
+// The real helper's `verifybin` (YUGEN_LEAFVERIFY, YUGEN_POOL_ACCEPT, YUGEN_POOL_REJECT as RealHelper): the same
+// verdicts as `verify` on the same requests.
+TEST(YugenVerifyPool, RealHelperBinary)
+{
+    const char* h = std::getenv("YUGEN_LEAFVERIFY");
+    const char* ok = std::getenv("YUGEN_POOL_ACCEPT");
+    const char* bad = std::getenv("YUGEN_POOL_REJECT");
+    if (!h || !ok || !bad) GTEST_SKIP() << "YUGEN_LEAFVERIFY, YUGEN_POOL_ACCEPT, YUGEN_POOL_REJECT not set";
+    mapArgs["-yugenverifier"] = h;
+    mapArgs["-yugencheckworkers"] = "1";
+    yugen::PoolVerify("{}", 0);   // a worker left by another test ends (a timeout kills it)
+    auto run = [](const char* p) {
+        std::ifstream i(p);
+        std::stringstream s;
+        s << i.rdbuf();
+        UniValue req;
+        EXPECT_TRUE(req.read(s.str()));
+        std::vector<std::vector<unsigned char>> raw;
+        UniValue head(UniValue::VOBJ);
+        for (const auto& k : req.getKeys()) {
+            if (k == "transfer" || k == "vout" || k == "proof_a" || k == "proof_b") continue;
+            head.pushKV(k, req[k]);
+        }
+        for (const char* k : {"transfer", "vout", "proof_a", "proof_b"}) raw.push_back(ParseHex(req[k].get_str()));
+        return yugen::PoolVerifyBin(head.write(), raw[0], raw[1], raw[2], raw[3], 120);
+    };
+    auto a = run(ok);
+    EXPECT_EQ(a.kind, yugen::PoolAnswer::OK) << a.line;
+    a = run(bad);
     EXPECT_EQ(a.kind, yugen::PoolAnswer::REJECT) << a.line;
     mapArgs.erase("-yugenverifier");
     mapArgs.erase("-yugencheckworkers");
