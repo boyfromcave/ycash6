@@ -264,6 +264,14 @@ static int NetworkByte(const CChainParams& params)
     return params.NetworkIDString() == CBaseChainParams::MAIN ? 0 : params.NetworkIDString() == CBaseChainParams::REGTEST ? 2 : 1;
 }
 
+std::string LeafProofRequestHead(const LeafProofRequest& r)
+{
+    return strprintf(
+        "{\"branch_id\":%u,\"network\":%d,\"anchor_height\":%d,\"anchor_root\":\"%s\",\"anchor_block_hash\":\"%s\","
+        "\"reg_root\":\"%s\",\"auth_mode\":0}",
+        r.branchId, r.network, r.anchorHeight, HexRoot(r.anchorRoot), HexStr(r.anchorHash.begin(), r.anchorHash.end()), r.regRoot);
+}
+
 // yugen_checktransfer's "cheap" and "proofs" modes (LeafProofDeferScope): the context of the request
 // VerifyProofs would send, kept instead of running the helper; under cs_main.
 static std::optional<LeafProofRequest>* g_deferReq = nullptr;
