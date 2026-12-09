@@ -150,10 +150,14 @@ static int64_t HelperTimeout(const std::string& cmd)
 // of this node, never a verdict: reviews H-1, H-2, M-2). A FAIL where the helper never ran on the
 // input (a pipe, fork or exec failure) says HELPER_NOT_RUN. It runs under cs_main, as all block
 // validation here does.
-static HelperResult RunHelper(const std::vector<std::string>& args)
+static HelperResult RunHelperAt(const std::string& bin, const std::vector<std::string>& args);
+static HelperResult RunHelper(const std::vector<std::string>& args) { return RunHelperAt(Helper(), args); }
+
+// RunHelper for another binary (b2verify's start-up probe).
+static HelperResult RunHelperAt(const std::string& bin, const std::vector<std::string>& args)
 {
     HelperResult r;
-    std::vector<std::string> argv{Helper()};
+    std::vector<std::string> argv{bin};
     argv.insert(argv.end(), args.begin(), args.end());
     std::vector<char*> cargv;
     for (auto& a : argv) cargv.push_back(const_cast<char*>(a.c_str()));
@@ -248,6 +252,16 @@ static std::string RegRoot()
         g_regRoot = hr.line;
     }
     return *g_regRoot;
+}
+
+bool B2VerifyCpuOk(const std::string& b2verify, std::string& why)
+{
+    // `b2verify cpu`: OK when this CPU has the features the build was compiled for (doc/yugen-node.md
+    // "Helper build"). A b2verify without the subcommand (an older build) prints its usage and fails too.
+    auto hr = RunHelperAt(b2verify, {"cpu"});
+    if (hr.kind == HelperResult::OK && hr.line == "OK") return true;
+    why = hr.line.substr(0, 300);
+    return false;
 }
 
 bool HelperAvailable()
