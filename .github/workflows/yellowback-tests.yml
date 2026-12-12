@@ -1326,7 +1326,8 @@ jobs:
           if [ -n "$release" ]; then
             other=upgrade/vault
             if git ls-remote --exit-code --tags "$url" "refs/tags/vault-params/$release" >/dev/null; then other=vault-params/$release src=refs/tags; fi
-          elif [ "$REF" = upgrade/yugen ]; then
+          elif [ "$REF" = upgrade/yugen ] || [ "$REF" = upgrade/pqready ]; then
+            # upgrade/pqready is cut from upgrade/yugen and is routed as it is (never to a record branch).
             # decision Y-18: ycash-dd never carries Yugen; the Yugen line compares with its upgrade/vault
             # (qa/yellowback-audit.sh reverts qa/yugen/cross-line-delta.patch first). Never a record branch.
             other=upgrade/vault
