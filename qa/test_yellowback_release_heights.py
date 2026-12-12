@@ -51,6 +51,8 @@ def klass(cls, height, extra="", proto=270200):
     return """class %s : public CChainParams {
 public:
     %s() {
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
@@ -64,10 +66,12 @@ static %s %s;
 
 
 UPGRADES_H = """static const uint32_t SLOW_SHADOW_BRANCH_ID = 0x57a24d5d;
+static const uint32_t SLOW_PQREADY_BRANCH_ID = 0xca64035f;
 static const uint32_t SLOW_VAULT_BRANCH_ID = 0xe1f1cc08;
 static const uint32_t LEGACY_SHADOW_BRANCH_ID = 0x35706728;
 """
 UPGRADES_CPP = """    { .nBranchId = SLOW_SHADOW_BRANCH_ID, .strName = "Shadow", },
+    { .nBranchId = 0x50515231, .strName = "PQReady", },
     { .nBranchId = 0x6d5b7a31, .strName = "Vault", },
 """
 
@@ -89,6 +93,8 @@ protected:
 class CTestNetFastParams : public CTestNetParams {
 public:
     CTestNetFastParams() {
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
@@ -100,9 +106,10 @@ protected:
         SetShadowSplitHeight(TESTNET_SHADOW_SPLIT_HEIGHT);
     }
 };
-""" % (fast_ydf, split, "" if split == NO else SPLIT_HASH, proto, fast)
+""" % (fast_ydf, split, "" if split == NO else SPLIT_HASH, proto, fast, fast)
     for cls, height, extra in (("CTestNetSlowParams", slow,
                                 "        consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nBranchId = SLOW_SHADOW_BRANCH_ID;\n"
+                                "        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nBranchId = SLOW_PQREADY_BRANCH_ID;\n"
                                 "        consensus.vUpgrades[Consensus::UPGRADE_VAULT].nBranchId = SLOW_VAULT_BRANCH_ID;\n"),
                                ("CTestNetLegacyParams", NO,
                                 "        consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nBranchId = LEGACY_SHADOW_BRANCH_ID;\n")):
