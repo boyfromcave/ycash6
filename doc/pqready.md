@@ -37,6 +37,13 @@ max(PQREADY height, `pqFalconHeight`), with or without a Vault height.
 `GetVaultScriptFlags(height)` returns the union for the height, so code that asks it needs no change.
 A hand-built flag set that stands for "Vault active" must name all four.
 
+The helper composes the two parts independently: the PQREADY bits from PQREADY's height, the Vault
+bits from Vault's. In every schedule a node accepts the Vault bits never appear without
+`SCRIPT_VERIFY_PQ`. Were Vault ever active without PQREADY (start-up refuses it, below), CSV and the
+set opcodes would stay in step with the other Vault rules (BIP68, the vault state), which read the
+Vault height directly, and only `OP_CHECKPQSIG` would be refused. Code that means "Vault is active"
+tests `SCRIPT_VERIFY_VAULT`, not a non-zero result.
+
 ## Schedules
 
 Checked at start-up on every network (`src/init.cpp`):
@@ -59,6 +66,16 @@ epoch of their own under `50515231`. A signature made for one epoch is refused i
 a transaction's expiry below the next activation and the mempool refuses a transaction within three
 blocks of its expiry.
 
+**A vault-shaped output before Vault.** An output with the V template's bytes created in the PQREADY
+epoch is a plain script there, as before Vault on any chain: no template rule and no set state apply.
+Its OWNER branch (`OP_CHECKLOCKTIMEVERIFY`, `OP_CHECKPQSIG`) spends with the owner's signature for
+the PQREADY branch ID, which it could not before the split, and its APP branch
+(`OP_CHECKLOCKTIMEVERIFY` alone) spends with no signature at all, as it always could before Vault;
+UNLOCK and OWNER-RELEASED are bad opcodes (0xc0, 0xc1). From the Vault block every branch of such an
+output is refused, in the mempool and in a block, with `bad-txns-vault-preactivation` (the
+activation floor, `src/vault/state.cpp`): what was not spent in the PQREADY epoch stays unspent.
+Nothing is to be locked in a vault before Vault is active. `pqready_vault_reorg.py` asserts all of it.
+
 ## Regtest
 
     -nuparams=50515231:<h>                          PQREADY alone
@@ -80,6 +97,59 @@ name, `bad-vault-tx-version-group-id`.
 ## Tests
 
 `qa/rpc-tests/pqready_same_height.py`, `qa/rpc-tests/pqready_then_vault.py` (`--gap=10`, `--gap=1`),
-`qa/rpc-tests/vault_pq_reorg.py --pqready-only`; gtest `PQReadyUpgrade.*`; `pq_script_tests`
+`qa/rpc-tests/vault_pq_reorg.py --pqready-only`, `qa/rpc-tests/pqready_vault_reorg.py` (reorgs across
+both boundaries, the vault-shaped output, `-reindex`), `qa/rpc-tests/pqready_mixed.py` (one chain
+shared with a koganyd; needs `KOGANY_BIN`); Rust `history::tests::pqready_takes_the_v1_arm`; gtest `PQReadyUpgrade.*`; `pq_script_tests`
 (`pqready_flags_by_height`, `pq_v5_invalid_from_pqready`), `pq_channel_tests`
 (`pq_standardness_from_pqready`), `vault_policy_tests` (`templates_not_standard_at_pqready_only`).
+
+Not tested: the start-up refusal of a compiled schedule with a Vault height and no PQREADY height
+(regtest cannot reach it: `-nuparams` implies PQREADY), and a sync of the fast testnet through
+510,400 and 513,488 with this binary.
+
+## Follow with ycash-dd
+
+The slot is a shared change (the shared-defect rule): ycash-dd takes it in one change set with the
+items below, which are left as they are here until then.
+
+Comments on the module's Falcon mirror that the split made inexact. The code is safe (every reader
+of the mirror is module policy that acts from Vault, and below Vault the mirror is the later,
+stricter height); the files are cross-line shims whose hashes are pinned, so the text moves on both
+lines at once:
+
+- `src/yellowback/index.h`, the comment on `PQFalconHeightOf`: says the mirror equals
+  `::IsPQFalconActive` "at every h".
+- `src/yellowback/index.cpp`, the comment in `PQFalconHeightOf`: says `::IsPQFalconActive` is
+  "UPGRADE_VAULT active at h && h >= pqFalconHeight".
+- `src/vault/node.cpp`, the audit 04/F-4 comment on the template run ("TemplateRun exists only where
+  UPGRADE_VAULT is active"): still true; listed because the PQREADY-only epoch has no such run.
+
+The text to write: equal from the Vault height on; below it the mirror is the later (stricter) one.
+
+Files that are byte-identical on the two C++ lines and changed here:
+
+- `qa/rpc-tests/wallet_address_matrix.py`
+- `qa/rpc-tests/wallet_getnewaddress_type.py`
+- `src/test/testnet_params_tests.cpp`
+- `qa/yellowback-cross-line.manifest`
+- `qa/yellowback-cross-line-allow.txt`
+
+## Note: the four-part check of the schedule rules
+
+The commit that added the start-up schedule rules (`init: schedule rules for PQREADY (T2)`,
+`src/init.cpp`) carries no four-part check. `init.cpp` is outside the review gate's directories, but
+the rules decide which schedules exist, so the check is recorded here.
+
+DigiByte activates DigiDollar as one deployment, `DEPLOYMENT_DIGIDOLLAR` in
+`src/consensus/params.h` (v9.26.5), using BIP9 versionbits (bit 23, `src/versionbits.cpp`), buried
+afterwards as `DigiDollarHeight`: a deployment has its own bit and signalling window, and no start-up
+rule orders one deployment against another. The Ycash equivalent is a height-gated network upgrade with a
+branch ID, checked once at start-up in `src/init.cpp`, which lacks versionbits. So the adaptation is
+a start-up check beside the one Vault already has (Yugen requires Vault at or below its height):
+Vault requires PQREADY at or below its height, PQREADY requires Sapling at or below its height, and
+PQREADY is not scheduled with NU5 to NU6.2.
+
+In-tier answer: no opcode, template, transaction field or state; a refusal to start, on the lowest
+rung there is. Enforcing the order inside validation instead would add a consensus path for a
+schedule no network has. Given up: the order is not re-checked after start-up, so
+`GetVaultScriptFlags` composes its two parts independently instead of relying on it.
