@@ -33,8 +33,8 @@ src/vault/node.h 5ab9e85217a0d6cef5b19a8d6f195323c31aaec18bcd37acda15a4ebae3c1e7
 # re-derives openDebtCents (HALT-2, 2026-10-28) on both lines; pins updated then.
 # ParamsFromArgs takes the testnet profile (testnet plan Revision 3, 2026-10-29)
 # on both lines; pins updated then.
-src/yellowback/index.cpp d04f34b244f6ebe7636a8d40ec3999997f215b7ff3f4864b332b1b951d8d7c9c d7347094d80122b690e344b34c27467328062e6a5465a557bcd1fa4ce57a52ad
-src/yellowback/index.h fecc1a0bcf6bb7fdcd5a77e13aae72a23f37557d5553e99bcac137d089dff88b 8e02732aa803bac380362baefd08f34fe51bb85d235a4908cc398fd8194b7636
+src/yellowback/index.cpp d9d7f8ff634c04d983f9922aaf87dbd269abf4661ea90ec456e7a89cd1d6e8e6 ab22f09db2533a5edcc3f4073dbcc76f6072d63cad67aa4ce6c09812d6e56f24
+src/yellowback/index.h 94d808e6cb4f0ee396b49652b3bf793ca1f0b557eaba95af52401118064bead3 eeb9942d0cef6b9a46a5f48b068ae3dbc96bafd415c2936aec7cce4fd590fbdc
 
 # Comment only: DEFAULT_YELLOWBACK_FEE still 1000; the note names the 6.20.0
 # P-2 rule max(-yellowbackfee, ZIP-317 conventional fee). TestFastParams is
@@ -50,7 +50,7 @@ src/yellowback/policy.cpp 8723d14647cf2642b12d6f82b8df0e343a0601defeb632d9c40633
 # is held by unique_ptr (move drops firstSaplingSpendAddr), constructed in
 # place with a Sapling anchor, and dust is a fixed threshold. ycash-dd prices
 # with YedConventionalFeeEstimate instead. zip317.h and the header split.
-src/yellowback/txbuilder.cpp a40a3de5241ea8c3478eb0ef83eb294ec8185062af74f284bb66962e9ef042c5 0a5510855abfe7056088dcfe9538eb743d4febeccf3c78ba9cbd052341eb9ff9
+src/yellowback/txbuilder.cpp 0b63549aeed7a590b68f1b0b3259f4e657a779d91f405b72368f512033db3ccc 0a5510855abfe7056088dcfe9538eb743d4febeccf3c78ba9cbd052341eb9ff9
 src/yellowback/txbuilder.h 1c4c979cc33a0dd9b7404fd76a519d30e2e06491dcf08242c9dcf02dade5b9a5 174cd371a238aafa74853b67b248b5dc89273b7bc0c93e3dc1154dab4c217b5c
 
 # util/system.h and util/moneystr.h. CommitTransaction and AcceptToMemoryPool
