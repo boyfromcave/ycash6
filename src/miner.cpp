@@ -99,14 +99,15 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
     const auto script = std::get_if<boost::shared_ptr<CReserveScript>>(&minerAddr);
     const bool pq = script && script->get() && IsPQCoinbaseScript((*script)->reserveScript);
     if (IsPQCoinbaseStep2Active(consensus, nHeight) && !pq) {
-        // What to set, exactly: the wallet's default mining address is P2PKH and no post-quantum key is made for it.
+        // What to set, exactly. Without -mineraddress the wallet mines to a post-quantum address of its own from
+        // step 2 (CWallet::GetAddressForMining), so that case is a wallet that could not make the key.
         return strprintf("from height %d a coinbase pays post-quantum addresses only (the post-quantum-only coinbase height, "
                          "step 2), and %s. Make a post-quantum address with `getnewaddress pq` (or take one of "
                          "another wallet), put mineraddress=<that address> in the configuration file (and "
                          "minetolocalwallet=0 if the address is not this wallet's) and restart the node",
                          consensus.nPQCoinbaseOnlyHeight,
                          mapArgs.count("-mineraddress") ? "-mineraddress is not a post-quantum address"
-                                                        : "this node has no -mineraddress: the wallet's default mining address is not post-quantum");
+                                                        : "this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)");
     }
     if (pq && !IsPQCoinbaseStep1Active(consensus, nHeight)) {
         if (consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)

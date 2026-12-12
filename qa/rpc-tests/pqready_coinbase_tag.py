@@ -21,9 +21,8 @@ The standard six nodes, Vault (and so PQREADY and step 1) at 103, step 2 at 210 
 - blocks 209, 210 and 211: a v1-tagged legacy coinbase is the last one valid at 209; at 210 and 211 the v2
   tags are unchanged (yed_gettag: version 2, the scheme, the address) and every coinbase output pays a
   post-quantum script;
-- at 212 POOLS[0], with its wallet's P2PKH mining address, builds no template (pq-coinbase-miner-address);
-  restarted with a post-quantum -mineraddress and its P2PKH payout address kept, it mines: a v1 tag in a
-  coinbase that pays a post-quantum script is valid above step 2;
+- at 212 POOLS[0], which has no -mineraddress, mines to its wallet's own post-quantum mining address with
+  its P2PKH payout address kept: a v1 tag in a coinbase that pays a post-quantum script is valid above step 2;
 - a block built by hand above step 2 whose coinbase carries the v2 tag and pays a P2PKH script is refused,
   bad-cb-pq-only-output-not-pq;
 - the fee payees listed after step 2 are the three payout addresses, both kinds; the Python model replays
@@ -32,7 +31,6 @@ The standard six nodes, Vault (and so PQREADY and step 1) at 103, step 2 at 210 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_coinbase_tag.py --portseed=<n> --tmpdir=<dir>
 """
 
-from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import CTxOut
 from test_framework.util import assert_equal
 from test_framework.yellowback_util import POOLS, REF_LAG, USER, mine_block_raw, template_coinbase
@@ -112,16 +110,7 @@ class PQReadyCoinbaseTagTest(YellowbackTagV2Test):
         assert_equal(self.mine_checked(fn_pool, *expect[fn_pool]), STEP2)
         assert_equal(self.mine_checked(slh_pool, *expect[slh_pool]), STEP2 + 1)
 
-        print('above step 2: a pool with the wallet\'s P2PKH mining address builds no template')
-        try:
-            nodes[v1_pool].generate(1)
-            raise AssertionError('a legacy coinbase was built above step 2')
-        except JSONRPCException as e:
-            assert 'pq-coinbase-miner-address' in e.error['message'], e.error['message']
-            print('    refused   generate on node %d: %s' % (v1_pool, e.error['message'][:140]))
-        # the same pool with a post-quantum -mineraddress, its P2PKH payout address kept: a v1 tag above step 2
-        self.miner_address[v1_pool] = fn_addr
-        self.restart(v1_pool)
+        print('above step 2: a pool with no -mineraddress mines to its wallet\'s own post-quantum address, its v1 tag kept')
         self.mine_checked(v1_pool, 1, 'p2pkh', p2pkh_addr, True)
 
         print('above step 2: a v2-tagged coinbase paying a P2PKH script, built by hand')

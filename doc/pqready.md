@@ -148,10 +148,18 @@ Step 2 has no exception (PQ-D11, PQ-D12). What it binds, and what this node does
   height. A template pays it from step 1 and not before; from step 2 a template is built only for
   one. Otherwise `getblocktemplate`, `generate` and the built-in miner answer
   `pq-coinbase-miner-address: ...` with the height, and a node whose next block is under step 2
-  refuses to start with a `-mineraddress` that is not post-quantum. A wallet's default mining
-  address is P2PKH and the wallet makes no post-quantum key for mining by itself, so from step 2 a
-  mining node needs `-mineraddress`; the refusal says what to set (`getnewaddress pq`,
-  `mineraddress=<that address>`, `minetolocalwallet=0` for another wallet's address, restart).
+  refuses to start with a `-mineraddress` that is not post-quantum; the template refusal says what to
+  set (`getnewaddress pq`, `mineraddress=<that address>`, `minetolocalwallet=0` for another wallet's
+  address, restart). A node with a wallet and no `-mineraddress` needs nothing set: below step 2 it
+  mines to the wallet's P2PKH address as before (through the whole grace period), and where the next
+  block is under step 2 the wallet mines to a post-quantum address of its own
+  (`CWallet::GetAddressForMining`): FN-DSA-512 where Falcon is active at that height, else
+  SLH-DSA-SHA2-128s; made once, kept in the address book under the purpose `mining`, the same after a
+  restart, and named in one log line when it is made (`Mining: ... this wallet now mines to its new
+  post-quantum address <a>`). Its reward is spent with `z_sendmany` from that address. The tag's
+  payout default follows `-mineraddress` only, so a pool that quotes sets one. A wallet that cannot
+  make the key (locked, no seed) is refused by name, and a node with no wallet and no `-mineraddress`
+  answers `No miner address available (mining requires a wallet or -mineraddress)` as before.
 - **The development fund.** The mandate's output pays a P2SH script, so start-up refuses a step 2
   height below the end of the mandate (`GetYdfMandateEndHeight`). After the mandate nothing in
   consensus reads the fund output; the node's own coinbase adds it only under `-ydf=<n>`, and from
@@ -196,8 +204,8 @@ coinbase where it had to be shielded before, and `z_sendmany` from a legacy tran
 selects that address's mature coinbase for a send with a transparent recipient and makes change
 (before step 2 it leaves the coinbase out of such a send and a coinbase send makes no change, on
 every network, as before). `z_sendmany` from `ANY_TADDR` never selects coinbase, as before.
-`z_shieldcoinbase` is unchanged. Not done: the wallet does not make a post-quantum mining address
-by itself (above).
+`z_shieldcoinbase` is unchanged. The wallet's own post-quantum mining address from step 2 is under
+"The miner's payout" above.
 
 ### The four-part check and the in-tier answer
 
@@ -275,7 +283,7 @@ changes shape. The peer protocol version stays 270200.
 | Step 2 (`height >= step2height >= 0`) | Every coinbase output with a value pays a post-quantum address (`0x20 <keyHash:32> OP_1\|OP_2 OP_CHECKPQSIG`, 35 bytes); no Sapling output. A zero-value data output is allowed |
 | `submitblock` reject reasons | `bad-cb-pq-only-output-not-pq` (an output of value at any other script: P2PKH, P2SH, P2PK, an unknown scheme byte, a key hash that is not 32 bytes, the fund's script, a record-run output); `bad-cb-pq-only-shielded-output` (a Sapling output) |
 | `getcoinbasetemplatefor` from step 2 | kind `pq` only; otherwise code -5, `Address type cannot receive a coinbase at height <h>: <kind> (a coinbase pays post-quantum addresses only from height <step2height>)`. `"fund": 0`, `"fundrule": "none"` whatever `-ydf` says: the fund output is left out, the miner is paid `subsidy + fees - yugenrun - yugenwithheld` |
-| `getblocktemplate`, `generate`, the built-in miner from step 2 | without a post-quantum `-mineraddress`: `` pq-coinbase-miner-address: from height <step2height> a coinbase pays post-quantum addresses only (the post-quantum-only coinbase height, step 2), and <this node has no -mineraddress: the wallet's default mining address is not post-quantum \| -mineraddress is not a post-quantum address>. Make a post-quantum address with `getnewaddress pq` (or take one of another wallet), put mineraddress=<that address> in the configuration file (and minetolocalwallet=0 if the address is not this wallet's) and restart the node ``. `getblocksubsidy.founders` is 0 |
+| `getblocktemplate`, `generate`, the built-in miner from step 2 | with no `-mineraddress` the wallet's own post-quantum mining address is paid. With a `-mineraddress` that is not post-quantum, or a wallet that cannot make the key: `` pq-coinbase-miner-address: from height <step2height> a coinbase pays post-quantum addresses only (the post-quantum-only coinbase height, step 2), and <-mineraddress is not a post-quantum address \| this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)>. Make a post-quantum address with `getnewaddress pq` (or take one of another wallet), put mineraddress=<that address> in the configuration file (and minetolocalwallet=0 if the address is not this wallet's) and restart the node ``. `getblocksubsidy.founders` is 0 |
 | Yugen prover pay | The record run is coinbase outputs. Policy from step 2: the mempool refuses a bundle with a payee script that is not post-quantum, `yugen-bundle-payee-not-pq` (`submitbundle` and relay); a template leaves out one accepted earlier; `getcoinbasetemplatefor` over one answers code -1, `pq-coinbase-record-run-not-pq: a named Yugen bundle pays a prover at a script that is not post-quantum`. A block that pays such a payee is refused with `bad-cb-pq-only-output-not-pq` |
 | The Yellowback price tag | Unchanged on both sides of the height (it is in the scriptSig). A v1 tag (a P2PKH payout address) stays valid in a coinbase that pays post-quantum addresses; the fee payee it names is paid by mints, not by a coinbase |
 | Start-up refusals | `-mineraddress` on a network with no step 1 height: `Invalid address for -mineraddress=<addr>: '<a>' (a post-quantum address is paid from the post-quantum coinbase height, which this network does not have; a transparent address must be P2PKH; P2SH is not supported)`. A `-mineraddress` that is not post-quantum where the next block is under step 2: `Invalid address for -mineraddress=<addr>: '<a>' (from height <step2height> a coinbase pays post-quantum addresses only; set a post-quantum address)`. The heights (compiled on a public network, flags on regtest): `The post-quantum coinbase height (step 1) requires PQREADY active at or below it`; `The post-quantum-only coinbase height (step 2) requires a post-quantum coinbase height (step 1)`; `The post-quantum-only coinbase height (step 2) must be above the post-quantum coinbase height (step 1)`; `The post-quantum-only coinbase height (step 2) must not be below the end of the development-fund mandate`; off regtest, `-pqcoinbaseheight and -pqcoinbaseonlyheight may only be used on regtest.` |
@@ -304,7 +312,10 @@ post-quantum payee mined, one with a P2PKH payee refused by the mempool, left ou
 and refused by `getcoinbasetemplatefor`, and a block built by hand that pays the P2PKH payee refused
 with `bad-cb-pq-only-output-not-pq` (the same assembly connects below step 2).
 `qa/rpc-tests/pqready_coinbase_tag.py`: v1 and v2 price tags in the blocks around step 2, a v1 tag in
-a post-quantum coinbase above it, a v2-tagged coinbase that pays a P2PKH script refused. Not tested:
+a post-quantum coinbase above it, a v2-tagged coinbase that pays a P2PKH script refused.
+`qa/rpc-tests/pqready_mining_key.py`: no `-mineraddress`, mining through step 1 (P2PKH) and step 2
+(the wallet's own address, each scheme), the same address after a restart, the reward spent to a
+transparent address after maturity, and the refusal for a P2PKH `-mineraddress`. Not tested:
 a registered scheme that is not yet active, a third scheme registered in a test build, the record
 run under step 2 with real proofs.
 
@@ -320,7 +331,7 @@ In CI (`.github/workflows/yellowback-tests.yml`, the push tier's functional shar
 `pqready_same_height`, `pqready_then_vault` (gap 10) and `pqready_vault_reorg` are in
 `YELLOWBACK_SCRIPTS`; `pqready_then_vault.py --gap=1` and `vault_pq_reorg.py --pqready-only` are the
 `YELLOWBACK_PQREADY_GAP1` and `YELLOWBACK_PQREADY_ONLY` entries, run by the last yellowback shard. All
-five are registered in `qa/pull-tester/rpc-tests.py`. `pqready_coinbase` and `pqready_coinbase_tag` are
+five are registered in `qa/pull-tester/rpc-tests.py`. `pqready_coinbase`, `pqready_coinbase_tag` and `pqready_mining_key` are
 in `YELLOWBACK_SCRIPTS` too (and `excluded` in the mixed-line manifest, as the three below), and
 `yugen_pq_coinbase` is in the Yugen job's list and `NIGHTLY_SCRIPTS`. In the mixed-line manifest
 (`qa/kogany-mixed-shards.txt`) the three scripts are `excluded`, and `pqready_mixed.py` is run by

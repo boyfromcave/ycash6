@@ -45,7 +45,8 @@ What is asserted, in order:
               step 2 (those mined above 240 and one that was only in the mempool; none comes back by itself
               when the chain returns, and the one that was never mined is accepted again when sent again);
               a -mineraddress that is not post-quantum is refused at start-up; -reindex reaches the same tip;
-              without -mineraddress the node names what to set; node 1 mines a legacy coinbase above 240
+              without -mineraddress the wallet mines to a post-quantum address of its own; node 1 mines a
+              legacy coinbase above 240
 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_coinbase.py --portseed=<n> --tmpdir=<dir>
 """
@@ -577,15 +578,15 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         print('    -reindex reached the same tip, %s (height %d)' % (tip_before, height_before))
         self.node.generate(1)
         assert_equal(self.tip(), height_before + 1)
-        # without a post-quantum -mineraddress the node cannot build a template any more
+        # without -mineraddress the wallet mines to a post-quantum address of its own (pqready_mining_key.py)
         stop_node(self.node, 0)
         self.nodes[0] = self.node = start_node(0, tmp, self.node_args(0))
-        msg = self.rpc_error(lambda: self.node.generate(1), 'pq-coinbase-miner-address', 'generate with the wallet\'s legacy miner address')
-        assert 'from height %d a coinbase pays post-quantum addresses only' % STEP2 in msg, msg
-        # what to set, exactly
-        for part in ('this node has no -mineraddress', '`getnewaddress pq`', 'mineraddress=<that address>', 'minetolocalwallet=0', 'restart'):
-            assert part in msg, (part, msg)
-        self.rpc_error(lambda: self.node.getblocktemplate(), 'pq-coinbase-miner-address', 'getblocktemplate with it')
+        self.node.generate(1)
+        cb = self.tip_coinbase()
+        assert_equal(len(cb['vout']), 1)
+        own = hex_str_to_bytes(cb['vout'][0]['scriptPubKey']['hex'])
+        assert pq.parse_pqpkh(own) and own not in (self.spk(falcon), self.spk(slh)), cb
+        print('    ACCEPTED  block %d: no -mineraddress, the wallet\'s own post-quantum mining address' % self.tip())
 
 
 if __name__ == '__main__':

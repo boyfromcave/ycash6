@@ -8711,6 +8711,44 @@ void CWallet::GetAddressForMining(std::optional<MinerAddress> &minerAddress)
         return;
     }
 
+    // The PQREADY coinbase rule, step 2 (doc/pqready.md): where the next block's coinbase may pay post-quantum
+    // addresses only, the wallet mines to a post-quantum address of its own. One key per scheme, made once and
+    // kept in the address book under the purpose "mining" (as FreshPQHolder files a holder), so it is the same
+    // address after a restart: FN-DSA-512 where Falcon is active at that height, else SLH-DSA-SHA2-128s. Below
+    // step 2 nothing changes. A wallet that cannot make the key (locked, no seed) falls through to its P2PKH
+    // address, and CreateNewBlock refuses the template by name (PQCoinbaseMinerAddressRefusal).
+    {
+        LOCK2(cs_main, cs_wallet);
+        const Consensus::Params& consensus = Params().GetConsensus();
+        const int next = chainActive.Height() + 1;
+        if (IsPQCoinbaseStep2Active(consensus, next)) {
+            const uint8_t scheme = IsPQFalconActive(consensus, next) ? pq::SCHEME_FN_DSA_512 : pq::SCHEME_SLH_DSA_SHA2_128S;
+            std::optional<CPQKeyID> mining;
+            for (const auto& entry : mapAddressBook) {
+                const CPQKeyID* id = std::get_if<CPQKeyID>(&entry.first);
+                if (id && id->scheme == scheme && entry.second.purpose == "mining" && HavePQKey(*id)) {
+                    mining = *id;
+                    break;
+                }
+            }
+            if (!mining.has_value()) {
+                CPQKeyID fresh;
+                if (GetNewPQKey(scheme, fresh) && (SetAddressBook(fresh, "", "mining") || !fFileBacked)) {
+                    mining = fresh;
+                    LogPrintf("Mining: from height %d a coinbase pays post-quantum addresses only and no -mineraddress is set; "
+                              "this wallet now mines to its new post-quantum address %s\n",
+                              consensus.nPQCoinbaseOnlyHeight, KeyIO(Params()).EncodeDestination(fresh));
+                }
+            }
+            if (mining.has_value()) {
+                boost::shared_ptr<CReserveScript> script(new CReserveScript());
+                script->reserveScript = GetScriptForDestination(CTxDestination(mining.value()));
+                minerAddress = script;
+                return;
+            }
+        }
+    }
+
     boost::shared_ptr<CReserveKey> rKey(new CReserveKey(this));
     CPubKey pubkey;
     if (!rKey->GetReservedKey(pubkey)) {

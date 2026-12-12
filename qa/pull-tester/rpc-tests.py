@@ -143,6 +143,7 @@ BASE_SCRIPTS= [
     'pqready_vault_reorg.py',
     # The PQREADY coinbase rule: post-quantum coinbase spent without shielding (step 1), then required (step 2).
     'pqready_coinbase.py',
+    'pqready_mining_key.py',          # no -mineraddress: the wallet's own post-quantum mining address from step 2
     'pqready_coinbase_tag.py',        # v1 and v2 price tags in the coinbases around step 2
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.
     'vault_undo_prune.py',
