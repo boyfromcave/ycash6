@@ -109,13 +109,35 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
                          mapArgs.count("-mineraddress") ? "-mineraddress is not a post-quantum address"
                                                         : "this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)");
     }
-    if (pq && !IsPQCoinbaseStep1Active(consensus, nHeight)) {
-        if (consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
-            return "the post-quantum -mineraddress cannot be used: this network has no post-quantum coinbase height (step 1)";
-        return strprintf("the post-quantum -mineraddress is paid from height %d (the post-quantum coinbase height, step 1); "
-                         "the next block is %d", consensus.nPQCoinbaseHeight, nHeight);
+    // A post-quantum address is paid from PQREADY (consensus has taken such a coinbase output since then;
+    // before step 1 its reward is shielded like any coinbase), and only where its scheme is active at the
+    // template's height: from step 1 consensus refuses the output (bad-cb-pq-scheme-inactive), and before it
+    // the coin could not be spent until the scheme is admitted.
+    if (pq && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY)) {
+        const int pqHeight = consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+        if (pqHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+            return "the post-quantum -mineraddress cannot be used: this network has no PQREADY upgrade";
+        return strprintf("the post-quantum -mineraddress is paid from height %d (the PQREADY upgrade); the next block is %d",
+                         pqHeight, nHeight);
+    }
+    if (pq && IsPQCoinbaseSchemeInactive(consensus, nHeight, (*script)->reserveScript)) {
+        return strprintf("the signature scheme of the post-quantum -mineraddress is not active at height %d, so its reward could "
+                         "not be spent; use an address of an active scheme (`getnewaddress pqslh` makes an SLH-DSA-SHA2-128s one)",
+                         nHeight);
     }
     return "";
+}
+
+void RefreshMinerAddress(MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus)
+{
+    // Only an address the node resolved itself is resolved again, and only when the one in hand cannot be paid
+    // at nHeight: the wallet's reserve key is kept as it always was, block after block, until step 2 of the
+    // PQREADY coinbase rule, where the wallet answers with its post-quantum mining address
+    // (CWallet::GetAddressForMining). A -mineraddress is the operator's: CreateNewBlock refuses it by name.
+    if (mapArgs.count("-mineraddress") || PQCoinbaseMinerAddressRefusal(minerAddr, nHeight, consensus).empty()) return;
+    std::optional<MinerAddress> fresh;
+    GetMainSignals().AddressForMining(fresh);
+    if (fresh.has_value() && std::visit(IsValidMinerAddress(), fresh.value())) minerAddr = fresh.value();
 }
 
 class AddOutputsToCoinbaseTxAndSign
@@ -173,6 +195,8 @@ public:
                 // post-quantum script, the fund's included (PQ-D12). The fund's script is not one, so
                 // the voluntary output is left out from that height (init.cpp keeps the mandate below it).
                 if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(chainparams.GetFoundersRewardScriptAtHeight(nHeight))) {
+                    if (vFoundersReward > 0 && nHeight == consensus.nPQCoinbaseOnlyHeight)
+                        LogPrintf("Mining: from height %d a coinbase pays post-quantum addresses only; the development-fund output (-ydf) is left out\n", nHeight);
                     vFoundersReward = 0;
                 }
                 if (vFoundersReward > 0) {
@@ -675,6 +699,9 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     // The PQREADY coinbase rule, step 2: the record run is coinbase outputs (PQ-D11), so a bundle with a payee
     // script that is not post-quantum has no valid block from that height and stays out of the template.
     if (IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nHeight) && !yugen::TxRunScriptsAll(iter->GetTx(), IsPQCoinbaseScript)) return false;
+    // From step 1 the same holds for a payee script of a scheme that is not active at nHeight.
+    if (IsPQCoinbaseStep1Active(chainparams.GetConsensus(), nHeight) &&
+        !yugen::TxRunScriptsAll(iter->GetTx(), [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(chainparams.GetConsensus(), nHeight, s); })) return false;
     const unsigned int yugenRunSigOps = yugen::TxRunSigOpsMax(iter->GetTx());
     if (nYugenRunSigOps + yugenRunSigOps > 0 &&
         nBlockSigOps + iter->GetSigOpCount() + nYugenRunSigOps + yugenRunSigOps >= MAX_BLOCK_SIGOPS) return false;
@@ -1182,7 +1209,14 @@ void static BitcoinMiner(const CChainParams& chainparams)
             n = chainparams.EquihashN(pindexPrev->nHeight + 1);
             k = chainparams.EquihashK(pindexPrev->nHeight + 1);
 
-            unique_ptr<CBlockTemplate> pblocktemplate(BlockAssembler(chainparams).CreateNewBlock(minerAddress));
+            // The mining address is resolved again where the next block cannot pay the one in hand
+            // (RefreshMinerAddress), under cs_main so that the template is built on the tip it was resolved for.
+            unique_ptr<CBlockTemplate> pblocktemplate;
+            {
+                LOCK(cs_main);
+                RefreshMinerAddress(minerAddress, chainActive.Height() + 1, chainparams.GetConsensus());
+                pblocktemplate.reset(BlockAssembler(chainparams).CreateNewBlock(minerAddress));
+            }
             if (!pblocktemplate.get())
             {
                 if (GetArg("-mineraddress", "").empty()) {

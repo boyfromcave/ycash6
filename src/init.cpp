@@ -1956,11 +1956,20 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             height = std::max(height, maxUpgradeHeight);
         }
         // The PQREADY coinbase rule: a post-quantum (sq…) address is no PaymentAddress (D-Q-20); the miner pays
-        // its script from step 1, so it is accepted on a network that has that height, and refused by name otherwise.
+        // its script from the PQREADY upgrade (before step 1 its reward is shielded like any coinbase), so it is
+        // accepted on a network that has the upgrade, and refused by name otherwise. So is one whose scheme this
+        // network never admits (its reward could never be spent); a scheme with a later height is the template's
+        // check (PQCoinbaseMinerAddressRefusal).
         const bool fPQMinerAddress = !addr.has_value() && IsPQKeyDestination(keyIO.DecodeDestination(mapArgs["-mineraddress"]));
-        if (fPQMinerAddress && consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+        if (fPQMinerAddress && consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
             return InitError(strprintf(
-                _("Invalid address for -mineraddress=<addr>: '%s' (a post-quantum address is paid from the post-quantum coinbase height, which this network does not have; a transparent address must be P2PKH; P2SH is not supported)"),
+                _("Invalid address for -mineraddress=<addr>: '%s' (a post-quantum address is paid from the PQREADY upgrade, which this network does not have; a transparent address must be P2PKH; P2SH is not supported)"),
+                mapArgs["-mineraddress"]));
+        }
+        if (fPQMinerAddress && consensus.pqFalconHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+            std::get<CPQKeyID>(keyIO.DecodeDestination(mapArgs["-mineraddress"])).scheme == pq::SCHEME_FN_DSA_512) {
+            return InitError(strprintf(
+                _("Invalid address for -mineraddress=<addr>: '%s' (an FN-DSA-512 address: this network has no height for that signature scheme, so the reward could never be spent; use an SLH-DSA-SHA2-128s address)"),
                 mapArgs["-mineraddress"]));
         }
         if (!addr.has_value() && !fPQMinerAddress) {
@@ -2720,6 +2729,13 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError(strprintf(
                     _("Invalid address for -mineraddress=<addr>: '%s' (from height %d a coinbase pays post-quantum addresses only; set a post-quantum address)"),
                     mapArgs["-mineraddress"], chainparams.GetConsensus().nPQCoinbaseOnlyHeight));
+            }
+            // Below it: the node starts, and says once what has to change before that height.
+            if (chainparams.GetConsensus().nPQCoinbaseOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+                !IsPQKeyDestination(keyIO.DecodeDestination(mapArgs["-mineraddress"]))) {
+                LogPrintf("Warning: -mineraddress is not a post-quantum address. From height %d a coinbase pays post-quantum addresses only "
+                          "and this node will build no block template; a post-quantum -mineraddress is accepted now (next block %d)\n",
+                          chainparams.GetConsensus().nPQCoinbaseOnlyHeight, nNextHeight);
             }
         }
 

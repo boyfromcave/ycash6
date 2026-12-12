@@ -18,6 +18,7 @@
 #include "script/script.h"
 #include "uint256.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -329,7 +330,7 @@ unsigned int TxRunSigOpsMax(const CTransaction& tx);
 // Template policy (the PQREADY coinbase rule, step 2): every script of a bundle's payee table (as TxRunBytesMax
 // reads it) passes `pred`. The record run pays table entries only, so a bundle that passes adds only such
 // outputs to a coinbase. True for a transaction that is no bundle.
-bool TxRunScriptsAll(const CTransaction& tx, bool (*pred)(const CScript&));
+bool TxRunScriptsAll(const CTransaction& tx, const std::function<bool(const CScript&)>& pred);
 // Template policy: a Yugen transaction a template left out as the likely cause of a failed trial or
 // validity test is not selected again until the tip moves (TipChanged, DisconnectBlock). cs_main.
 void TemplateRefuse(const uint256& txid);

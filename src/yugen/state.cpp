@@ -564,7 +564,7 @@ unsigned int TxRunSigOpsMax(const CTransaction& tx)
     return n;
 }
 
-bool TxRunScriptsAll(const CTransaction& tx, bool (*pred)(const CScript&))
+bool TxRunScriptsAll(const CTransaction& tx, const std::function<bool(const CScript&)>& pred)
 {
     // The payee table as TxRunBytesMax reads it.
     if (!tx.IsYugenBundle()) return true;
@@ -1911,6 +1911,11 @@ bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChain
         // with a payee script that is not post-quantum has no valid block from that height; no template selects it.
         if (tip && IsPQCoinbaseStep2Active(params.GetConsensus(), tip->nHeight + 1) && !TxRunScriptsAll(tx, IsPQCoinbaseScript))
             return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-payee-not-pq");
+        // From step 1 the same for a payee script of a post-quantum scheme that is not active at the next height
+        // (bad-cb-pq-scheme-inactive refuses the coinbase that would pay it).
+        if (tip && IsPQCoinbaseStep1Active(params.GetConsensus(), tip->nHeight + 1) &&
+            !TxRunScriptsAll(tx, [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(params.GetConsensus(), tip->nHeight + 1, s); }))
+            return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-payee-scheme-inactive");
     }
     const uint256 key = RefusalKey(tx, tx.IsYugenBundle() ? &one.vYugenProofs[0].proofs : nullptr);
     // Only a peer's candidate is answered from the cache: the node's own transaction (sendrawtransaction,

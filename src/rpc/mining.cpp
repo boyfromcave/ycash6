@@ -228,7 +228,15 @@ UniValue generate(const UniValue& params, bool fHelp)
     UniValue blockHashes(UniValue::VARR);
     while (nHeight < nHeightEnd)
     {
-        std::unique_ptr<CBlockTemplate> pblocktemplate(BlockAssembler(Params()).CreateNewBlock(minerAddress));
+        // The mining address is resolved again where the next block cannot pay the one in hand (RefreshMinerAddress:
+        // the wallet's post-quantum mining address from step 2 of the PQREADY coinbase rule), under cs_main so that
+        // the template is built on the tip it was resolved for.
+        std::unique_ptr<CBlockTemplate> pblocktemplate;
+        {
+            LOCK(cs_main);
+            RefreshMinerAddress(minerAddress, chainActive.Height() + 1, Params().GetConsensus());
+            pblocktemplate.reset(BlockAssembler(Params()).CreateNewBlock(minerAddress));
+        }
         if (!pblocktemplate.get())
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
         CBlock *pblock = &pblocktemplate->block;
@@ -700,6 +708,9 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
 
         if (!IsRPCRunning())
             throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED, "Shutting down");
+        // The tip may have moved under the wait: the mining address resolved before it is resolved again where
+        // the next block cannot pay it (RefreshMinerAddress; step 2 of the PQREADY coinbase rule).
+        RefreshMinerAddress(minerAddress, chainActive.Height() + 1, Params().GetConsensus());
         // TODO: Maybe recheck connections/IBD and (if something wrong) send an expires-immediately template to stop miners?
     }
 
@@ -1089,6 +1100,9 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "\nFrom step 2 of the post-quantum coinbase rule (pqcoinbase.step2height) only a post-quantum address is paid: any other\n"
             "kind is refused with \"Address type cannot receive a coinbase at height ...\", the coinbase carries no development-fund\n"
             "output, and \"pq-coinbase-record-run-not-pq: ...\" means a named Yugen bundle pays a prover at a script that is not post-quantum.\n"
+            "At any step a post-quantum address whose signature scheme is not active at the height is refused (\"... pq (the address's\n"
+            "signature scheme is not active at that height)\"), and from step 1 \"pq-coinbase-record-run-scheme-inactive: ...\" means a named\n"
+            "Yugen bundle pays a prover at such a script.\n"
             "\nA reference that no longer holds is refused with \"template-stale: ...\" (the tip moved, or a named\n"
             "transaction left the mempool): fetch getblocktemplate again. \"coinbase-does-not-fit: ...\" means the block\n"
             "of the named transactions has no room for this coinbase. \"yugen-template-trial-failed: <reason>\" (past Yugen's\n"
@@ -1190,6 +1204,11 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         // The PQREADY coinbase rule, step 2: a coinbase pays post-quantum addresses only.
         if (IsPQCoinbaseStep2Active(consensus, nHeight) && strAddressType != "pq")
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: %s (a coinbase pays post-quantum addresses only from height %d)", nHeight, strAddressType, consensus.nPQCoinbaseOnlyHeight));
+        // A post-quantum address of a scheme that is not active at nHeight: from step 1 consensus refuses the
+        // output (bad-cb-pq-scheme-inactive); before it the coin could not be spent until the scheme is admitted.
+        if (strAddressType == "pq" &&
+            IsPQCoinbaseSchemeInactive(consensus, nHeight, std::get<boost::shared_ptr<CReserveScript>>(minerAddress.value())->reserveScript))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: pq (the address's signature scheme is not active at that height)", nHeight));
 
         // From NU5 the header commits to the coinbase (hashBlockCommitments), so a coinbase cannot be paired
         // with another template's header fields. No Ycash network activates NU5.
@@ -1228,6 +1247,10 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             for (const auto& r : yugenTail.run)
                 if (r.first != 0 && !IsPQCoinbaseScript(r.second))
                     throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-not-pq: a named Yugen bundle pays a prover at a script that is not post-quantum");
+        if (IsPQCoinbaseStep1Active(consensus, nHeight))
+            for (const auto& r : yugenTail.run)
+                if (r.first != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, r.second))
+                    throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-scheme-inactive: a named Yugen bundle pays a prover at a post-quantum script whose scheme is not active");
 
         // The tag a coinbase built now carries: what CreateNewBlock would write, read into a local.
         if (yellowback::g_yellowback)
