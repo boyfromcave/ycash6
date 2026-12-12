@@ -1077,7 +1077,7 @@ bool EvalScript(
                 {
                     // (sig_1 .. sig_s s pk_1 .. pk_p p keyHash schemeId -- bool), quantum plan §4.2:
                     // the scriptPubKey pushes <keyHash:32> <schemeId>, the scriptSig the rest.
-                    if (!(flags & SCRIPT_VERIFY_VAULT))
+                    if (!(flags & SCRIPT_VERIFY_PQ))
                         return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
 
                     // At most one executed OP_CHECKPQSIG per script evaluation (quantum spec R-B1): every

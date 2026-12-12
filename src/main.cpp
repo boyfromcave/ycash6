@@ -845,18 +845,23 @@ bool CheckFinalTx(const CTransaction &tx, int flags)
 
 bool IsPQFalconActive(const Consensus::Params& params, int nHeight)
 {
-    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT) &&
+    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY) &&
            params.pqFalconHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
            nHeight >= params.pqFalconHeight;
 }
 
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
-    if (!params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT))
+    // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
+    // requires PQREADY at or below its height (init.cpp): CSV and the set opcodes on top.
+    if (!params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY))
         return 0;
+    unsigned int flags = SCRIPT_VERIFY_PQ;
     if (IsPQFalconActive(params, nHeight))
-        return SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ_FALCON;
-    return SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+        flags |= SCRIPT_VERIFY_PQ_FALCON;
+    if (params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT))
+        flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+    return flags;
 }
 
 std::optional<int> CalculateSequenceLocks(const CTransaction& tx, const std::vector<int>& prevHeights)
