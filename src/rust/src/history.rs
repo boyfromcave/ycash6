@@ -56,11 +56,14 @@ fn dispatch<S, T>(cbranch: u32, input: S, v1: impl FnOnce(S) -> T, v2: impl FnOn
         | BranchId::Canopy
         // Ycash activates Vault without NU5, so ConnectBlock builds V1 leaves
         // (no Orchard root) in the Vault epoch; the tree must match them.
+        // PQREADY, directly before Vault and v4-only like it: V1 as well.
+        | BranchId::PqReady
         | BranchId::Vault
         // The testnet shadow fork's own IDs (Canopy's and Vault's rules): V1 as well.
         | BranchId::SlowShadow
         | BranchId::LegacyShadow
         | BranchId::SlowVault
+        | BranchId::SlowPqReady
         // Yugen activates after Vault, still without NU5: ConnectBlock builds V1 leaves.
         | BranchId::Yugen => v1(input),
         _ => v2(input),

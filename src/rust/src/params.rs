@@ -47,6 +47,7 @@ pub(crate) fn network(
     nu6: i32,
     nu6_1: i32,
     nu6_2: i32,
+    pqready: i32,
     vault: i32,
     yugen: i32,
 ) -> Result<Box<Network>, &'static str> {
@@ -69,6 +70,7 @@ pub(crate) fn network(
         nu6: i32_to_optional_height(nu6),
         nu6_1: i32_to_optional_height(nu6_1),
         nu6_2: i32_to_optional_height(nu6_2),
+        pqready: i32_to_optional_height(pqready),
         vault: i32_to_optional_height(vault),
         yugen: i32_to_optional_height(yugen),
     };
@@ -115,7 +117,7 @@ mod tests {
         // (Canopy 661,634, no Vault).
         let net = network(
             "test", 207_500, 280_000, 510_248, 510_250, 510_252, 510_254, -1, -1, -1, -1, 510_400,
-            -1,
+            510_400, -1,
         )
         .unwrap();
         assert_eq!(net.network_type(), NetworkType::Test);
@@ -125,6 +127,10 @@ mod tests {
         );
         assert_eq!(
             net.activation_height(NetworkUpgrade::Vault),
+            Some(BlockHeight::from_u32(510_400))
+        );
+        assert_eq!(
+            net.activation_height(NetworkUpgrade::PqReady),
             Some(BlockHeight::from_u32(510_400))
         );
         assert_eq!(net.activation_height(NetworkUpgrade::Nu5), None);

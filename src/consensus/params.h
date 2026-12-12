@@ -57,6 +57,12 @@ enum UpgradeIndex : uint32_t {
     // branch ID (each network's own, NetworkUpgrade::nBranchId) and the one-time difficulty reset
     // (pow.cpp). Mainnet and regtest never set a height for it.
     UPGRADE_SHADOW,
+    // PQREADY: the post-quantum transparent signatures (OP_CHECKPQSIG, both schemes; TX_PQPKH,
+    // TX_PQCHANNEL and their addresses), which rode UPGRADE_VAULT until the split. Directly before
+    // Vault: Vault requires it at or below its own height, and where the two share a height the
+    // epoch is Vault's (CurrentEpoch() takes the highest active index), so this slot's branch ID
+    // is then in force at no height. Like Vault it activates without NU5.
+    UPGRADE_PQREADY,
     // Ycash vault primitive (docs/plans/yellowback-upgrade-plan.md §15.1). Activates without NU5,
     // which Ycash never activates; CurrentEpoch() takes the highest active index.
     UPGRADE_VAULT,
