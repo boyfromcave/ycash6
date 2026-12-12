@@ -251,3 +251,32 @@ fn hash_node_inner<V: Version>(
 
     Ok(V::hash(&node))
 }
+
+#[cfg(test)]
+mod tests {
+    use zcash_protocol::consensus::BranchId;
+
+    use super::dispatch;
+
+    /// The tree version `dispatch` picks for a branch ID.
+    fn version(cbranch: u32) -> u8 {
+        dispatch(cbranch, (), |()| 1, |()| 2)
+    }
+
+    #[test]
+    fn pqready_takes_the_v1_arm() {
+        // PQREADY and its testnet-yb-slow ID are v4-only epochs without NU5, like Vault:
+        // ConnectBlock builds V1 leaves in them. A lost arm would fall through to V2.
+        assert_eq!(u32::from(BranchId::PqReady), 0x5051_5231);
+        assert_eq!(u32::from(BranchId::SlowPqReady), 0xca64_035f);
+        assert_eq!(version(0x5051_5231), 1);
+        assert_eq!(version(0xca64_035f), 1);
+        // Its neighbours: Canopy before it, Vault and Yugen after it.
+        assert_eq!(version(u32::from(BranchId::Canopy)), 1);
+        assert_eq!(version(u32::from(BranchId::Vault)), 1);
+        assert_eq!(version(u32::from(BranchId::SlowVault)), 1);
+        assert_eq!(version(u32::from(BranchId::Yugen)), 1);
+        // The V2 arm is still reached by the epochs that have an Orchard root.
+        assert_eq!(version(u32::from(BranchId::Nu5)), 2);
+    }
+}
