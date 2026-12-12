@@ -30,15 +30,22 @@ What is asserted, in order:
   from 120    the same transaction is valid, for both schemes (a raw SLH-DSA spend, the wallet's FN-DSA-512
               send, with change); a legacy coinbase still must be shielded; one legacy and one post-quantum
               coinbase input with a transparent output is refused; an immature one is refused; legacy,
-              Sapling and post-quantum coinbases all mine; a reorg to below 120 takes the spend out of the
-              mempool; a post-quantum -mineraddress mines, and is refused before 120
-  from 240    a coinbase with a P2PKH, P2SH, P2PK or unknown-scheme output of value, with a Sapling output,
+              Sapling and post-quantum coinbases all mine, as does one paying the post-quantum shape with an
+              unknown scheme byte or a key hash of the wrong length (any script is a valid coinbase output
+              until step 2); a reorg to below 120 takes the spend out of the mempool; a post-quantum
+              -mineraddress mines, and is refused before 120
+  from 240    a coinbase with a P2PKH, P2SH, P2PK or unknown-scheme output of value (OP_3, OP_0, OP_16,
+              OP_1NEGATE, a pushed scheme byte), with a key hash of 20, 31 or 33 bytes, with a Sapling output,
               or with a legacy development-fund output is refused with the exact reason; post-quantum
               outputs with a zero-value data output are accepted; the node's own coinbase drops the -ydf
               output; getcoinbasetemplatefor refuses every kind but "pq"; a legacy coinbase coin mined long
-              before is spent to a transparent output (raw, and with sendtoaddress); a reorg to below 240
-              restores both old rules; a -mineraddress that is not post-quantum is refused at start-up;
-              -reindex reaches the same tip; node 1 mines a legacy coinbase above 240
+              before is spent to a transparent output (raw, with sendtoaddress, and with z_sendmany from the
+              legacy address that holds it, with change; that z_sendmany leaves the coinbase out until 240);
+              a reorg to below 240 restores both old rules and empties the mempool of every spend that needed
+              step 2 (those mined above 240 and one that was only in the mempool; none comes back by itself
+              when the chain returns, and the one that was never mined is accepted again when sent again);
+              a -mineraddress that is not post-quantum is refused at start-up; -reindex reaches the same tip;
+              without -mineraddress the node names what to set; node 1 mines a legacy coinbase above 240
 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_coinbase.py --portseed=<n> --tmpdir=<dir>
 """
@@ -340,6 +347,9 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         assert_equal(res['pqcoinbase'], {'step': 0, 'step1height': STEP1, 'step2height': STEP2})
         self.pool_block(slh, label='the wallet, SLH-DSA')
         self.pool_block(zaddr, label='Sapling')
+        # a legacy address of the wallet that holds coinbase and nothing else (z_sendmany from it, below)
+        cb_addr = self.node.getnewaddress()
+        cb_only = {self.accept_block([(1, self.spk(cb_addr))], 'legacy coinbase to an address of its own')[0] for _ in range(2)}
         self.mine_to(STEP1 - 10)
         spend_a = self.k1_spend([coin_a], t_spk)
         self.refuse(spend_a, 'mature post-quantum coinbase -> transparent, next block %d' % (self.tip() + 1), MUST_SHIELD)
@@ -394,6 +404,11 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         self.pool_block(zaddr, label='Sapling')
         self.pool_block(falcon, label='the wallet, FN-DSA-512')
         self.pool_block(node1.addmultisigaddress(1, [taddr1]), builder=node1, label='P2SH, built by node 1')
+        # not coinbase-eligible, and until step 2 a valid coinbase output like any other script
+        unknown = K1_SPK[:33] + bytes([0x53, 0xc2])
+        short_hash = bytes([0x1f]) + bytes(K1_SPK[1:32]) + bytes([0x51, 0xc2])
+        self.accept_block([(1000, K1_SPK), (1, unknown), (1, short_hash)],
+                          'post-quantum, and the shape with an unknown scheme (OP_3) and with a 31-byte key hash')
 
         print('== a reorg to below step 1')
         tip_before = self.node.getbestblockhash()
@@ -429,6 +444,7 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         legacy2_spend = self.legacy_spend(legacy2, t_spk)
         self.refuse(legacy2_spend, 'mature legacy coinbase -> transparent, next block %d' % (STEP2 - 1), MUST_SHIELD)
         self.rpc_error(lambda: self.node.sendtoaddress(taddr1, 20), 'oinbase', 'sendtoaddress that needs coinbase')
+        self.wallet_send(cb_addr, taddr1, Decimal('1'), expect_refusal='coinbase outputs will not be selected')
         self.accept_block([(1, t_spk)], 'legacy coinbase at %d' % (STEP2 - 1))
         block_before_step2 = self.node.getbestblockhash()
         assert_equal(self.tip(), STEP2 - 1)
@@ -454,11 +470,21 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         self.pool_block(p2sh1, builder=node1, expect=NOT_PQ, label='P2SH')
         self.pool_block(node1.z_getnewaddress('sapling'), builder=node1, expect=SHIELDED_OUT, label='Sapling')
         p2pk = v.push(hex_str_to_bytes(self.node.validateaddress(taddr)['pubkey'])) + bytes([0xac])
-        unknown = K1_SPK[:33] + bytes([0x53, 0xc2])
         self.refuse_block([(1, p2pk)], 'P2PK', NOT_PQ)
         self.refuse_block([(1, t_spk)], 'P2PKH', NOT_PQ)
         self.refuse_block([(1, unknown)], 'the post-quantum shape with an unknown scheme (OP_3)', NOT_PQ)
         self.refuse_block([(1, K1_SPK[:-1])], 'the post-quantum shape, one byte short', NOT_PQ)
+        # the scheme byte: only a registered scheme's OP_n (OP_1, OP_2) qualifies
+        for byte, name in ((0x00, 'OP_0'), (0x60, 'OP_16'), (0x4f, 'OP_1NEGATE'), (0x01, 'the byte 0x01, not OP_1')):
+            self.refuse_block([(1, K1_SPK[:33] + bytes([byte, 0xc2]))], 'the post-quantum shape with scheme %s' % name, NOT_PQ)
+        self.refuse_block([(1000, K1_SPK), (1, unknown)], 'post-quantum miner and a small unknown-scheme output', NOT_PQ)
+        # the key hash: exactly 32 bytes
+        key_hash = bytes(K1_SPK[1:33])
+        for n in (20, 31, 33):
+            spk_n = bytes([n]) + (key_hash + b'\x00')[:n] + bytes([0x51, 0xc2])
+            assert n != 31 or spk_n == short_hash          # the script a coinbase paid in the grace period
+            self.refuse_block([(1, spk_n)], 'the post-quantum shape with a %d-byte key hash' % n, NOT_PQ)
+        self.refuse_block([(1, bytes([0x4c, 0x20]) + key_hash + bytes([0x51, 0xc2]))], 'the key hash pushed with OP_PUSHDATA1', NOT_PQ)
         self.refuse_block([(19, K1_SPK), (1, fund_spk)], 'post-quantum miner and the legacy development-fund output', NOT_PQ)
         self.refuse_block([(1000000, K1_SPK), (1, t_spk)], 'post-quantum miner and a small P2PKH output', NOT_PQ)
         self.refuse_block([(1, DATA), (1, K1_SPK)], 'a data output that carries value', NOT_PQ)
@@ -490,8 +516,15 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         self.confs(txid_l2, 0), self.confs(txid_mixed, 0)      # the wallet knows their inputs are spent
         w_txid3 = self.node.sendtoaddress(self.node.getnewaddress(), 20)
         print('    ACCEPTED  sendtoaddress spending legacy coinbase: %s' % w_txid3)
+        # z_sendmany from the legacy address that holds only coinbase: selected now, with change
+        w_txid4 = self.wallet_send(cb_addr, taddr1, Decimal('1'))
+        tx4 = self.node.getrawtransaction(w_txid4, 1)
+        assert {i['txid'] for i in tx4['vin']} <= cb_only, tx4['vin']
+        assert_equal(len(tx4['vout']), 2)                      # the payment and the change
+        assert_equal(tx4['vShieldedOutput'], [])
+        print('    ACCEPTED  z_sendmany from a legacy address spending its coinbase to a transparent address, with change: %s' % w_txid4)
         self.node.generate(1)
-        for t in (txid_l2, txid_mixed, w_txid3):
+        for t in (txid_l2, txid_mixed, w_txid3, w_txid4):
             assert_equal(self.confs(t, 1), 1)
         tip_before = self.node.getbestblockhash()
         height_before = self.tip()
@@ -503,7 +536,10 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         self.node.invalidateblock(block_before_step2)
         assert_equal(self.tip(), STEP2 - 2)
         mempool = set(self.node.getrawmempool())
-        assert not ({txid_l2, txid_mixed, txid_l3} & mempool), 'a spend that needs step 2 stayed in the mempool below it'
+        # txid_l2, txid_mixed and w_txid4 were mined above step 2: the disconnect puts them back in the mempool
+        # (DisconnectTip), and removeForReorg takes them out again with txid_l3, which was never mined
+        assert not ({txid_l2, txid_mixed, w_txid4, txid_l3} & mempool), 'a spend that needs step 2 stayed in the mempool below it: %s' % mempool
+        self.wallet_send(cb_addr, taddr1, Decimal('1'), expect_refusal='coinbase outputs will not be selected')
         self.refuse(legacy3_spend, 'legacy coinbase -> transparent, next block %d again' % (STEP2 - 1), MUST_SHIELD)
         # below the height a legacy coinbase is valid again, and at the height it is not
         other_spk = self.spk(self.node.getnewaddress())     # not the block just invalidated
@@ -517,6 +553,15 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         assert_equal(self.tip(), height_before)
         assert_equal(self.node.getblockhash(STEP2), block_step2)
         print('    the chain returned to %s (height %d)' % (tip_before, self.tip()))
+        # the mined spends are in their block again; the evicted one does not come back by itself
+        for t in (txid_l2, txid_mixed, w_txid3, w_txid4):
+            assert_equal(self.confs(t, 1), 1)
+        assert txid_l3 not in self.node.getrawmempool()
+        assert_equal(self.send(legacy3_spend, 'the evicted legacy coinbase spend, sent again above step 2'), txid_l3)
+        self.node.generate(1)
+        assert_equal(self.confs(txid_l3, 1), 1)
+        tip_before = self.node.getbestblockhash()
+        height_before = self.tip()
 
         print('== start-up at step 2, and -reindex')
         stop_node(self.node, 0)
@@ -537,6 +582,9 @@ class PQReadyCoinbaseTest(BitcoinTestFramework):
         self.nodes[0] = self.node = start_node(0, tmp, self.node_args(0))
         msg = self.rpc_error(lambda: self.node.generate(1), 'pq-coinbase-miner-address', 'generate with the wallet\'s legacy miner address')
         assert 'from height %d a coinbase pays post-quantum addresses only' % STEP2 in msg, msg
+        # what to set, exactly
+        for part in ('this node has no -mineraddress', '`getnewaddress pq`', 'mineraddress=<that address>', 'minetolocalwallet=0', 'restart'):
+            assert part in msg, (part, msg)
         self.rpc_error(lambda: self.node.getblocktemplate(), 'pq-coinbase-miner-address', 'getblocktemplate with it')
 
 

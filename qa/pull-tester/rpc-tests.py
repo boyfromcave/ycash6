@@ -143,6 +143,7 @@ BASE_SCRIPTS= [
     'pqready_vault_reorg.py',
     # The PQREADY coinbase rule: post-quantum coinbase spent without shielding (step 1), then required (step 2).
     'pqready_coinbase.py',
+    'pqready_coinbase_tag.py',        # v1 and v2 price tags in the coinbases around step 2
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.
     'vault_undo_prune.py',
     # Template-spend relay policy with standardness enforced (-acceptnonstdtxn=0; audit 01/V-4).
@@ -347,6 +348,7 @@ EXTENDED_SCRIPTS = [
     'yugen_bundle_vb_coinbase.py',
     'yugen_bundle_pools.py',
     'yugen_coinbase.py',
+    'yugen_pq_coinbase.py',           # the record run under step 2 of the PQREADY coinbase rule (stub proofs)
     'yugen_template_trial.py',
     'yugen_free_movement.py',
     'yugen_bundle_once.py',
