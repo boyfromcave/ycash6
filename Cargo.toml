@@ -130,10 +130,16 @@ codegen-units = 1
 # The Yugen line pins the same repository at 057511f1 (contains bfd5027b), which adds BranchId::Yugen = 0x59474e30
 # (the release plan). A local build before that commit is published redirects the URL to a
 # local clone with git's url.<base>.insteadOf (doc/yugen-release.md, "Building before publication").
+# TEMPORARY, RE-PIN BEFORE MERGE (pq/slot): the PQREADY slot needs NetworkUpgrade::PqReady /
+# BranchId::PqReady = 0x50515231, which is an unpushed librustzcash6 commit (branch pq/slot,
+# 95c05d77, on top of upgrade/yugen 8b471f28). Until it is published the six crates are read from
+# the local worktree wt/pq-lrz beside this one. Before merge: back to
+# { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "<the published commit>" } here,
+# in Cargo.lock and in .cargo/config.toml.offline, and re-vendor.
 [patch.crates-io]
-zcash_protocol = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
-zcash_primitives = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
-f4jumble = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
-zcash_address = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
-zcash_encoding = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
-zcash_transparent = { git = "https://github.com/boyfromcave/librustzcash6.git", rev = "057511f1d355ba47515672b9ae9625e7a35029f4" }
+zcash_protocol = { path = "../pq-lrz/components/zcash_protocol" }
+zcash_primitives = { path = "../pq-lrz/zcash_primitives" }
+f4jumble = { path = "../pq-lrz/components/f4jumble" }
+zcash_address = { path = "../pq-lrz/components/zcash_address" }
+zcash_encoding = { path = "../pq-lrz/components/zcash_encoding" }
+zcash_transparent = { path = "../pq-lrz/zcash_transparent" }
