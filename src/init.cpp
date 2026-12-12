@@ -1689,7 +1689,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     // unset unless -pqcoinbaseonlyheight=<h>. Then the order, on every network's final parameters:
     // step 1 at or above PQREADY; step 2 strictly above step 1 and never without it; and step 2 not
     // below the end of the development-fund mandate, whose required output pays a script that is not
-    // post-quantum (ContextualCheckBlock), so that no height has two rules no coinbase can meet.
+    // post-quantum (ContextualCheckBlock), nor at a height where the founders' reward of before the
+    // Ycash upgrade is still required (the same), so that no height has two rules no coinbase can meet.
+    // No rule ties the heights to a scheme's: scheme 0x01 is active wherever step 1 is, so a coinbase
+    // that meets bad-cb-pq-scheme-inactive always exists.
     {
         const bool fRegtest = chainparams.NetworkIDString() == "regtest";
         if ((mapArgs.count("-pqcoinbaseheight") || mapArgs.count("-pqcoinbaseonlyheight")) && !fRegtest) {
@@ -1725,6 +1728,10 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         }
         if (step2 != never && step2 < chainparams.GetYdfMandateEndHeight()) {
             return InitError("The post-quantum-only coinbase height (step 2) must not be below the end of the development-fund mandate");
+        }
+        if (step2 != never && !consensus.NetworkUpgradeActive(step2, Consensus::UPGRADE_YCASH) &&
+            step2 <= consensus.GetLastFoundersRewardBlockHeight(step2)) {
+            return InitError("The post-quantum-only coinbase height (step 2) must not be at a height that still requires the founders' reward (before the Ycash upgrade)");
         }
         if (step1 != never) {
             LogPrintf("Post-quantum coinbase rule: step 1 at height %d, step 2 %s\n", step1,
@@ -2497,6 +2504,48 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     uiInterface.InitMessage(_("Rewinding blocks if needed..."));
                     if (!RewindBlockIndex(chainparams, clearWitnessCaches)) {
                         strLoadError = _("Unable to rewind the database to a pre-upgrade state. You will need to redownload the blockchain");
+                        break;
+                    }
+                }
+
+                // The PQREADY coinbase rule's two heights are no upgrades (no branch ID), so the rewind
+                // above does not see a change of either. The block tree records the heights the chain
+                // was validated under; where one differs and a block at or above the smaller of the
+                // old and the new height is in the active chain, that block was checked under another
+                // rule: refuse, and name -reindex. A reindex validates every block again and records
+                // the new heights. Not a consensus rule (doc/pqready.md, "Changed heights").
+                {
+                    const Consensus::Params& consensus = chainparams.GetConsensus();
+                    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+                    int stored1 = never, stored2 = never;
+                    pblocktree->ReadPQCoinbaseHeights(stored1, stored2);   // no record: a chain validated with neither height
+                    // The highest block this node has accepted: the tip, or a block with data beyond or
+                    // beside it (accepted, so tested against the step 2 rule, and not yet connected; all
+                    // of them under -reindex-chainstate). None under -reindex.
+                    int tipHeight = 0;
+                    if (!fReindex && (stored1 != consensus.nPQCoinbaseHeight || stored2 != consensus.nPQCoinbaseOnlyHeight)) {
+                        LOCK(cs_main);
+                        tipHeight = std::max(chainActive.Height(), 0);
+                        for (const auto& entry : mapBlockIndex)
+                            if (entry.second->nStatus & BLOCK_HAVE_DATA) tipHeight = std::max(tipHeight, entry.second->nHeight);
+                    }
+                    const auto changedBelowTip = [&](int was, int now) {
+                        if (was == now) return false;
+                        const int low = was == never ? now : now == never ? was : std::min(was, now);
+                        return tipHeight >= std::max(low, 1);   // the genesis block is under neither step
+                    };
+                    if (changedBelowTip(stored1, consensus.nPQCoinbaseHeight) || changedBelowTip(stored2, consensus.nPQCoinbaseOnlyHeight)) {
+                        const auto name = [&](int h) { return h == never ? std::string("none") : strprintf("%d", h); };
+                        strLoadError = strprintf(_("The heights of the post-quantum coinbase rule have changed (step 1: %s, was %s; step 2: %s, was %s) "
+                                                   "and this node's chain (height %d) has blocks validated under the old ones. "
+                                                   "You need to rebuild the database using -reindex"),
+                                                 name(consensus.nPQCoinbaseHeight), name(stored1),
+                                                 name(consensus.nPQCoinbaseOnlyHeight), name(stored2), tipHeight);
+                        break;
+                    }
+                    if ((stored1 != consensus.nPQCoinbaseHeight || stored2 != consensus.nPQCoinbaseOnlyHeight) &&
+                        !pblocktree->WritePQCoinbaseHeights(consensus.nPQCoinbaseHeight, consensus.nPQCoinbaseOnlyHeight)) {
+                        strLoadError = _("Error writing the post-quantum coinbase heights to the block database");
                         break;
                     }
                 }

@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
 // Copyright (c) 2016-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -136,6 +137,10 @@ public:
 
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue) const;
+    // The PQREADY coinbase rule's two heights as this block tree was validated under them (init.cpp, the
+    // changed-height guard). Read answers false and leaves both untouched when there is no record.
+    bool WritePQCoinbaseHeights(int step1Height, int step2Height);
+    bool ReadPQCoinbaseHeights(int &step1Height, int &step2Height) const;
     bool LoadBlockIndexGuts(
         std::function<CBlockIndex*(const uint256&)> insertBlockIndex,
         const CChainParams& chainParams);

@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
 // Copyright (c) 2016-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -784,6 +785,19 @@ bool CInsightExplorerDB::ReadFlag(const std::string &name, bool &fValue) const {
 
 bool CBlockTreeDB::WriteFlag(const std::string &name, bool fValue) {
     return Write(std::make_pair(DB_FLAG, name), fValue ? '1' : '0');
+}
+
+bool CBlockTreeDB::WritePQCoinbaseHeights(int step1Height, int step2Height) {
+    return Write(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights")), std::make_pair(step1Height, step2Height), true);
+}
+
+bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height) const {
+    std::pair<int, int> heights;
+    if (!Read(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights")), heights))
+        return false;
+    step1Height = heights.first;
+    step2Height = heights.second;
+    return true;
 }
 
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {
