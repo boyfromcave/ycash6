@@ -1616,9 +1616,20 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             // also activate NU5, NU6, NU6.1 and NU6.2 at <h>. The testnet shadow upgrade follows
             // Canopy the same way (docs/plans/yellowback-testnet-shadow-fork-plan.md).
             // Yugen likewise: -nuparams=59474e30:<h> needs an explicit Vault height (checked below).
-            if (i != Consensus::UPGRADE_VAULT && i != Consensus::UPGRADE_SHADOW && i != Consensus::UPGRADE_YUGEN) {
+            // PQREADY, directly before Vault, does not back-fill them either.
+            if (i != Consensus::UPGRADE_VAULT && i != Consensus::UPGRADE_SHADOW && i != Consensus::UPGRADE_YUGEN && i != Consensus::UPGRADE_PQREADY) {
                 nActivationHeight = consensus.vUpgrades[i].nActivationHeight;
             }
+        }
+        // Regtest only (this block): a Vault height with no PQREADY height implies PQREADY at the same
+        // height, so -nuparams=6d5b7a31:<h> alone keeps meaning what it meant before the split (the
+        // epoch at <h> is Vault's; PQREADY's branch ID is in force at no height). Compiled chain
+        // parameters get no such help: the check below refuses them.
+        if (consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+            consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+            UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight);
+            LogPrintf("Setting network upgrade activation parameters for %s to height=%d (implied by the Vault height)\n",
+                      HexInt(NetworkUpgradeInfo[Consensus::UPGRADE_PQREADY].nBranchId), consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight);
         }
     }
 
@@ -1644,6 +1655,30 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     return InitError("NU5..NU6.2 cannot be scheduled together with the Vault upgrade (quantum spec R-A3; this node builds V1 history-tree leaves in the Vault epoch)");
                 }
             }
+        }
+    }
+
+    // PQREADY carries OP_CHECKPQSIG, which is defined over the ZIP-243 sighash of v4 transactions only
+    // (R-A3 starts with it), so it has Vault's two schedule rules; and Vault requires it: every vault
+    // owner is a post-quantum key. Equal heights are a schedule (the epoch is then Vault's).
+    {
+        const auto& upgrades = chainparams.GetConsensus().vUpgrades;
+        const int pqHeight = upgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+        const int vaultHeight = upgrades[Consensus::UPGRADE_VAULT].nActivationHeight;
+        if (pqHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+            const int saplingHeight = upgrades[Consensus::UPGRADE_SAPLING].nActivationHeight;
+            if (saplingHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || saplingHeight > pqHeight) {
+                return InitError("The PQREADY upgrade requires Sapling active at or below its height (quantum spec R-A3: OP_CHECKPQSIG is defined for v4 transactions only)");
+            }
+            for (auto i = Consensus::UPGRADE_NU5; i <= Consensus::UPGRADE_NU6_2; i = Consensus::UpgradeIndex(i + 1)) {
+                if (upgrades[i].nActivationHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+                    return InitError("NU5..NU6.2 cannot be scheduled together with the PQREADY upgrade (quantum spec R-A3; this node builds V1 history-tree leaves in the PQREADY epoch)");
+                }
+            }
+        }
+        if (vaultHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+            (pqHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || pqHeight > vaultHeight)) {
+            return InitError("The Vault upgrade requires PQREADY active at or below its height (vault owners are post-quantum keys)");
         }
     }
 
