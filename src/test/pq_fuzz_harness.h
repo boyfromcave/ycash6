@@ -112,7 +112,7 @@ inline bool ModelArgs(const std::vector<valtype>& st, long top, const size_t len
 inline Model RunModel(const std::vector<valtype>& st, unsigned int flags, bool answer)
 {
     Model m;
-    if (!(flags & SCRIPT_VERIFY_VAULT)) { m.err = SCRIPT_ERR_BAD_OPCODE; return m; }
+    if (!(flags & SCRIPT_VERIFY_PQ)) { m.err = SCRIPT_ERR_BAD_OPCODE; return m; }
     const long n = (long)st.size();
     if (n < 2) { m.err = SCRIPT_ERR_INVALID_STACK_OPERATION; return m; }
     const valtype& sch = st[n - 1];
@@ -148,7 +148,7 @@ inline int RunPQScript(const std::vector<unsigned char>& data)
     unsigned int flags = 0;
     if (f & 0x01) flags |= SCRIPT_VERIFY_STRICTENC;
     if (f & 0x02) flags |= SCRIPT_VERIFY_PQ_FALCON;
-    if (f & 0x04) flags |= SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
+    if (f & 0x04) flags |= SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
     const bool hashRight = f & 0x08;
     const int khLenSel = (f >> 4) & 3;
     const bool answer = f & 0x40;
@@ -174,7 +174,7 @@ inline int RunPQScript(const std::vector<unsigned char>& data)
         std::vector<valtype> probe = stack;
         probe.push_back(valtype(32, 0));
         probe.push_back(scheme);
-        const Model probeModel = RunModel(probe, SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ_FALCON, false);
+        const Model probeModel = RunModel(probe, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON, false);
         if (probeModel.err == SCRIPT_ERR_OK) {
             const uint256 h = pq::KeyHash(scheme[0], probeModel.pk);
             kh.assign(h.begin(), h.end());

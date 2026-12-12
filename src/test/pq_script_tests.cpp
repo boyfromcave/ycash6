@@ -43,7 +43,7 @@ namespace {
 const uint32_t VAULT_BRANCH_ID = 0x6d5b7a31;
 const uint8_t SLH = pq::SCHEME_SLH_DSA_SHA2_128S;
 const uint8_t FALCON = pq::SCHEME_FN_DSA_512;
-const unsigned int PQ_FLAGS = SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+const unsigned int PQ_FLAGS = SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
 const unsigned int PQ_FALCON_FLAGS = PQ_FLAGS | SCRIPT_VERIFY_PQ_FALCON;
 
 /** A checker whose answer the test sets, recording what the interpreter hands it. */
@@ -195,7 +195,8 @@ BOOST_AUTO_TEST_CASE(pq_constants)
     BOOST_CHECK_EQUAL(Chunks(Sig(FALCON)).size(), 2U);
     BOOST_CHECK_EQUAL(Chunks(Sig(FALCON)).back().size(), 147U);
     // The flag is its own bit.
-    BOOST_CHECK_EQUAL(SCRIPT_VERIFY_PQ_FALCON & (STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT), 0U);
+    BOOST_CHECK_EQUAL(SCRIPT_VERIFY_PQ_FALCON & (STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ), 0U);
+    BOOST_CHECK_EQUAL(SCRIPT_VERIFY_PQ & (STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ_FALCON), 0U);
     for (ScriptError e : {SCRIPT_ERR_PQ_SCHEME, SCRIPT_ERR_PQ_CHUNK, SCRIPT_ERR_PQ_SIZE, SCRIPT_ERR_PQ_COUNT})
         BOOST_CHECK(std::string(ScriptErrorString(e)) != "unknown error");
     // SHA256(scheme || pk): the scheme byte is bound into the hash.
@@ -724,6 +725,7 @@ BOOST_AUTO_TEST_CASE(pq_flag_plumbing)
         BOOST_CHECK(!IsPQFalconActive(pub, 10000000));
         BOOST_CHECK_EQUAL(GetVaultScriptFlags(10000000, pub), 0U);
         // Once P8 sets the vault height, Falcon (SCRIPT_VERIFY_PQ_FALCON) comes with it, at the same block.
+        pub.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 3000000;
         pub.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 3000000;
         BOOST_CHECK(!IsPQFalconActive(pub, 2999999));
         BOOST_CHECK_EQUAL(GetVaultScriptFlags(2999999, pub), 0U);
@@ -736,6 +738,7 @@ BOOST_AUTO_TEST_CASE(pq_flag_plumbing)
     // IsPQFalconActive and GetVaultScriptFlags: the vault upgrade at 100, Falcon from pqFalconHeight
     // (quantum spec R-A2); a Falcon height below the upgrade's waits for the upgrade.
     Consensus::Params params = Params(CBaseChainParams::REGTEST).GetConsensus();
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 100;
     params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 100;
     struct Row { int falconHeight; int height; bool falcon; };
     for (const Row& r : std::vector<Row>{{NONE, 99, false}, {NONE, 100, false}, {NONE, 100000, false},
@@ -753,6 +756,7 @@ BOOST_AUTO_TEST_CASE(pq_flag_plumbing)
         BOOST_CHECK_EQUAL((f & SCRIPT_VERIFY_PQ_FALCON) != 0, r.falcon);
     }
     // without the vault upgrade at all, never
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = NONE;
     params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = NONE;
     params.pqFalconHeight = 0;
     BOOST_CHECK(!IsPQFalconActive(params, 1000000));
@@ -1066,6 +1070,8 @@ BOOST_AUTO_TEST_CASE(pq_one_per_evaluation)
         BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_COUNT);
         // exactly one copy is fine
         BOOST_CHECK_EQUAL(Eval(Cat(items, Amplify(21, 1)), flags, checker), SCRIPT_ERR_OK);
+        // and under SCRIPT_VERIFY_PQ alone (a PQREADY-only height: no CSV, no set opcodes)
+        BOOST_CHECK_EQUAL(Eval(Cat(items, Amplify(21, 1)), SCRIPT_VERIFY_PQ, checker), SCRIPT_ERR_OK);
     }
     // Reviewer A's: 16 items (8 filler + a Falcon check's 8), 16 x OP_PICK per copy, 11 copies
     // (198 ops, under the 201 limit).
@@ -1080,8 +1086,9 @@ BOOST_AUTO_TEST_CASE(pq_one_per_evaluation)
         BOOST_CHECK_EQUAL(Eval(Cat(s, Amplify(16, 11)), flags, checker), SCRIPT_ERR_PQ_COUNT);
         BOOST_CHECK_EQUAL(checker.calls, callsBefore + 1);   // the second never reaches the verifier
     }
-    // Without SCRIPT_VERIFY_VAULT the opcode is BAD_OPCODE before any count.
+    // Without SCRIPT_VERIFY_PQ the opcode is BAD_OPCODE before any count; the set opcodes' flag does not admit it.
     BOOST_CHECK_EQUAL(Eval(Cat(items, Amplify(21, 2)), SCRIPT_VERIFY_P2SH, checker), SCRIPT_ERR_BAD_OPCODE);
+    BOOST_CHECK_EQUAL(Eval(Cat(items, Amplify(21, 2)), SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_PQ_FALCON, checker), SCRIPT_ERR_BAD_OPCODE);
     // Unexecuted branches do not count.
     {
         const CScript s = Cat(items, CScript() << OP_0 << OP_IF << OP_CHECKPQSIG << OP_CHECKPQSIG << OP_ENDIF
@@ -1136,6 +1143,7 @@ BOOST_AUTO_TEST_CASE(pq_v5_invalid_under_vault)
         UpdateNetworkUpgradeParameters(idx, 1);
     }
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU5, 5);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     const CChainParams& chainparams = Params();
     BOOST_CHECK_EQUAL(CurrentEpochBranchId(8, chainparams.GetConsensus()), NetworkUpgradeInfo[Consensus::UPGRADE_NU5].nBranchId);
@@ -1187,7 +1195,96 @@ BOOST_AUTO_TEST_CASE(pq_v5_invalid_under_vault)
 
     for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
                      Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY,
-                     Consensus::UPGRADE_NU5, Consensus::UPGRADE_VAULT}) {
+                     Consensus::UPGRADE_NU5, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT}) {
+        UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    }
+    SelectParams(CBaseChainParams::MAIN);
+}
+
+BOOST_AUTO_TEST_CASE(pqready_flags_by_height)
+{
+    // PQREADY at 100, Vault at 200: OP_CHECKPQSIG's flag from 100, CSV and the set opcodes' flag from 200,
+    // Falcon from max(100, pqFalconHeight). With both at one height the flags are the pre-split union plus
+    // SCRIPT_VERIFY_PQ.
+    const int NONE = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const unsigned int VAULT_BITS = SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+    Consensus::Params params = Params(CBaseChainParams::REGTEST).GetConsensus();
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 100;
+    params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 200;
+    struct Row { int falconHeight; int height; unsigned int flags; };
+    for (const Row& r : std::vector<Row>{
+             {NONE, 99, 0U}, {NONE, 100, SCRIPT_VERIFY_PQ}, {NONE, 199, SCRIPT_VERIFY_PQ}, {NONE, 200, SCRIPT_VERIFY_PQ | VAULT_BITS},
+             {0, 99, 0U}, {0, 100, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON}, {0, 199, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON},
+             {0, 200, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | VAULT_BITS},
+             {150, 149, SCRIPT_VERIFY_PQ}, {150, 150, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON},
+             {250, 200, SCRIPT_VERIFY_PQ | VAULT_BITS}, {250, 250, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | VAULT_BITS}}) {
+        params.pqFalconHeight = r.falconHeight;
+        BOOST_CHECK_MESSAGE(GetVaultScriptFlags(r.height, params) == r.flags, strprintf("falcon %d height %d", r.falconHeight, r.height));
+        BOOST_CHECK_EQUAL(IsPQFalconActive(params, r.height), (r.flags & SCRIPT_VERIFY_PQ_FALCON) != 0);
+    }
+    // One height for both.
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 200;
+    params.pqFalconHeight = 0;
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(199, params), 0U);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(200, params), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | VAULT_BITS);
+    // PQREADY alone: never the set opcodes' flag, never CSV. Falcon follows PQREADY, not Vault.
+    params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = NONE;
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(1000000, params), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON);
+    BOOST_CHECK(IsPQFalconActive(params, 200));
+    // Vault without PQREADY is not a schedule (init.cpp refuses it); the helper then gives nothing at all,
+    // so a set opcode can never be admitted without OP_CHECKPQSIG.
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = NONE;
+    params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 200;
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(1000000, params), 0U);
+    BOOST_CHECK(!IsPQFalconActive(params, 1000000));
+    // The fast testnet: both at 510,400, the flags of the pre-split binary plus SCRIPT_VERIFY_PQ.
+    const Consensus::Params& fast = Params(CBaseChainParams::TESTNET).GetConsensus();
+    BOOST_CHECK_EQUAL(fast.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight, 510400);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(510399, fast), 0U);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(510400, fast), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | VAULT_BITS);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight, NONE);
+}
+
+BOOST_AUTO_TEST_CASE(pq_v5_invalid_from_pqready)
+{
+    // R-A3 starts at PQREADY: at a PQREADY-only height (10..19, Vault at 20) a v5 transaction is invalid,
+    // with the reject reason the rule has always had; before PQREADY the rule is silent.
+    SelectParams(CBaseChainParams::REGTEST);
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+                     Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY}) {
+        UpdateNetworkUpgradeParameters(idx, 1);
+    }
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_NU5, 5);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 20);
+    const CChainParams& chainparams = Params();
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(10, chainparams.GetConsensus()), PQREADY_BRANCH_ID);
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(19, chainparams.GetConsensus()), PQREADY_BRANCH_ID);
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(20, chainparams.GetConsensus()), VAULT_BRANCH_ID);
+
+    CMutableTransaction mtx4 = SaplingTx();
+    mtx4.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    const CTransaction tx4(mtx4);
+    CMutableTransaction m5 = mtx4;
+    m5.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
+    m5.nVersion = ZIP225_TX_VERSION;
+    m5.nConsensusBranchId = PQREADY_BRANCH_ID;
+    const CTransaction tx5(m5);
+    for (bool isMined : {false, true}) {
+        CValidationState s9;
+        ContextualCheckTransaction(tx5, s9, chainparams, 9, isMined, NotInIBD);
+        BOOST_CHECK(s9.GetRejectReason() != "bad-vault-tx-version-group-id");
+        for (int h : {10, 15, 19, 20}) {
+            CValidationState s;
+            BOOST_CHECK(!ContextualCheckTransaction(tx5, s, chainparams, h, isMined, NotInIBD));
+            BOOST_CHECK_EQUAL(s.GetRejectReason(), "bad-vault-tx-version-group-id");
+            CValidationState sv4;
+            BOOST_CHECK(ContextualCheckTransaction(tx4, sv4, chainparams, h, isMined, NotInIBD));
+        }
+    }
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+                     Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY,
+                     Consensus::UPGRADE_NU5, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT}) {
         UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     }
     SelectParams(CBaseChainParams::MAIN);
@@ -1201,6 +1298,7 @@ BOOST_AUTO_TEST_CASE(pq_rechecks_refuse_v5)
     SelectParams(CBaseChainParams::REGTEST);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     const Consensus::Params& params = Params().GetConsensus();
 
@@ -1267,6 +1365,7 @@ BOOST_AUTO_TEST_CASE(pq_rechecks_refuse_v5)
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     SelectParams(CBaseChainParams::MAIN);
 }

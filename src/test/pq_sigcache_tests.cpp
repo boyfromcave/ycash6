@@ -35,7 +35,7 @@ const uint32_t VAULT_BRANCH_ID = 0x6d5b7a31;
 const uint8_t SLH = pq::SCHEME_SLH_DSA_SHA2_128S;
 const uint8_t FALCON = pq::SCHEME_FN_DSA_512;
 const unsigned int FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY |
-                           SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ_FALCON;
+                           SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON;
 const CAmount AMOUNT = 123456;
 
 struct PQKey {
@@ -288,10 +288,10 @@ BOOST_AUTO_TEST_CASE(pq_sigcache_interpreter_path)
         BOOST_CHECK_EQUAL(GetPQSigCacheHits(), h + 1);     // the second good run only
         // a warm entry never lifts a gate the interpreter applies before CheckPQSig: Falcon
         // without SCRIPT_VERIFY_PQ_FALCON (a reorg below pqFalconHeight) and OP_CHECKPQSIG
-        // without SCRIPT_VERIFY_VAULT keep their errors, and do not consult the cache
+        // without SCRIPT_VERIFY_PQ keep their errors, and do not consult the cache
         BOOST_CHECK_EQUAL(run(scriptSig(sig), tx, true, FLAGS & ~SCRIPT_VERIFY_PQ_FALCON),
                           scheme == SLH ? SCRIPT_ERR_OK : SCRIPT_ERR_PQ_SCHEME);
-        BOOST_CHECK_EQUAL(run(scriptSig(sig), tx, true, FLAGS & ~(SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_VAULT)),
+        BOOST_CHECK_EQUAL(run(scriptSig(sig), tx, true, FLAGS & ~(SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_PQ)),
                           SCRIPT_ERR_BAD_OPCODE);
         BOOST_CHECK_EQUAL(GetPQSigCacheHits(), h + (scheme == SLH ? 2 : 1));
         const uint64_t h2 = GetPQSigCacheHits();

@@ -1126,6 +1126,7 @@ BOOST_AUTO_TEST_CASE(pq_falcon_mirror_equals_consensus)
     for (int vaultH : { NEVER, 0, 10, 50 }) {
         for (int falconH : { NEVER, 0, 5, 10, 30, 50, 70 }) {
             Consensus::Params c = ::Params(CBaseChainParams::REGTEST).GetConsensus();
+            c.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = vaultH;
             c.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = vaultH;
             c.pqFalconHeight = falconH;
             yellowback::Params p = RegtestParams(1, 0, 0, uint256S("5e75"));
@@ -1152,6 +1153,7 @@ BOOST_AUTO_TEST_CASE(pq_falcon_mirror_public_networks)
         BOOST_CHECK_EQUAL(c.pqFalconHeight, 0);
         BOOST_CHECK_EQUAL(c.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
         BOOST_CHECK_EQUAL(yellowback::PQFalconHeightOf(c), -1);
+        c.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 3000000;
         c.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 3000000;
         BOOST_CHECK_EQUAL(yellowback::PQFalconHeightOf(c), 3000000);
         yellowback::Params p = RegtestParams(1, 0, 0, uint256S("5e75"));

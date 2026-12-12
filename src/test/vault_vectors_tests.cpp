@@ -417,7 +417,7 @@ BOOST_AUTO_TEST_CASE(pq_owner_spends)
     UniValue doc = Vectors();
     const UniValue& sp = doc["ownerSpends"];
     BOOST_REQUIRE(sp.size() >= 4);
-    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
     // The Falcon owner's key is reproduced from its seed (pq::KeyGen).
     const UniValue& fo = doc["falconOwner"];
     std::vector<unsigned char> fpk, fsk;

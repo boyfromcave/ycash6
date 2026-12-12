@@ -270,6 +270,7 @@ TEST(Yugen, PQRecheckAcceptsYugenGroup) {
     SelectParams(CBaseChainParams::REGTEST);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, 16);
     const Consensus::Params& params = Params().GetConsensus();
@@ -339,6 +340,7 @@ TEST(Yugen, PQRecheckAcceptsYugenGroup) {
     EXPECT_EQ(*v5, R_A3);
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
@@ -522,6 +524,7 @@ TEST(Yugen, LeafEnvelopeIsFixed) {
     SelectParams(CBaseChainParams::REGTEST);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 16);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 16);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, 32);
     const int h = 70, ha = 64;   // the anchor slot 4 resolves to 64 at 70
@@ -564,6 +567,7 @@ TEST(Yugen, LeafEnvelopeIsFixed) {
     EXPECT_EQ(reason(w), "bad-yugen-leaf-expiry");
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
@@ -587,6 +591,7 @@ TEST(Yugen, CoinbaseIsNeverYugen) {
     SelectParams(CBaseChainParams::REGTEST);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 16);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 16);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, 32);
     const int h = 70, ha = 64;
@@ -634,6 +639,7 @@ TEST(Yugen, CoinbaseIsNeverYugen) {
     EXPECT_EQ(check(plain, dos), "");
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);

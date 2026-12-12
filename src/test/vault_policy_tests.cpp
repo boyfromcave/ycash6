@@ -92,11 +92,12 @@ struct RegtestVault {
         SelectParams(CBaseChainParams::REGTEST);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     }
     ~RegtestVault()
     {
-        for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_VAULT})
+        for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT})
             UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
         SelectParams(CBaseChainParams::MAIN);
     }
@@ -157,6 +158,30 @@ BOOST_AUTO_TEST_CASE(templates_standard_from_activation)
         before.vout.push_back(CTxOut(100000, spk));
         BOOST_CHECK(!IsStandardTx(CTransaction(before), reason, Params(), 9));
         BOOST_CHECK_EQUAL(reason, "scriptpubkey");
+        CMutableTransaction after = Tx(10);
+        after.vout.push_back(CTxOut(100000, spk));
+        reason.clear();
+        BOOST_CHECK_MESSAGE(IsStandardTx(CTransaction(after), reason, Params(), 10), reason);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(templates_not_standard_at_pqready_only)
+{
+    // PQREADY at 5, Vault at 10 (RegtestVault sets both to 10; PQREADY is moved down here): the V and I
+    // templates stay non-standard through the PQREADY-only heights.
+    RegtestVault rv;
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 5);
+    std::string reason;
+    VaultParams vp = Params1();
+    CScript vspk = BuildVault(vp);
+    CScript ispk = BuildIntent(IntentFor(vp, vspk, GetScriptForDestination(Key(3).GetID())));
+    for (const CScript& spk : {vspk, ispk}) {
+        for (int h : {4, 5, 9}) {
+            CMutableTransaction before = Tx(h);
+            before.vout.push_back(CTxOut(100000, spk));
+            BOOST_CHECK(!IsStandardTx(CTransaction(before), reason, Params(), h));
+            BOOST_CHECK_EQUAL(reason, "scriptpubkey");
+        }
         CMutableTransaction after = Tx(10);
         after.vout.push_back(CTxOut(100000, spk));
         reason.clear();
