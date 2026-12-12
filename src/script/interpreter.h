@@ -108,8 +108,9 @@ enum
     SCRIPT_VERIFY_PQ_FALCON = (1U << 12),
 
     // Evaluate OP_CHECKPQSIG (0xc2), from UPGRADE_PQREADY. Without it the opcode is
-    // SCRIPT_ERR_BAD_OPCODE; SCRIPT_VERIFY_VAULT does not admit it. Vault requires PQREADY, so a
-    // height's flags carry this one wherever they carry SCRIPT_VERIFY_VAULT (GetVaultScriptFlags).
+    // SCRIPT_ERR_BAD_OPCODE; SCRIPT_VERIFY_VAULT does not admit it. Vault requires PQREADY (init.cpp),
+    // so in every schedule a node accepts a height's flags carry this one wherever they carry
+    // SCRIPT_VERIFY_VAULT; GetVaultScriptFlags sets the two independently.
     SCRIPT_VERIFY_PQ = (1U << 13),
 };
 

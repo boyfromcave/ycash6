@@ -853,12 +853,15 @@ bool IsPQFalconActive(const Consensus::Params& params, int nHeight)
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
     // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
-    // requires PQREADY at or below its height (init.cpp): CSV and the set opcodes on top.
-    if (!params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY))
-        return 0;
-    unsigned int flags = SCRIPT_VERIFY_PQ;
-    if (IsPQFalconActive(params, nHeight))
-        flags |= SCRIPT_VERIFY_PQ_FALCON;
+    // requires PQREADY at or below its height (init.cpp): CSV and the set opcodes on top. The two
+    // parts are composed independently: were Vault ever active without PQREADY, CSV and the set
+    // opcodes would stay with the other Vault rules and only OP_CHECKPQSIG would be refused.
+    unsigned int flags = 0;
+    if (params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY)) {
+        flags |= SCRIPT_VERIFY_PQ;
+        if (IsPQFalconActive(params, nHeight))
+            flags |= SCRIPT_VERIFY_PQ_FALCON;
+    }
     if (params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT))
         flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
     return flags;

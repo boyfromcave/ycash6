@@ -1231,11 +1231,14 @@ BOOST_AUTO_TEST_CASE(pqready_flags_by_height)
     params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = NONE;
     BOOST_CHECK_EQUAL(GetVaultScriptFlags(1000000, params), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON);
     BOOST_CHECK(IsPQFalconActive(params, 200));
-    // Vault without PQREADY is not a schedule (init.cpp refuses it); the helper then gives nothing at all,
-    // so a set opcode can never be admitted without OP_CHECKPQSIG.
+    // Vault without PQREADY is not a schedule (init.cpp refuses it). The helper composes the two parts
+    // independently, so CSV and the set opcodes stay with the other Vault rules (BIP68, the vault state)
+    // and only OP_CHECKPQSIG and Falcon are refused.
     params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = NONE;
     params.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 200;
-    BOOST_CHECK_EQUAL(GetVaultScriptFlags(1000000, params), 0U);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(199, params), 0U);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(200, params), VAULT_BITS);
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(1000000, params), VAULT_BITS);
     BOOST_CHECK(!IsPQFalconActive(params, 1000000));
     // The fast testnet: both at 510,400, the flags of the pre-split binary plus SCRIPT_VERIFY_PQ.
     const Consensus::Params& fast = Params(CBaseChainParams::TESTNET).GetConsensus();
