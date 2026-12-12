@@ -93,6 +93,7 @@ on:
       - harden/yellowback
       - upgrade/vault
       - upgrade/yugen
+      - upgrade/pqready
       - upgrade/vault-in-term
       - upgrade/quantum-vaults
       - feature/yellowback
