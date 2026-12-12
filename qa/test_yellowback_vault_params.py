@@ -37,6 +37,8 @@ def klass(cls, height, extra=""):
     return """class %s : public CChainParams {
 public:
     %s() {
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = 270013;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
@@ -51,6 +53,7 @@ static %s %s;
 
 UPGRADES_H = """static const uint32_t SLOW_SHADOW_BRANCH_ID = 0x57a24d5d;
 static const uint32_t SLOW_VAULT_BRANCH_ID = 0xe1f1cc08;
+static const uint32_t SLOW_PQREADY_BRANCH_ID = 0xca64035f;
 static const uint32_t LEGACY_SHADOW_BRANCH_ID = 0x35706728;
 """
 UPGRADES_CPP = """const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
@@ -62,6 +65,10 @@ UPGRADES_CPP = """const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_
         // testnet-yb-slow's
         .nBranchId = SLOW_SHADOW_BRANCH_ID,
         .strName = "Shadow",
+    },
+    {
+        .nBranchId = 0x50515231,
+        .strName = "PQReady",
     },
     {
         .nBranchId = 0x6d5b7a31,
@@ -81,6 +88,7 @@ def testnet(fast="Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT", slow="Consen
     base of testnet-yb-slow and testnet-legacy (the shadow-fork plan), and those two."""
     if slow_extra is None:
         slow_extra = ("        consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nBranchId = SLOW_SHADOW_BRANCH_ID;\n"
+                      "        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nBranchId = SLOW_PQREADY_BRANCH_ID;\n"
                       "        consensus.vUpgrades[Consensus::UPGRADE_VAULT].nBranchId = SLOW_VAULT_BRANCH_ID;\n")
     if legacy_extra is None:
         legacy_extra = "        consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nBranchId = LEGACY_SHADOW_BRANCH_ID;\n"
@@ -94,6 +102,8 @@ protected:
 class CTestNetFastParams : public CTestNetParams {
 public:
     CTestNetFastParams() {
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
 %s    }
@@ -107,7 +117,7 @@ protected:
         consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nActivationHeight = nSplitHeight + 1;
     }
 };
-""" % (split, base_extra, fast, fast_extra, shadow_extra)
+""" % (split, base_extra, fast, fast, fast_extra, shadow_extra)
     for cls, height, extra in (("CTestNetSlowParams", slow, slow_extra), ("CTestNetLegacyParams", legacy, legacy_extra)):
         out += """class %s : public CTestNetShadowParams {
 public:
@@ -231,6 +241,13 @@ class VaultParams(unittest.TestCase):
         self.assertEqual(r["test"]["slow"]["vault_branch_id"], "e1f1cc08")
         self.assertEqual(r["test"]["slow"]["shadow_branch_id"], "57a24d5d")
         self.assertEqual(r["test"]["legacy"]["shadow_branch_id"], "35706728")
+        # PQREADY (doc/pqready.md): a height only where Vault has one (fast, the same height), its own IDs.
+        for net in (r["main"], r["regtest"], r["test"]["slow"], r["test"]["legacy"]):
+            self.assertEqual(net["pqready_activation_height"], "NO_ACTIVATION_HEIGHT")
+        self.assertEqual(r["test"]["fast"]["pqready_activation_height"], r["test"]["fast"]["vault_activation_height"])
+        for net in (r["main"], r["regtest"], r["test"]["fast"], r["test"]["legacy"]):
+            self.assertEqual(net["pqready_branch_id"], "50515231")
+        self.assertEqual(r["test"]["slow"]["pqready_branch_id"], "ca64035f")
         self.assertEqual(r["test"]["slow"]["shadow_split_height"], r["test"]["legacy"]["shadow_split_height"])
         self.assertNotIn("shadow_split_height", r["test"]["fast"])
         self.assertNotIn("shadow_split_height", r["main"])
