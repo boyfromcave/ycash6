@@ -263,7 +263,7 @@ class PQReadyMixedTest(PQReadyThenVaultTest):
         for w in wrong:
             for hex_, label in self.spends(w, i):
                 self.probe(stage, hex_, label, REFUSE)
-                if w in block_wrong and 'SLH' in label:
+                if w in block_wrong:        # SLH-DSA and FN-DSA-512, one block each
                     self.block_probe(stage, [hex_], label)
         txids = []
         for hex_, label in self.spends(cur, i):
