@@ -14,7 +14,7 @@ as before, never activate on a network that schedules these upgrades.
 
 | Upgrade | Branch ID | Carries |
 |---|---|---|
-| PQREADY | `50515231` (testnet-yb-slow: `ca64035f`) | `OP_CHECKPQSIG` (0xc2) with both schemes, `TX_PQPKH`, `TX_PQCHANNEL`, the post-quantum addresses, the v4-only rule (R-A3) |
+| PQREADY | `50515231` (testnet-yb-slow: `ca64035f`) | `OP_CHECKPQSIG` (0xc2) with both schemes, `TX_PQPKH`, `TX_PQCHANNEL`, the post-quantum addresses, the v4-only rule (R-A3; "The v4-only rule" below) |
 | Vault | `6d5b7a31` (testnet-yb-slow: `e1f1cc08`) | `OP_CHECKSETSIG`, `OP_CHECKSETDORMANT`, `OP_CHECKSEQUENCEVERIFY` and BIP68, the vault templates, the YED module, price tags, fee payees |
 | Yugen | `59474e30` | the Yugen pool |
 
@@ -43,6 +43,33 @@ bits from Vault's. In every schedule a node accepts the Vault bits never appear 
 set opcodes would stay in step with the other Vault rules (BIP68, the vault state), which read the
 Vault height directly, and only `OP_CHECKPQSIG` would be refused. Code that means "Vault is active"
 tests `SCRIPT_VERIFY_VAULT`, not a non-zero result.
+
+## The v4-only rule
+
+The post-quantum signatures are defined over the ZIP-243 sighash of v4 transactions only (quantum
+spec R-A3, U-26), so from PQREADY a transaction whose version group is not Sapling's must be invalid.
+It is, and it was before PQREADY: on every schedule a node accepts the reject reason is
+
+    bad-sapling-tx-version-group-id
+
+from the rule `ContextualCheckTransaction` has applied in every epoch since Sapling ("Rules that
+became inactive after NU5 activation", `src/main.cpp`): while NU5 is not active, only the Sapling
+version group (and, from Yugen, Yugen's own) is valid. Mempool and block alike; `submitblock` answers
+with the same reason. PQREADY cannot be scheduled with NU5 to NU6.2 (start-up refuses it, below), so
+NU5 is never active on a chain with PQREADY and this is the only rule that runs.
+
+The rule that names `bad-vault-tx-version-group-id` sits under `if (nu5Active)` in the same
+function. It tests `UPGRADE_PQREADY` since the split (it tested `UPGRADE_VAULT` before), and it is
+unreachable in every accepted schedule: it would decide only on a chain where NU5 and PQREADY are
+both active. It stays as the guard for that case, should the start-up rule ever be lifted without a
+ZIP-244 message for these signatures being defined. A client that matches on a reject reason matches
+`bad-sapling-tx-version-group-id`; no node on any network answers with the other.
+
+`pqready_then_vault.py` sends a v5 transaction in the PQREADY epoch, to the mempool and in a block,
+and asserts the reason. The unit test `pq_v5_invalid_from_pqready` asserts it at PQREADY-only
+heights with no NU5 height; `pq_v5_invalid_from_pqready_nu5_scheduled_arm` and
+`pq_v5_invalid_under_vault` reach the other arm by setting NU5 in the parameters by hand, which no
+node can be started with.
 
 ## Schedules
 
@@ -76,6 +103,13 @@ output is refused, in the mempool and in a block, with `bad-txns-vault-preactiva
 activation floor, `src/vault/state.cpp`): what was not spent in the PQREADY epoch stays unspent.
 Nothing is to be locked in a vault before Vault is active. `pqready_vault_reorg.py` asserts all of it.
 
+The same holds for an output with the intent (I) template's bytes. Below Vault its RELEASE branch
+(`<delay> OP_CHECKSEQUENCEVERIFY`) is `<delay> OP_NOP3`: a block may hold a spend of it with no
+signature and no relative lock, as before the split and before Vault on any chain (relay policy
+refuses the spend as a discouraged NOP, so it takes a miner). The split does not widen it: CANCEL
+(`OP_CHECKSETSIG`) and the third branch (`OP_CHECKSETDORMANT`) stay bad opcodes until Vault, and from
+the Vault block the activation floor refuses every branch of an intent-shaped output made earlier.
+
 ## Regtest
 
     -nuparams=50515231:<h>                          PQREADY alone
@@ -91,17 +125,36 @@ meaning. Compiled chain parameters get no such help.
 `getblockchaininfo.upgrades` gains the `50515231` entry (`PQReady`) wherever PQREADY has a height. `getnewaddress pq`, payments to
 and from post-quantum addresses and a `pq` payout in `getcoinbasetemplatefor` are available from
 PQREADY; their refusals say "the PQREADY upgrade" where they said "the vault upgrade". `vault_*`,
-`set_*` and `yed_*` are unchanged and stay on Vault. The reject reason of the v4-only rule keeps its
-name, `bad-vault-tx-version-group-id`.
+`set_*` and `yed_*` are unchanged and stay on Vault. A v5 transaction is refused with
+`bad-sapling-tx-version-group-id`, in the PQREADY epoch as in every epoch since Sapling ("The v4-only
+rule" above); `bad-vault-tx-version-group-id` is not a reason a node gives.
 
 ## Tests
 
 `qa/rpc-tests/pqready_same_height.py`, `qa/rpc-tests/pqready_then_vault.py` (`--gap=10`, `--gap=1`),
 `qa/rpc-tests/vault_pq_reorg.py --pqready-only`, `qa/rpc-tests/pqready_vault_reorg.py` (reorgs across
-both boundaries, the vault-shaped output, `-reindex`), `qa/rpc-tests/pqready_mixed.py` (one chain
+both boundaries, the vault-shaped and the intent-shaped output, `-reindex`), `qa/rpc-tests/pqready_mixed.py` (one chain
 shared with a koganyd; needs `KOGANY_BIN`); Rust `history::tests::pqready_takes_the_v1_arm`; gtest `PQReadyUpgrade.*`; `pq_script_tests`
-(`pqready_flags_by_height`, `pq_v5_invalid_from_pqready`), `pq_channel_tests`
+(`pqready_flags_by_height`, `pq_v5_invalid_from_pqready`, `pq_v5_invalid_from_pqready_nu5_scheduled_arm`), `pq_channel_tests`
 (`pq_standardness_from_pqready`), `vault_policy_tests` (`templates_not_standard_at_pqready_only`).
+
+Blocks refused by ycashd alone, built in Python and given to `submitblock` (`pqready_then_vault.py`,
+both gaps): a `TX_PQPKH` spend in the last block before PQREADY; a spend that executes
+`OP_CHECKSETDORMANT` and a spend signed for Vault's ID in a block of the PQREADY epoch; a v5
+transaction there; an `OP_CHECKSEQUENCEVERIFY` spend with a final nSequence in the Vault block.
+For a script failure `submitblock` says `rejected` and the node names no script error (the checks run
+in the script-check queue); the test asserts that the block is marked invalid and that the mempool
+refuses the same transaction with the script error.
+
+In CI (`.github/workflows/yellowback-tests.yml`, the push tier's functional shards):
+`pqready_same_height`, `pqready_then_vault` (gap 10) and `pqready_vault_reorg` are in
+`YELLOWBACK_SCRIPTS`; `pqready_then_vault.py --gap=1` and `vault_pq_reorg.py --pqready-only` are the
+`YELLOWBACK_PQREADY_GAP1` and `YELLOWBACK_PQREADY_ONLY` entries, run by the last yellowback shard. All
+five are registered in `qa/pull-tester/rpc-tests.py`. In the mixed-line manifest
+(`qa/kogany-mixed-shards.txt`) the three scripts are `excluded`, and `pqready_mixed.py` is run by
+hand (`REGISTRATION_EXCLUDE` in `qa/yellowback-audit.sh`): the koganyd the mixed tier pins
+(`KOGANY_COMMIT`) has no PQREADY slot. They join the mixed tier, `pqready_mixed.py` as a `direct`
+row like `kogany_mixed_smoke`, when that pin moves to a kogany commit with the slot.
 
 Not tested: the start-up refusal of a compiled schedule with a Vault height and no PQREADY height
 (regtest cannot reach it: `-nuparams` implies PQREADY), and a sync of the fast testnet through
