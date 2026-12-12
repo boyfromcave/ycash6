@@ -44,7 +44,7 @@ static const unsigned int MAX_P2SH_SIGOPS = 15;
 static const unsigned int MAX_STANDARD_TX_SIGOPS = MAX_BLOCK_SIGOPS/5;
 /** The largest `YV` act OP_RETURN scriptPubKey relayed once UPGRADE_VAULT is active (plan §15.5). */
 static const unsigned int MAX_VAULT_ACT_BYTES = 1200;
-/** The largest standard scriptSig of an input spending TX_PQPKH or a vault template once UPGRADE_VAULT
+/** The largest standard scriptSig of an input spending TX_PQPKH or a vault template once UPGRADE_PQREADY
  *  is active (quantum spec §0, §2.3, F-6): an SLH-DSA spend is 7,939 bytes. */
 static const unsigned int MAX_STANDARD_PQ_SCRIPTSIG = 9000;
 /** The largest standard scriptSig of every other input (Bitcoin's 15-of-15 P2SH multisig bound). */
