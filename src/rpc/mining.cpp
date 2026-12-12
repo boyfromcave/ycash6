@@ -525,7 +525,7 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
             "  \"curtime\" : ttt,                   (numeric) current timestamp in seconds since epoch (Jan 1 1970 GMT)\n"
             "  \"bits\" : \"xxx\",                    (string) compressed target of next block\n"
             "  \"height\" : n,                      (numeric) The height of the next block\n"
-            "  \"pqcoinbase\" : {                   (json object) The post-quantum coinbase rule at that height\n"
+            "  \"pqcoinbase\" : {                   (json object) The post-quantum coinbase rule at that height; present only on a network that has a step 1 height\n"
             "    \"step\" : n,                      (numeric) 0: coinbase as before; 1: a coinbase output paying a post-quantum address is spent without being shielded; 2: a coinbase pays post-quantum addresses only\n"
             "    \"step1height\" : n,               (numeric) the height step 1 applies from, -1 if this network has none\n"
             "    \"step2height\" : n                (numeric) the height step 2 applies from, -1 if this network has none\n"
@@ -878,7 +878,9 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
     result.pushKV("bits", strprintf("%08x", pblock->nBits));
     result.pushKV("height", (int64_t)(pindexPrev->nHeight+1));
     if (yellowback::g_yellowback) result.pushKV("yellowback", yellowback::g_yellowback->TemplateInfo(GetTime(), pblock->vtx[0].vin[0].scriptSig));
-    result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, pindexPrev->nHeight + 1));
+    // Only on a network that has the rule (a step 1 height): elsewhere the template's key set is the stock one.
+    if (consensus.nPQCoinbaseHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, pindexPrev->nHeight + 1));
 
     return result;
 }
@@ -1014,6 +1016,9 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
         unsigned int nYdfFeePercentage =
             GetArg("-ydf", DEFAULT_YDF_FEE_PERCENTAGE);
         nFoundersReward = nBlockSubsidy * nYdfFeePercentage / 100;
+        // From step 2 of the PQREADY coinbase rule the node's coinbase leaves the output out (miner.cpp).
+        if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(Params().GetFoundersRewardScriptAtHeight(nHeight)))
+            nFoundersReward = 0;
     }
     CAmount nMinerReward = nBlockSubsidy - nFoundersReward;
     result.pushKV("miner", ValueFromAmount(nMinerReward));
@@ -1079,7 +1084,7 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "  \"txcount\" : n,                (numeric) the number of transaction ids the amount was derived from\n"
             "  \"flags\" : \"hex\",              (string) the scriptSig bytes after <height> OP_0 (the Yellowback quote tag, or empty), as getblocktemplate's coinbaseaux.flags\n"
             "  \"sigops\" : n,                 (numeric) the coinbase's legacy signature-operation count\n"
-            "  \"pqcoinbase\" : {\"step\" : n, \"step1height\" : n, \"step2height\" : n}   (json object) the post-quantum coinbase rule at height, as in getblocktemplate\n"
+            "  \"pqcoinbase\" : {\"step\" : n, \"step1height\" : n, \"step2height\" : n}   (json object) the post-quantum coinbase rule at height, as in getblocktemplate (present only on a network that has a step 1 height)\n"
             "}\n"
             "\nFrom step 2 of the post-quantum coinbase rule (pqcoinbase.step2height) only a post-quantum address is paid: any other\n"
             "kind is refused with \"Address type cannot receive a coinbase at height ...\", the coinbase carries no development-fund\n"
@@ -1306,7 +1311,8 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     result.pushKV("txcount", (int64_t)vTxids.size());
     result.pushKV("flags", HexStr(coinbaseFlags.begin(), coinbaseFlags.end()));
     result.pushKV("sigops", (int64_t)nCoinbaseSigOps);
-    result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, nHeight));
+    if (consensus.nPQCoinbaseHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, nHeight));
     return result;
 }
 
