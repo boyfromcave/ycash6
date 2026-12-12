@@ -7760,7 +7760,11 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
             auto ztxoSelectorOpt = pwalletMain->ZTXOSelectorForAddress(
                 sender.value(),
                 true,
-                strategy.AllowRevealedSenders() && !hasTransparentRecipient
+                // The PQREADY coinbase rule, step 2: from that height no coinbase coin must be shielded
+                // (IsCoinbaseShieldingWaived), so a transparent recipient no longer keeps the address's
+                // mature coinbase out of the selection.
+                strategy.AllowRevealedSenders() &&
+                    (!hasTransparentRecipient || IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nextBlockHeight))
                 ? TransparentCoinbasePolicy::Allow
                 : TransparentCoinbasePolicy::Disallow,
                 strategy.PermittedAccountSpendingPolicy());

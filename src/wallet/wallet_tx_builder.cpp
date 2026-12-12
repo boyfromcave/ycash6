@@ -904,6 +904,15 @@ CAmount GetConstrainedFee(
             DUMMY_TX_SIZE);
 }
 
+/** The PQREADY coinbase rule, step 2 (doc/pqready.md): from that height no coinbase coin is under the shielding
+ *  rule, whatever its script (IsCoinbaseShieldingWaived), so a selection that holds transparent coinbase may pay
+ *  a transparent recipient and make change like any other. cs_main is held (ResolveInputsAndPayments). */
+static bool CoinbaseReleasedNext()
+{
+    AssertLockHeld(cs_main);
+    return IsPQCoinbaseStep2Active(Params().GetConsensus(), chainActive.Height() + 1);
+}
+
 static tl::expected<void, InputSelectionError>
 AddChangePayment(
         const SpendableInputs& spendable,
@@ -915,7 +924,7 @@ AddChangePayment(
     assert(changeAmount > 0);
 
     // When spending transparent coinbase outputs, all inputs must be fully consumed.
-    if (spendable.HasTransparentCoinbase()) {
+    if (spendable.HasTransparentCoinbase() && !CoinbaseReleasedNext()) {
         return tl::make_unexpected(ChangeNotAllowedError(spendable.Total(), targetAmount));
     }
 
@@ -1180,7 +1189,7 @@ WalletTxBuilder::ResolveInputsAndPayments(
     }
 
     // When spending transparent coinbase outputs they may only be sent to shielded recipients.
-    if (spendableMut.HasTransparentCoinbase() && resolved.HasTransparentRecipient()) {
+    if (spendableMut.HasTransparentCoinbase() && resolved.HasTransparentRecipient() && !CoinbaseReleasedNext()) {
         return tl::make_unexpected(AddressResolutionError::TransparentRecipientNotAllowed);
     }
 
