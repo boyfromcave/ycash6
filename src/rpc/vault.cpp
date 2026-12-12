@@ -771,7 +771,7 @@ std::vector<std::pair<COutPoint, CAmount>> EligibleCoins(const std::set<COutPoin
         CTxOut utxo;
         int height;
         if (!GetCoin(op, utxo, height) || height < 0 || utxo != c.tx->vout[c.i]) continue;   // spent, or not confirmed
-        if (c.fIsCoinbase && shieldCoinbase) {
+        if (c.fIsCoinbase && shieldCoinbase && !IsCoinbaseShieldingWaived(Params().GetConsensus(), NextHeight(), spk)) {   // the PQREADY coinbase rule
             if (coinbaseValue) *coinbaseValue += c.Value();
             continue;
         }
@@ -1928,7 +1928,7 @@ void FundFromAddress(CMutableTransaction& mtx, const yellowback::AddressChoice& 
         CTxOut utxo;
         int height;
         if (!GetCoin(op, utxo, height) || height < 0 || utxo != c.tx->vout[c.i]) continue;   // spent, or not confirmed
-        if (c.fIsCoinbase && shieldCoinbase) { coinbaseValue += c.Value(); continue; }
+        if (c.fIsCoinbase && shieldCoinbase && !IsCoinbaseShieldingWaived(Params().GetConsensus(), NextHeight(), only)) { coinbaseValue += c.Value(); continue; }   // the PQREADY coinbase rule
         eligible.emplace_back(op, c.Value());
     }
     // Defence in depth (the coin locks already keep every YED output out of AvailableCoins): a coin the Yellowback

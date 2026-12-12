@@ -7495,6 +7495,15 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, int nConfMine, int
     return true;
 }
 
+/** The PQREADY coinbase rule as the wallet's transparent selection reads it: coinbase must still be shielded
+ *  before it is spent in the next block (Params::fCoinbaseMustBeShielded, until step 2 releases every coinbase
+ *  coin: IsPQCoinbaseStep2Active). */
+static bool CoinbaseMustBeShieldedNext()
+{
+    const Consensus::Params& consensus = Params().GetConsensus();
+    return consensus.fCoinbaseMustBeShielded && !IsPQCoinbaseStep2Active(consensus, chainActive.Height() + 1);
+}
+
 CAmount CWallet::PQSelectableValue(std::string* yedRefusal) const
 {
     // the post-quantum coins SelectCoins leaves out when it may add coins (coinbase as SelectCoins), counted only where
@@ -7503,13 +7512,16 @@ CAmount CWallet::PQSelectableValue(std::string* yedRefusal) const
     // post-quantum coin is such an outpoint, *yedRefusal names them (the refusal z_sendmany would give).
     if (yedRefusal) yedRefusal->clear();
     vector<COutput> coins;
-    AvailableCoins(coins, std::nullopt, true, nullptr, false, !Params().GetConsensus().fCoinbaseMustBeShielded);
+    AvailableCoins(coins, std::nullopt, true, nullptr, false, true);
     const bool falcon = IsPQFalconActive(Params().GetConsensus(), chainActive.Height() + 1);
+    const bool shieldCoinbase = Params().GetConsensus().fCoinbaseMustBeShielded;
     std::vector<COutPoint> candidates;
     std::map<COutPoint, CAmount> values;
     for (const COutput& o : coins) {
         const CScript& spk = o.tx->vout[o.i].scriptPubKey;
         if (!o.fSpendable || o.nDepth < 1 || !IsPQInputScript(spk)) continue;
+        // coinbase where it must be shielded, unless the PQREADY coinbase rule has released this coin
+        if (o.tx->IsCoinBase() && shieldCoinbase && !IsCoinbaseShieldingWaived(Params().GetConsensus(), chainActive.Height() + 1, spk)) continue;
         CTxDestination dest;
         if (!falcon && ExtractDestination(spk, dest) && std::holds_alternative<CPQKeyID>(dest) &&
             std::get<CPQKeyID>(dest).scheme == pq::SCHEME_FN_DSA_512) continue;
@@ -7533,6 +7545,7 @@ CAmount CWallet::PQCoinbaseLeftOut() const
     AvailableCoins(coins, std::nullopt, true, nullptr, false, true);
     CAmount value = 0;
     for (const COutput& o : coins) {
+        if (IsCoinbaseShieldingWaived(Params().GetConsensus(), chainActive.Height() + 1, o.tx->vout[o.i].scriptPubKey)) continue;   // the PQREADY coinbase rule
         if (o.fSpendable && o.tx->IsCoinBase() && IsPQInputScript(o.tx->vout[o.i].scriptPubKey)) value += o.tx->vout[o.i].nValue;
     }
     return value;
@@ -7542,7 +7555,7 @@ std::string CWallet::YedLeftOutOfSelection(const CCoinControl* coinControl) cons
 {
     if (yellowback::g_yellowbackWallet || (coinControl && !coinControl->fAllowOtherInputs)) return "";
     vector<COutput> coins;
-    AvailableCoins(coins, std::nullopt, true, coinControl, false, !Params().GetConsensus().fCoinbaseMustBeShielded);
+    AvailableCoins(coins, std::nullopt, true, coinControl, false, !CoinbaseMustBeShieldedNext());
     std::vector<COutPoint> candidates, refused;
     for (const COutput& o : coins) {
         if (coinControl && coinControl->IsSelected(o.tx->GetHash(), o.i)) continue;   // a named input is the caller's
@@ -7599,7 +7612,7 @@ bool CWallet::SelectCoins(const CAmount& nTargetValue, set<pair<const CWalletTx*
     fOnlyCoinbaseCoinsRet = vCoinsNoCoinbase.size() == 0 && vCoinsWithCoinbase.size() > 0;
 
     // If coinbase utxos can only be sent to zaddrs, exclude any coinbase utxos from coin selection.
-    bool fShieldCoinbase = Params().GetConsensus().fCoinbaseMustBeShielded;
+    bool fShieldCoinbase = CoinbaseMustBeShieldedNext();
     vector<COutput> vCoins = (fShieldCoinbase) ? vCoinsNoCoinbase : vCoinsWithCoinbase;
 
     // Output parameter fNeedCoinbaseCoinsRet is set to true if coinbase utxos need to be spent to meet target amount
@@ -7854,7 +7867,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     // LOW-3: neither refusal hides the other)
                     std::string pqYedRefusal;
                     const CAmount pqValue = (!coinControl || coinControl->fAllowOtherInputs) ? PQSelectableValue(&pqYedRefusal) : 0;
-                    const bool coinbase = (fOnlyCoinbaseCoins && Params().GetConsensus().fCoinbaseMustBeShielded) || fNeedCoinbaseCoins;
+                    const bool coinbase = (fOnlyCoinbaseCoins && CoinbaseMustBeShieldedNext()) || fNeedCoinbaseCoins;
                     if (pqValue > 0) {
                         strFailReason = strprintf("Insufficient funds in ordinary transparent addresses; this wallet also holds %s YEC at "
                                                   "post-quantum addresses: send from one with z_sendmany, which returns the change to it",
@@ -7862,7 +7875,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                         if (coinbase) strFailReason += "; its coinbase funds can only be spent after they have been sent to a zaddr";
                     } else if (!pqYedRefusal.empty() && !coinbase) {
                         strFailReason = pqYedRefusal;
-                    } else if (fOnlyCoinbaseCoins && Params().GetConsensus().fCoinbaseMustBeShielded) {
+                    } else if (fOnlyCoinbaseCoins && CoinbaseMustBeShieldedNext()) {
                         strFailReason = _("Coinbase funds can only be sent to a zaddr");
                     } else if (fNeedCoinbaseCoins) {
                         strFailReason = _("Insufficient funds, coinbase funds can only be spent after they have been sent to a zaddr");
