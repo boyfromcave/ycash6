@@ -43,6 +43,7 @@ from decimal import Decimal
 
 from test_framework.util import (
     PQREADY_BRANCH_ID, VAULT_BRANCH_ID, assert_equal, connect_nodes_bi, nuparams, start_node, stop_node, sync_blocks,
+    sync_mempools,
 )
 from test_framework import pq
 from test_framework import vault as v
@@ -70,12 +71,20 @@ class PQReadyVaultReorgTest(PQReadyThenVaultTest):
     # ------------------------------------------------------------------ helpers
 
     def invalidate(self, bh):
+        # No transaction may be in flight between the nodes when the tips move across an epoch boundary:
+        # a spend signed for the epoch node 0 is still in, arriving at a node 1 that has already stepped
+        # back, fails its script there (not "old-consensus-branch-id": the ID is a later epoch's), scores
+        # DoS 100, and node 1 drops the connection (a local peer is disconnected, not banned). The race is
+        # a property of both node lines; ycash-dd, which relays a transaction at once, met it about one
+        # run in three without the wait.
+        sync_mempools(self.nodes)
         for n in self.nodes:
             n.invalidateblock(bh)
         assert_equal(self.nodes[0].getbestblockhash(), self.nodes[1].getbestblockhash())
         self.sync_model()                      # also: a block template builds on the new tip
 
     def reconsider(self, bh):
+        sync_mempools(self.nodes)              # as invalidate(): nothing in flight across the boundary
         for n in self.nodes:
             n.reconsiderblock(bh)
         sync_blocks(self.nodes)
