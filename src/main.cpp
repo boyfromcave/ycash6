@@ -2282,7 +2282,7 @@ bool AcceptToMemoryPool(
         // goes on to the stock checks below, which score every other failure as stock: the error of the
         // first failing input of the whole transaction would not say which input failed (audit 07/F-1 and
         // its review).
-        if (vaultFlags) {
+        if (vaultFlags & SCRIPT_VERIFY_VAULT) {
             if (auto nTemplate = FindVaultTemplateInput(tx, view)) {
                 const CCoins* coins = view.AccessCoins(tx.vin[*nTemplate].prevout.hash);
                 const auto snapshot = vaultSnapshot ? vaultSnapshot : vault::TipSnapshot();
