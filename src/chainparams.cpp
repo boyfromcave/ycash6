@@ -162,7 +162,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         // Falcon (OP_CHECKPQSIG scheme 0x02, FN-DSA-512) from day one (quantum plan D-Q-2, owner
-        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_VAULT exactly and TOK-PQ binds
+        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
         // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
@@ -487,7 +487,7 @@ protected:
         // protocol version is the Vault-era PROTOCOL_VERSION on every profile (testnet plan T-8, N4).
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = 270200;
         // Falcon (OP_CHECKPQSIG scheme 0x02, FN-DSA-512) from day one (quantum plan D-Q-2, owner
-        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_VAULT exactly and TOK-PQ binds
+        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
         // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
