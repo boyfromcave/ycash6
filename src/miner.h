@@ -67,6 +67,12 @@ public:
 
 bool IsShieldedMinerAddress(const MinerAddress& minerAddr);
 
+/** The PQREADY coinbase rule as the node's own miner follows it (doc/pqready.md): why a block template at
+ *  nHeight cannot pay `minerAddr`, or "" when it can. From step 2 (IsPQCoinbaseStep2Active) only a
+ *  coinbase-eligible post-quantum script is paid; a post-quantum script is paid from step 1
+ *  (IsPQCoinbaseStep1Active) and not before. */
+std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus);
+
 class IsValidMinerAddress
 {
 public:

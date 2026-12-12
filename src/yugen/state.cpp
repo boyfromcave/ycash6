@@ -564,6 +564,24 @@ unsigned int TxRunSigOpsMax(const CTransaction& tx)
     return n;
 }
 
+bool TxRunScriptsAll(const CTransaction& tx, bool (*pred)(const CScript&))
+{
+    // The payee table as TxRunBytesMax reads it.
+    if (!tx.IsYugenBundle()) return true;
+    const auto& b = tx.yugen.transfer;
+    if (b.size() < 2) return true;
+    size_t o = 2 + 129 * (size_t)b[1];
+    if (o + 2 > b.size()) return true;
+    const size_t P = b[o] | (b[o + 1] << 8);
+    o += 2;
+    for (size_t i = 0; i < P && o < b.size(); i++) {
+        const size_t l = std::min((size_t)b[o], b.size() - o - 1);
+        if (!pred(CScript(b.begin() + o + 1, b.begin() + o + 1 + l))) return false;
+        o += 1 + b[o];
+    }
+    return true;
+}
+
 void TemplateRefuse(const uint256& txid) { g_templateRefused.put(txid, true); }
 bool TemplateRefused(const uint256& txid) { return g_templateRefused.get(txid) != nullptr; }
 
@@ -1889,6 +1907,10 @@ bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChain
         for (const auto& x : *p) pb += x.size();
         if (!FitsTemplateBudget(tx, pb)) return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-over-template-budget",
                                                     BodyCorruption::Possible);
+        // The PQREADY coinbase rule, step 2 (policy, as N-D20): the record run is coinbase outputs, so a bundle
+        // with a payee script that is not post-quantum has no valid block from that height; no template selects it.
+        if (tip && IsPQCoinbaseStep2Active(params.GetConsensus(), tip->nHeight + 1) && !TxRunScriptsAll(tx, IsPQCoinbaseScript))
+            return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-payee-not-pq");
     }
     const uint256 key = RefusalKey(tx, tx.IsYugenBundle() ? &one.vYugenProofs[0].proofs : nullptr);
     // Only a peer's candidate is answered from the cache: the node's own transaction (sendrawtransaction,

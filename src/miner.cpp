@@ -94,6 +94,24 @@ bool IsShieldedMinerAddress(const MinerAddress& minerAddr) {
     return !std::holds_alternative<boost::shared_ptr<CReserveScript>>(minerAddr);
 }
 
+std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus)
+{
+    const auto script = std::get_if<boost::shared_ptr<CReserveScript>>(&minerAddr);
+    const bool pq = script && script->get() && IsPQCoinbaseScript((*script)->reserveScript);
+    if (IsPQCoinbaseStep2Active(consensus, nHeight) && !pq) {
+        return strprintf("from height %d a coinbase pays post-quantum addresses only (the post-quantum-only coinbase height, "
+                         "step 2): the miner address must be a post-quantum address; set -mineraddress=<post-quantum address>",
+                         consensus.nPQCoinbaseOnlyHeight);
+    }
+    if (pq && !IsPQCoinbaseStep1Active(consensus, nHeight)) {
+        if (consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+            return "the post-quantum -mineraddress cannot be used: this network has no post-quantum coinbase height (step 1)";
+        return strprintf("the post-quantum -mineraddress is paid from height %d (the post-quantum coinbase height, step 1); "
+                         "the next block is %d", consensus.nPQCoinbaseHeight, nHeight);
+    }
+    return "";
+}
+
 class AddOutputsToCoinbaseTxAndSign
 {
 private:
@@ -144,6 +162,12 @@ public:
                     unsigned int nYdfFeePercentage =
                         GetArg("-ydf", DEFAULT_YDF_FEE_PERCENTAGE);
                     vFoundersReward = miner_reward * nYdfFeePercentage / 100;
+                }
+                // The PQREADY coinbase rule, step 2: a coinbase output that carries value pays a
+                // post-quantum script, the fund's included (PQ-D12). The fund's script is not one, so
+                // the voluntary output is left out from that height (init.cpp keeps the mandate below it).
+                if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(chainparams.GetFoundersRewardScriptAtHeight(nHeight))) {
+                    vFoundersReward = 0;
                 }
                 if (vFoundersReward > 0) {
                     miner_reward -= vFoundersReward;
@@ -380,6 +404,12 @@ CBlockTemplate* BlockAssembler::CreateNewBlock(
     CBlockIndex* pindexPrev = chainActive.Tip();
     nHeight = pindexPrev->nHeight + 1;
     uint32_t consensusBranchId = CurrentEpochBranchId(nHeight, chainparams.GetConsensus());
+
+    // The PQREADY coinbase rule: no template that pays an address its coinbase may not pay at nHeight.
+    {
+        const std::string refusal = PQCoinbaseMinerAddressRefusal(minerAddress, nHeight, chainparams.GetConsensus());
+        if (!refusal.empty()) throw std::runtime_error("pq-coinbase-miner-address: " + refusal);
+    }
 
     // -regtest only: allow overriding block.nVersion with
     // -blockversion=N to test forking scenarios
@@ -636,6 +666,9 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     // upper bound is reserved as the bytes are, for every transaction added after the bundle; and W5's byte
     // bound (bundle bytes and the run within BLOCK_BYTES_MAX - LEAF_BYTES_RESERVE) is tested as its weight is.
     if (iter->GetTx().IsYugen() && yugen::TemplateRefused(iter->GetTx().GetHash())) return false;
+    // The PQREADY coinbase rule, step 2: the record run is coinbase outputs (PQ-D11), so a bundle with a payee
+    // script that is not post-quantum has no valid block from that height and stays out of the template.
+    if (IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nHeight) && !yugen::TxRunScriptsAll(iter->GetTx(), IsPQCoinbaseScript)) return false;
     const unsigned int yugenRunSigOps = yugen::TxRunSigOpsMax(iter->GetTx());
     if (nYugenRunSigOps + yugenRunSigOps > 0 &&
         nBlockSigOps + iter->GetSigOpCount() + nYugenRunSigOps + yugenRunSigOps >= MAX_BLOCK_SIGOPS) return false;
@@ -991,6 +1024,17 @@ void GetMinerAddress(std::optional<MinerAddress> &minerAddress)
 
     auto mAddrArg = GetArg("-mineraddress", "");
     auto zaddr0 = keyIO.DecodePaymentAddress(mAddrArg);
+    // A post-quantum address is no PaymentAddress (D-Q-20): the miner pays its script. Whether a template
+    // may pay it at its height is CreateNewBlock's check (PQCoinbaseMinerAddressRefusal).
+    if (!zaddr0.has_value()) {
+        const CTxDestination dest = keyIO.DecodeDestination(mAddrArg);
+        if (IsPQKeyDestination(dest)) {
+            boost::shared_ptr<MinerAddressScript> mAddr(new MinerAddressScript());
+            mAddr->reserveScript = GetScriptForDestination(dest);
+            minerAddress = mAddr;
+            return;
+        }
+    }
     if (zaddr0.has_value()) {
         auto zaddr = std::visit(ExtractMinerAddress(Params().GetConsensus(), height), zaddr0.value());
         if (zaddr.has_value()) {

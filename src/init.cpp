@@ -1955,18 +1955,20 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (chainparams.NetworkIDString() == "regtest") {
             height = std::max(height, maxUpgradeHeight);
         }
-        if (!addr.has_value() && IsPQKeyDestination(keyIO.DecodeDestination(mapArgs["-mineraddress"]))) {
-            // The miner pays a P2PKH script; a post-quantum (sq…) address is no PaymentAddress (D-Q-20), so name it.
+        // The PQREADY coinbase rule: a post-quantum (sq…) address is no PaymentAddress (D-Q-20); the miner pays
+        // its script from step 1, so it is accepted on a network that has that height, and refused by name otherwise.
+        const bool fPQMinerAddress = !addr.has_value() && IsPQKeyDestination(keyIO.DecodeDestination(mapArgs["-mineraddress"]));
+        if (fPQMinerAddress && consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
             return InitError(strprintf(
-                _("Invalid address for -mineraddress=<addr>: '%s' (a transparent address must be P2PKH; P2SH and post-quantum addresses are not supported)"),
+                _("Invalid address for -mineraddress=<addr>: '%s' (a post-quantum address is paid from the post-quantum coinbase height, which this network does not have; a transparent address must be P2PKH; P2SH is not supported)"),
                 mapArgs["-mineraddress"]));
         }
-        if (!addr.has_value()) {
+        if (!addr.has_value() && !fPQMinerAddress) {
             return InitError(strprintf(
                 _("Invalid address for -mineraddress=<addr>: Unable to parse '%s' as a Ycash address.)"),
                 mapArgs["-mineraddress"]));
         }
-        if (!std::visit(ExtractMinerAddress(consensus, height), addr.value()).has_value()) {
+        if (!fPQMinerAddress && !std::visit(ExtractMinerAddress(consensus, height), addr.value()).has_value()) {
             return InitError(strprintf(
                 _("Invalid address for -mineraddress=<addr>: '%s' (must be a Sapling or transparent P2PKH address, or a Unified Address containing a valid receiver for the most recent settled network upgrade.)"),
                 mapArgs["-mineraddress"]));
@@ -2682,6 +2684,12 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
         if (pwalletMain) {
             KeyIO keyIO(chainparams);
             auto zaddr = keyIO.DecodePaymentAddress(mapArgs["-mineraddress"]);
+            // A post-quantum -mineraddress (the PQREADY coinbase rule) is no PaymentAddress: ask the keystore.
+            const CTxDestination pqMinerDest = keyIO.DecodeDestination(mapArgs["-mineraddress"]);
+            if (!zaddr.has_value() && IsPQKeyDestination(pqMinerDest)) {
+                LOCK(pwalletMain->cs_wallet);
+                minerAddressInLocalWallet = ::IsMine(*pwalletMain, pqMinerDest) != ISMINE_NO;
+            } else {
             if (!zaddr.has_value()) {
                 return InitError(_("-mineraddress is not a valid " PACKAGE_NAME " address."));
             }
@@ -2691,11 +2699,29 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     TransparentCoinbasePolicy::Allow,
                     std::nullopt);
             minerAddressInLocalWallet = ztxoSelector.has_value();
+            }
         }
         if (GetBoolArg("-minetolocalwallet", true) && !minerAddressInLocalWallet) {
             return InitError(_("-mineraddress is not in the local wallet. Either use a local address, or set -minetolocalwallet=0"));
         }
  #endif // ENABLE_WALLET
+
+        // The PQREADY coinbase rule, step 2: where the next block is already under it, a -mineraddress
+        // that is not post-quantum can never be paid again; say so now rather than at the first template.
+        {
+            int nNextHeight;
+            {
+                LOCK(cs_main);
+                nNextHeight = chainActive.Height() + 1;
+            }
+            KeyIO keyIO(chainparams);
+            if (IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nNextHeight) &&
+                !IsPQKeyDestination(keyIO.DecodeDestination(mapArgs["-mineraddress"]))) {
+                return InitError(strprintf(
+                    _("Invalid address for -mineraddress=<addr>: '%s' (from height %d a coinbase pays post-quantum addresses only; set a post-quantum address)"),
+                    mapArgs["-mineraddress"], chainparams.GetConsensus().nPQCoinbaseOnlyHeight));
+            }
+        }
 
         // This is leveraging the fact that boost::signals2 executes connected
         // handlers in-order. Further up, the wallet is connected to this signal
