@@ -132,6 +132,13 @@ BASE_SCRIPTS= [
     'vault_bridge.py',
     # A reorg below Falcon's height evicts Falcon (OP_CHECKPQSIG scheme 0x02) spends (quantum review F-1).
     'vault_pq_reorg.py',
+    # PQREADY, the post-quantum signatures' own upgrade before Vault: the Falcon eviction with PQREADY alone;
+    # PQREADY and Vault at one height (a chain with a Vault height alone reindexes unchanged); one after the
+    # other with gaps 10 and 1.
+    'vault_pq_reorg.py --pqready-only',
+    'pqready_same_height.py',
+    'pqready_then_vault.py',
+    'pqready_then_vault.py --gap=1',
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.
     'vault_undo_prune.py',
     # Template-spend relay policy with standardness enforced (-acceptnonstdtxn=0; audit 01/V-4).
