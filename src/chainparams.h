@@ -254,6 +254,13 @@ void SelectParams(const std::string& chain);
 void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivationHeight);
 
 /**
+ * Allows modifying the two heights of the PQREADY coinbase rule on regtest
+ * (Consensus::Params::nPQCoinbaseHeight, nPQCoinbaseOnlyHeight; init.cpp reads -pqcoinbaseheight
+ * and -pqcoinbaseonlyheight).
+ */
+void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height);
+
+/**
  * Yugen's pool cap schedule (Consensus::Params::vYugenPoolCap) from -yugentestvaluecap's form
  * <zat>[,<height>:<zat>...]; false if malformed or not a well-formed schedule (yugen::CapScheduleValid).
  */
