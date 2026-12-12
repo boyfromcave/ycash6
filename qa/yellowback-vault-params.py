@@ -389,6 +389,26 @@ def shadow_id_problems(main, test):
     return problems
 
 
+def pqready_order_problems(main, test):
+    """R11 (doc/pqready.md), an invariant at every stage: a network that names a Vault height names a PQREADY
+    height at or below it. The node refuses any other compiled schedule at start-up (src/init.cpp); this is
+    the same rule at release time, before a binary runs. A document with no PQREADY height at all (a tree
+    from before the slot) has no such rule."""
+    problems = []
+    nets = [("mainnet", main)] + [(PROFILE_NAMES[p], test.get(p, {})) for p, _ in TESTNET_PROFILES]
+    for name, net in nets:
+        if "pqready_activation_height" not in net:
+            continue
+        vault, pq = net.get("vault_activation_height"), net["pqready_activation_height"]
+        if not isinstance(vault, int) or isinstance(vault, bool):
+            continue
+        if not isinstance(pq, int) or isinstance(pq, bool):
+            problems.append("R11: %s names an UPGRADE_VAULT height (%d) and no UPGRADE_PQREADY height" % (name, vault))
+        elif pq > vault:
+            problems.append("R11: %s activates UPGRADE_PQREADY (%d) above UPGRADE_VAULT (%d)" % (name, pq, vault))
+    return problems
+
+
 def release_problems(doc, stage="final", release_version=None):
     """The release rules for a tag of this tree at STAGE, named RELEASE_VERSION when known (audit W3-P-1 part C;
     testnet plan §5.1).
@@ -402,6 +422,7 @@ def release_problems(doc, stage="final", release_version=None):
            R8: the shadow-fork split height H_S is set; R9: testnet-yb-fast's YDF mandate end is set and
            is not the provisional value.
     final  R1-R9: mainnet's height and set, per testnet profile both or neither, H_S, and R9.
+    Every stage also has R11: a Vault height comes with a PQREADY height at or below it (pqready_order_problems).
     A parse failure never reaches here."""
     if stage not in STAGES:
         raise ValueError("unknown release stage %r" % (stage,))
@@ -422,6 +443,7 @@ def release_problems(doc, stage="final", release_version=None):
     if test.get("legacy", {}).get("vault_activation_height") != "NO_ACTIVATION_HEIGHT":
         problems.append("R7: testnet-legacy must never set an UPGRADE_VAULT activation height")
     problems.extend(shadow_id_problems(main, test))
+    problems.extend(pqready_order_problems(main, test))
     if stage == "beta":
         if r9_applies(stage, release_version):
             problems.extend(fast_ydf_problems(test))

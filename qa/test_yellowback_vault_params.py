@@ -337,6 +337,50 @@ class VaultParams(unittest.TestCase):
         doc["test"]["legacy"]["vault_activation_height"] = "NO_ACTIVATION_HEIGHT"
         self.assertEqual(vp.release_problems(doc), [])
 
+    def test_release_rule_r11_pqready_order(self):
+        # R11 (doc/pqready.md): a Vault height needs a PQREADY height at or below it, on every network and at
+        # every stage. The node refuses the same schedules at start-up; regtest cannot reach the first one.
+        def doc(main_vault, main_pq, fast_vault="NO_ACTIVATION_HEIGHT", fast_pq="NO_ACTIVATION_HEIGHT"):
+            return {"main": {"vault_activation_height": main_vault, "pqready_activation_height": main_pq},
+                    "test": {"fast": {"vault_activation_height": fast_vault, "pqready_activation_height": fast_pq},
+                             "slow": {"vault_activation_height": "NO_ACTIVATION_HEIGHT",
+                                      "pqready_activation_height": "NO_ACTIVATION_HEIGHT"},
+                             "legacy": {"vault_activation_height": "NO_ACTIVATION_HEIGHT",
+                                        "pqready_activation_height": "NO_ACTIVATION_HEIGHT"}}}
+        NONE = "NO_ACTIVATION_HEIGHT"
+
+        def r11(d):
+            return vp.pqready_order_problems(d["main"], d["test"])
+        self.assertEqual(r11(doc(NONE, NONE)), [])
+        self.assertEqual(r11(doc(NONE, 100)), [])             # PQREADY alone is a schedule
+        self.assertEqual(r11(doc(3300000, 3300000)), [])      # the same height is a schedule
+        self.assertEqual(r11(doc(3300000, 3200000)), [])
+        self.assertEqual(r11(doc(3300000, NONE)),
+                         ["R11: mainnet names an UPGRADE_VAULT height (3300000) and no UPGRADE_PQREADY height"])
+        self.assertEqual(r11(doc(3300000, 3300001)),
+                         ["R11: mainnet activates UPGRADE_PQREADY (3300001) above UPGRADE_VAULT (3300000)"])
+        self.assertEqual(r11(doc(NONE, NONE, 510400, 510400)), [])
+        self.assertEqual(r11(doc(NONE, NONE, 510400, NONE)),
+                         ["R11: testnet-yb-fast names an UPGRADE_VAULT height (510400) and no UPGRADE_PQREADY height"])
+        # A document from before the slot (no PQREADY height at all) has no such rule.
+        old = doc(3300000, NONE)
+        del old["main"]["pqready_activation_height"]
+        self.assertEqual(r11(old), [])
+        # It is part of the release rules at every stage, the beta's invariants included.
+        for stage in vp.STAGES:
+            self.assertTrue(any(p.startswith("R11:") for p in vp.release_problems(doc(3300000, NONE), stage)), stage)
+            self.assertFalse(any(p.startswith("R11:") for p in vp.release_problems(doc(3300000, 3300000), stage)), stage)
+        # From source: mainnet with a Vault height and the PQREADY line left at no height.
+        r = vp.extract(reader(klass("CMainParams", "3300000") + testnet() + klass("CRegTestParams", NO)))
+        self.assertEqual(r["main"]["pqready_activation_height"], "NO_ACTIVATION_HEIGHT")
+        self.assertTrue(any(p.startswith("R11: mainnet") for p in vp.release_problems(r, "beta")))
+        # The tree itself passes.
+        def read(p):
+            with open(os.path.join(HERE, "..", p), encoding="utf-8") as f:
+                return f.read()
+        real = vp.extract(read)
+        self.assertEqual(vp.pqready_order_problems(real["main"], real["test"]), [])
+
     def test_release_rule_r8_shadow_fork(self):
         att = "ab" * 32
         net = {"vault_protocol_version": 270200, "vault_activation_height": "NO_ACTIVATION_HEIGHT",

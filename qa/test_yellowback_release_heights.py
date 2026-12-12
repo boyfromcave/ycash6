@@ -47,12 +47,14 @@ def set_id(var, att):
 VERSION_H = "static const int PROTOCOL_VERSION = 270200;\nstatic const int MIN_PEER_PROTO_VERSION = 170002;\n"
 
 
-def klass(cls, height, extra="", proto=270200):
+def klass(cls, height, extra="", proto=270200, pqready=None):
+    """A network class. PQREADY is at Vault's height unless `pqready` names another (R11: a Vault height
+    needs PQREADY at or below it)."""
     return """class %s : public CChainParams {
 public:
     %s() {
         consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
-            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+            %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
@@ -62,7 +64,7 @@ public:
     }
 };
 static %s %s;
-""" % (cls, cls, proto, height, extra, cls, cls.lower())
+""" % (cls, cls, height if pqready is None else pqready, proto, height, extra, cls, cls.lower())
 
 
 UPGRADES_H = """static const uint32_t SLOW_SHADOW_BRANCH_ID = 0x57a24d5d;
@@ -116,11 +118,13 @@ protected:
         out += """class %s : public CTestNetShadowParams {
 public:
     %s() {
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            %s;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             %s;
 %s    }
 };
-""" % (cls, cls, height, extra)
+""" % (cls, cls, height, height, extra)
     return out
 
 
@@ -131,8 +135,8 @@ NOTES_VERSIONS = ("6.22.0-beta1", "6.22.0-beta2", "6.22.0-beta3", "6.22.0-rc1", 
 def write_tree(root, main_height="3300000", main_extra="        consensus.pqFalconHeight = 0;\n",
                test_height=NO, reg_extra="        consensus.nVaultMinSetMaturity = 2;\n",
                att=ATT, params_h=PARAMS_H, slow_height=NO, fast_att=None, slow_att=None, proto=270200,
-               version_h=VERSION_H, split="3100000", fast_ydf="511752", notes=True):
-    chain = (klass("CMainParams", main_height, main_extra, proto)
+               version_h=VERSION_H, split="3100000", fast_ydf="511752", notes=True, main_pqready=None):
+    chain = (klass("CMainParams", main_height, main_extra, proto, main_pqready)
              + testnet(test_height, proto, slow_height, split, fast_ydf)
              + klass("CRegTestParams", NO, reg_extra, proto))
     files = {
@@ -171,6 +175,20 @@ class ReleaseHeights(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="yb-release-heights-")
         self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_vault_height_without_pqready_fails(self):
+        # R11 (doc/pqready.md): the schedule the node refuses at start-up is refused at release time too.
+        for name, pq, text in (("none", NO, "R11: mainnet names an UPGRADE_VAULT height (3300000) and no UPGRADE_PQREADY height"),
+                               ("above", "3300001", "R11: mainnet activates UPGRADE_PQREADY (3300001) above UPGRADE_VAULT (3300000)")):
+            root = os.path.join(self.tmp, "pqready-" + name)
+            write_tree(root, main_pqready=pq)
+            code, out = run(["--root", root])
+            self.assertEqual(code, 1, out)
+            self.assertIn(text, out)
+        root = os.path.join(self.tmp, "pqready-below")
+        write_tree(root, main_pqready="3200000")
+        code, out = run(["--root", root])
+        self.assertEqual(code, 0, out)
 
     def test_ready_tree_passes(self):
         root = os.path.join(self.tmp, "ready")
