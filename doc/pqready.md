@@ -2,7 +2,8 @@
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
 branch IDs below are proposed values. This note covers the slot and the gating split in this node.
-The coinbase rules that belong to PQREADY, and Sapling's change at Yugen, are not implemented here.
+The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change at Yugen
+(withdraw-only) is not implemented here.
 
 ## Order
 
@@ -110,7 +111,106 @@ refuses the spend as a discouraged NOP, so it takes a miner). The split does not
 (`OP_CHECKSETSIG`) and the third branch (`OP_CHECKSETDORMANT`) stay bad opcodes until Vault, and from
 the Vault block the activation floor refuses every branch of an intent-shaped output made earlier.
 
+## The coinbase rule
+
+Mining rewards move to post-quantum addresses in two steps, each at a height of its own per network
+(PQREADY plan PQ-D3..PQ-D6, PQ-D11..PQ-D13, PQ-D22; the decision record
+`docs/plans/pqready/decision-coinbase-to-pq-2026-12-12.md`). The heights are consensus parameters,
+`nPQCoinbaseHeight` and `nPQCoinbaseOnlyHeight` (`src/consensus/params.h`), not upgrades: no branch
+ID, no epoch. **No public network has either height.** A network with no step 2 height never
+enforces step 2. The span between the two is the grace period.
+
+**A coinbase-eligible post-quantum script** (`IsPQCoinbaseScript`, `src/main.cpp`) is one of a short
+explicit list of shapes. The list has one entry, `TX_PQPKH`: exactly 35 bytes,
+`0x20 <keyHash:32> OP_n OP_CHECKPQSIG`, where `n` is a scheme the registry knows
+(`pq::IsKnownScheme`, `src/crypto/pq/scheme.h`). The predicate asks the registry, so a scheme
+registered later qualifies with no change to the rule; a new shape is added to the list by the
+upgrade that brings it. Whether the scheme is active yet (`pqFalconHeight`) is not asked: such an
+output is exempt and still cannot be spent until its scheme is admitted.
+
+| | Coinbase outputs | Spending a coinbase output where coinbase must be shielded |
+|---|---|---|
+| before step 1 | as before: any script, Sapling from Heartwood | no transparent output (`bad-txns-coinbase-spend-has-transparent-outputs`), whatever the coin's script |
+| from step 1 (the grace period) | unchanged: legacy, Sapling and post-quantum coinbases are all valid | an input that spends a coinbase-eligible post-quantum output is exempt; every other coinbase input keeps the rule, so one legacy and one post-quantum coinbase input with a transparent output is refused |
+| from step 2 | no Sapling (or Orchard) output: `bad-cb-pq-only-shielded-output`; every output with a value other than zero pays a coinbase-eligible post-quantum script: `bad-cb-pq-only-output-not-pq`. An output of value zero (a data output) is not examined | no coinbase coin is under the rule, whenever it was mined |
+
+Maturity (100 blocks, `bad-txns-premature-spend-of-coinbase`) is unchanged throughout. The
+exemption is decided by the height of the spend and the script of the coin, never by the coin's
+height: a post-quantum coinbase mined before step 1 is free from step 1 (PQ-D18 is open; this is the
+reading both node maps took). Shielding a coinbase stays valid at every height.
+
+Step 2 has no exception (PQ-D11, PQ-D12). What it binds, and what this node does about each:
+
+- **The miner's payout.** `-mineraddress` takes a post-quantum address on a network with a step 1
+  height. A template pays it from step 1 and not before; from step 2 a template is built only for
+  one. Otherwise `getblocktemplate`, `generate` and the built-in miner answer
+  `pq-coinbase-miner-address: ...` with the height, and a node whose next block is under step 2
+  refuses to start with a `-mineraddress` that is not post-quantum. A wallet's default mining
+  address is P2PKH, so from step 2 a mining node needs `-mineraddress`.
+- **The development fund.** The mandate's output pays a P2SH script, so start-up refuses a step 2
+  height below the end of the mandate (`GetYdfMandateEndHeight`). After the mandate nothing in
+  consensus reads the fund output; the node's own coinbase adds it only under `-ydf=<n>`, and from
+  step 2 leaves it out (the fund has no post-quantum address; `getcoinbasetemplatefor` then says
+  `"fund": 0`, `"fundrule": "none"`). A block whose coinbase pays the fund's legacy script any value
+  is refused like any other.
+- **Yugen prover pay.** The record run is the last transparent outputs of the coinbase
+  (`src/miner.cpp`, `src/yugen/state.cpp` ApplyBlockInner: each must equal a payee script of a
+  bundle's payee table and its pay). The scripts are whatever the bundle names; nothing restricted
+  them. From step 2 a bundle that pays a script that is not post-quantum has no valid block. Policy
+  follows: such a bundle is not accepted to the mempool (`yugen-bundle-payee-not-pq`), no template
+  selects it, and `getcoinbasetemplatefor` over one answers `pq-coinbase-record-run-not-pq: ...`.
+  Provers and bundlers need post-quantum payout scripts before step 2.
+- **The Yellowback price tag** is in the coinbase scriptSig, not in an output, and is not touched. A
+  post-quantum `-mineraddress` is the tag's payout default as a P2PKH one is (a v2 tag).
+- **Sapling coinbase** ends at step 2.
+
+The transparent value pools (`transparentPools`, `src/valuepools.cpp`) class an output by its
+script, coinbase or not, and need no change: a post-quantum coinbase output was already counted as
+`transparent_pq`.
+
+A reorg to below either height puts the old rule back: a mempool transaction that needed the step
+is removed (`CTxMemPool::removeForReorg`).
+
+**Start-up, on every network** (`src/init.cpp`): step 1 at or above PQREADY's height, and not
+without one; step 2 strictly above step 1, and not without one; step 2 not below the end of the
+development-fund mandate.
+
+**The wallet.** From step 1 `z_sendmany` from a post-quantum address spends its mature coinbase as
+any other coin (transparent recipients, change). The vault RPCs' funding and the "left out" notes
+of `sendtoaddress` follow the same per-coin test. From step 2 `sendtoaddress` selects legacy
+coinbase where it had to be shielded before. `z_shieldcoinbase` is unchanged. Not done:
+`z_sendmany` from a legacy transparent address still leaves that address's coinbase out of a send
+with a transparent recipient after step 2.
+
+### The four-part check and the in-tier answer
+
+DigiByte has no equivalent. It has no shielded pool and so no rule that coinbase be shielded; its
+only coinbase spend rule is maturity (`src/consensus/tx_verify.cpp`, `COINBASE_MATURITY`), and
+DigiDollar adds nothing to it. Nothing is ported. The reference is Zcash's rule as Ycash carries it:
+`CheckTxInputs` (`src/main.cpp`) refuses a spend of a coinbase coin that has a transparent output,
+using a per-network flag (`fCoinbaseMustBeShielded`) and a test of the spending transaction's
+`vout` alone. That mechanism knows nothing of the spent coin's script and has no rule on what a
+coinbase may pay. So the adaptation is two additions and no change to the existing test: one more
+condition on that refusal (`IsCoinbaseShieldingWaived`), and one check in the coinbase part of
+`ContextualCheckTransaction`.
+
+In-tier: a height-gated rule on two existing checks. It matches a script template the upgrade
+already defines; it adds no opcode (`OP_CHECKPQSIG` is used as it is), no transaction field and no
+state (step 1 reads the spent coin's script, already in the coins view; step 2 reads the coinbase
+and the height). An opcode or a field could not express it: the rule is about which outputs a
+coinbase may create and which coins a later transaction must shield, and neither is decided inside
+a script. Given up for the smaller footprint: one uniform rule from one height, and a general
+"eligible coinbase script" mechanism.
+
 ## Regtest
+
+    -pqcoinbaseheight=<h>        step 1 (default: PQREADY's height)
+    -pqcoinbaseonlyheight=<h>    step 2 (default: never)
+    -regtestshieldcoinbase       coinbase must be shielded, as on the public networks
+
+On regtest step 1 is PQREADY's height unless `-pqcoinbaseheight` says otherwise, so a script that
+turns the shielding rule on and wants the rule as it was before step 1 sets a height it never
+reaches (`wallet_pq_coinbase_spend.py`, `wallet_pq_shieldcoinbase.py`).
 
     -nuparams=50515231:<h>                          PQREADY alone
     -nuparams=50515231:<h> -nuparams=6d5b7a31:<h'>  PQREADY, then Vault (h <= h')
@@ -129,6 +229,21 @@ PQREADY; their refusals say "the PQREADY upgrade" where they said "the vault upg
 `bad-sapling-tx-version-group-id`, in the PQREADY epoch as in every epoch since Sapling ("The v4-only
 rule" above); `bad-vault-tx-version-group-id` is not a reason a node gives.
 
+`getblocktemplate` and `getcoinbasetemplatefor` carry the coinbase rule's state for a pool:
+
+    "pqcoinbase": { "step": 0|1|2, "step1height": n, "step2height": n }
+
+The object is present only on a network that has a step 1 height, so on every other network the
+two calls answer exactly as before. `step` is the step in force at the template's height (0: the old rule; 1: a post-quantum payout is
+spent without shielding; 2: a coinbase pays post-quantum addresses only). The heights are the
+network's, `-1` for one that is not set; `step2height: -1` means step 2 is never enforced. A pool
+that pays by `getcoinbasetemplatefor` refuses a miner whose address kind is not `pq` once
+`height >= step2height >= 0`, and can warn before. From step 2 `getcoinbasetemplatefor` refuses
+`p2pkh`, `p2sh` and `sapling` with `Address type cannot receive a coinbase at height <h>: <kind>
+(a coinbase pays post-quantum addresses only from height <h2>)` (the existing error, code -5, with
+the reason appended). `rpcversion` is not stepped by this change; whether these additions to two
+stock calls are a step is PQ-D16.
+
 ## Tests
 
 `qa/rpc-tests/pqready_same_height.py`, `qa/rpc-tests/pqready_then_vault.py` (`--gap=10`, `--gap=1`),
@@ -137,6 +252,15 @@ both boundaries, the vault-shaped and the intent-shaped output, `-reindex`), `qa
 shared with a koganyd; needs `KOGANY_BIN`); Rust `history::tests::pqready_takes_the_v1_arm`; gtest `PQReadyUpgrade.*`; `pq_script_tests`
 (`pqready_flags_by_height`, `pq_v5_invalid_from_pqready`, `pq_v5_invalid_from_pqready_nu5_scheduled_arm`), `pq_channel_tests`
 (`pq_standardness_from_pqready`), `vault_policy_tests` (`templates_not_standard_at_pqready_only`).
+
+The coinbase rule: `qa/rpc-tests/pqready_coinbase.py` (regtest with `-regtestshieldcoinbase`; start-up
+refusals, the default, before step 1, the grace period, step 2, a reorg across each height, `-reindex`,
+a node with no step 2 height), and in `pq_script_tests`: `pq_coinbase_script_predicate` (each scheme,
+agreement with the registry for OP_1..OP_16, unknown scheme, wrong lengths, every other kind of
+script), `pq_coinbase_step_heights`, `pq_coinbase_step2_contextual` (value-carrying and zero-value
+outputs, mixed outputs, no step 2 height). Not tested: a Yugen record run under step 2 (the bundle
+refusals above), a registered scheme that is not yet active, a third scheme registered in a test
+build, a price-tagged coinbase across step 2 (the tag is in the scriptSig).
 
 Blocks refused by ycashd alone, built in Python and given to `submitblock` (`pqready_then_vault.py`,
 both gaps): a `TX_PQPKH` spend in the last block before PQREADY; a spend that executes
