@@ -49,6 +49,8 @@ Environment
                           koganyd refuse to start).
 ``KOGANY_ARGS``           extra ``koganyd`` arguments, whitespace-separated, placed before ``start``.
 ``KOGANY_LOG``            ``tracing.filter`` for the followers (default ``info``).
+``KOGANY_MINER_ADDRESS``  ``mining.miner_address`` of the followers, so that a script can ask one for a
+                          block template (pqready_mixed.py solves it; default: none, no template).
 ``KOGANY_STATS_FILE``     a file the run appends one JSON line to when the followers stop: the
                           script, the counters (sync points, statehash points, verdicts, verdict
                           classes, mempool points) and the notes (rpc-tests.py prints a passing
@@ -222,6 +224,8 @@ NU_BRANCH_TABLE = {
     0x8e471bd6: ('Blossom', 'live', 'Ycash Blossom id; the Blossom slot under feature ycash'),
     0x66314da3: ('Heartwood', 'live', 'Ycash Heartwood id'),
     0x19bd2d2f: ('Canopy', 'live', 'Ycash Canopy id'),
+    # PQREADY, the slot directly below Vault (doc/pqready.md); kogany's key is `PQReady`
+    0x50515231: ('PQReady', 'live', 'NetworkUpgrade::PqReady between Canopy and Vault'),
     0x6d5b7a31: ('Vault', 'pending:W2-b', 'NetworkUpgrade::Vault between Canopy and Nu5 (K-6); W2-b adds the key'),
     # Zcash's own ids, for a script that names them (dormant on Ycash)
     0x2bb40e60: ('Blossom', 'live', 'Zcash Blossom id'),
@@ -506,7 +510,7 @@ def koganyd_config(args, slot, peer_p2p_ports, datadir, live=None, log_filter=No
     # Zakura keeps one upgrade per height, the later variant winning (testnet.rs:924-929), and
     # refuses a map out of order; ycashd's regtest puts every Ycash upgrade at 1, which is the
     # same chain either way (Canopy rules from 1).  Order the keys as ConfiguredActivationHeights.
-    order = ['Overwinter', 'Sapling', 'Ycash', 'Blossom', 'Heartwood', 'Canopy', 'Vault', 'NU5', 'NU6',
+    order = ['Overwinter', 'Sapling', 'Ycash', 'Blossom', 'Heartwood', 'Canopy', 'PQReady', 'Vault', 'NU5', 'NU6',
              'NU6.1', 'NU6.2', FALCON_KEY]
     ordered = {k: heights[k] for k in order if k in heights}
 
@@ -528,7 +532,8 @@ def koganyd_config(args, slot, peer_p2p_ports, datadir, live=None, log_filter=No
                 'cookie_dir': os.path.join(root, 'rpc')},
         'state': {'cache_dir': os.path.join(root, 'state'), 'ephemeral': False},
         'mempool': {'debug_enable_at_height': 0},
-        'mining': {'internal_miner': False},
+        'mining': dict({'internal_miner': False},
+                       **({'miner_address': os.environ['KOGANY_MINER_ADDRESS']} if os.getenv('KOGANY_MINER_ADDRESS') else {})),
         'tracing': {'use_color': False, 'filter': log_filter or os.getenv('KOGANY_LOG', 'info')},
     }
     for k, v in cfg.items():          # live pending sections (yellowback)
