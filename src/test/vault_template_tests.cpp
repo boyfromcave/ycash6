@@ -544,7 +544,7 @@ BOOST_AUTO_TEST_CASE(owner_branch_real_signatures)
     // The V's OWNER branch (selector 2: CLTV then OP_CHECKPQSIG) with real SLH-DSA and Falcon keys
     // (crypto/pq/sign.h), through VerifyScript and TransactionSignatureChecker::CheckPQSig.
     const uint32_t branch = NetworkUpgradeInfo[Consensus::UPGRADE_VAULT].nBranchId;
-    const unsigned int vaultFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+    const unsigned int vaultFlags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
     const CAmount amount = 5 * COIN;
     for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
         valtype pk, sk;

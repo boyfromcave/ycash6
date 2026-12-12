@@ -180,7 +180,7 @@ enum opcodetype
     OP_CHECKSETSIG = 0xc0,
     OP_CHECKSETDORMANT = 0xc1,
     // Post-quantum signature check (UPGRADE_VAULT, docs/plans/yellowback-quantum-plan.md §4.2);
-    // SCRIPT_ERR_BAD_OPCODE unless SCRIPT_VERIFY_VAULT is set.
+    // SCRIPT_ERR_BAD_OPCODE unless SCRIPT_VERIFY_PQ is set (UPGRADE_PQREADY).
     OP_CHECKPQSIG = 0xc2,
 
     OP_INVALIDOPCODE = 0xff,

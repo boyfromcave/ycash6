@@ -15,7 +15,7 @@ name: codeql
 #   never fails on an alert; code scanning's own PR check shows alerts a PR introduces.
 on:
   push:
-    branches: ['upgrade/vault', 'upgrade/yugen']
+    branches: ['upgrade/vault', 'upgrade/yugen', 'upgrade/pqready']
   pull_request:
     paths-ignore: ['doc/**', '**.md', 'COPYING', 'INSTALL']
   schedule:

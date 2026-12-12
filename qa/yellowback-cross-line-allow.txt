@@ -50,7 +50,7 @@ src/yellowback/policy.cpp 8723d14647cf2642b12d6f82b8df0e343a0601defeb632d9c40633
 # is held by unique_ptr (move drops firstSaplingSpendAddr), constructed in
 # place with a Sapling anchor, and dust is a fixed threshold. ycash-dd prices
 # with YedConventionalFeeEstimate instead. zip317.h and the header split.
-src/yellowback/txbuilder.cpp a40a3de5241ea8c3478eb0ef83eb294ec8185062af74f284bb66962e9ef042c5 cc2192887e5537eba837ba23aef06069a6f82b47e0fcb870ff26b7102d52b7ff
+src/yellowback/txbuilder.cpp a40a3de5241ea8c3478eb0ef83eb294ec8185062af74f284bb66962e9ef042c5 0a5510855abfe7056088dcfe9538eb743d4febeccf3c78ba9cbd052341eb9ff9
 src/yellowback/txbuilder.h 1c4c979cc33a0dd9b7404fd76a519d30e2e06491dcf08242c9dcf02dade5b9a5 174cd371a238aafa74853b67b248b5dc89273b7bc0c93e3dc1154dab4c217b5c
 
 # util/system.h and util/moneystr.h. CommitTransaction and AcceptToMemoryPool

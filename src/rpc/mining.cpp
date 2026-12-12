@@ -1157,7 +1157,7 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             throw JSONRPCError(RPC_MISC_ERROR, "template-stale: previousblockhash is not the tip");
         nHeight = pindexPrev->nHeight + 1;
 
-        if ((strAddressType == "pq" && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT)) ||
+        if ((strAddressType == "pq" && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY)) ||
             (strAddressType == "sapling" && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_HEARTWOOD)))
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: %s", nHeight, strAddressType));
 

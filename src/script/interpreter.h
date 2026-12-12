@@ -102,10 +102,16 @@ enum
     // opcodes (UPGRADE_VAULT, plan §15.2). Without it both are SCRIPT_ERR_BAD_OPCODE.
     SCRIPT_VERIFY_VAULT = (1U << 11),
 
-    // Admit OP_CHECKPQSIG scheme 0x02 (FN-DSA-512). Set only beside SCRIPT_VERIFY_VAULT and only
+    // Admit OP_CHECKPQSIG scheme 0x02 (FN-DSA-512). Set only beside SCRIPT_VERIFY_PQ and only
     // from the network's pqFalconHeight (IsPQFalconActive) (docs/plans/yellowback-quantum-plan.md §4.1, §4.8);
     // without it scheme 0x02 is SCRIPT_ERR_PQ_SCHEME.
     SCRIPT_VERIFY_PQ_FALCON = (1U << 12),
+
+    // Evaluate OP_CHECKPQSIG (0xc2), from UPGRADE_PQREADY. Without it the opcode is
+    // SCRIPT_ERR_BAD_OPCODE; SCRIPT_VERIFY_VAULT does not admit it. Vault requires PQREADY (init.cpp),
+    // so in every schedule a node accepts a height's flags carry this one wherever they carry
+    // SCRIPT_VERIFY_VAULT; GetVaultScriptFlags sets the two independently.
+    SCRIPT_VERIFY_PQ = (1U << 13),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);

@@ -60,10 +60,10 @@ enum txnouttype
     TX_VAULT,        //!< vault V
     TX_VAULT_INTENT, //!< intent I
     // Post-quantum pay-to-key-hash <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG (quantum spec §2.1);
-    // standard only where UPGRADE_VAULT is active at the next block (IsStandardTx).
+    // standard only where UPGRADE_PQREADY is active at the next block (IsStandardTx).
     TX_PQPKH,
     // The hybrid payment channel (quantum spec D-Q-19): a post-quantum client and a secp256k1 server
-    // (cooperative), or the client alone after refundHeight; standard only where UPGRADE_VAULT is active.
+    // (cooperative), or the client alone after refundHeight; standard only where UPGRADE_PQREADY is active.
     TX_PQCHANNEL,
 };
 

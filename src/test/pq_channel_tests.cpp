@@ -36,7 +36,7 @@ typedef std::vector<unsigned char> valtype;
 namespace {
 
 const uint32_t VAULT_BRANCH_ID = 0x6d5b7a31;
-const unsigned int FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+const unsigned int FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
 const uint8_t SLH = pq::SCHEME_SLH_DSA_SHA2_128S;
 const uint8_t FALCON = pq::SCHEME_FN_DSA_512;
 
@@ -377,6 +377,45 @@ BOOST_AUTO_TEST_CASE(pqchannel_falcon_client_spends)
     }
 }
 
+BOOST_AUTO_TEST_CASE(pq_standardness_from_pqready)
+{
+    // PQREADY at 10, Vault at 20: TX_PQPKH and TX_PQCHANNEL outputs and the large post-quantum scriptSig are
+    // standard from 10; the V template is standard only from 20.
+    SelectParams(CBaseChainParams::REGTEST);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 20);
+    CKey server;
+    const CPubKey serverPk = ServerKey(server);
+    auto txWith = [&](const CScript& spk, size_t sigSize) {
+        CMutableTransaction mtx = SpendTx(0, 0xFFFFFFFF);
+        mtx.vin[0].scriptSig = CScript();
+        while (mtx.vin[0].scriptSig.size() + 503 <= sigSize) mtx.vin[0].scriptSig << std::vector<unsigned char>(500, 0x11);
+        mtx.vin[0].scriptSig << OP_1;
+        mtx.vout[0] = CTxOut(100000, spk);
+        return CTransaction(mtx);
+    };
+    const CScript pkh = GetScriptForPQKey(CPQKeyID(SLH, GetRandHash()));
+    const CScript ch = GetScriptForPQChannel(CPQKeyID(SLH, GetRandHash()), serverPk, 500);
+    const CScript plain = GetScriptForDestination(serverPk.GetID());
+    std::string reason;
+    for (const CScript& spk : {pkh, ch}) {
+        BOOST_CHECK(!IsStandardTx(txWith(spk, 0), reason, Params(), 9));
+        BOOST_CHECK_EQUAL(reason, "scriptpubkey");
+        for (int h : {10, 19, 20})
+            BOOST_CHECK_MESSAGE(IsStandardTx(txWith(spk, 0), reason, Params(), h), reason);
+    }
+    // An 8,000-byte scriptSig (an SLH-DSA spend is 7,938): refused before PQREADY, standard from it.
+    BOOST_CHECK(!IsStandardTx(txWith(plain, 8000), reason, Params(), 9));
+    BOOST_CHECK_EQUAL(reason, "scriptsig-size");
+    for (int h : {10, 19, 20})
+        BOOST_CHECK_MESSAGE(IsStandardTx(txWith(plain, 8000), reason, Params(), h), reason);
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT})
+        UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    SelectParams(CBaseChainParams::MAIN);
+}
+
 BOOST_AUTO_TEST_CASE(pqchannel_standardness_around_falcon)
 {
     // Review B: IsStandardTx refuses a scheme-2 channel output before the Falcon height (A-1's policy), admits it
@@ -385,6 +424,7 @@ BOOST_AUTO_TEST_CASE(pqchannel_standardness_around_falcon)
     SelectParams(CBaseChainParams::REGTEST);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     CKey server;
     const CPubKey serverPk = ServerKey(server);
@@ -403,7 +443,7 @@ BOOST_AUTO_TEST_CASE(pqchannel_standardness_around_falcon)
     BOOST_CHECK(!IsStandardTx(txWith(falconCh), reason, Params(), 19));                   // a scheme-2 client before Falcon
     BOOST_CHECK_EQUAL(reason, "scriptpubkey");
     BOOST_CHECK_MESSAGE(IsStandardTx(txWith(falconCh), reason, Params(), 20), reason);
-    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_VAULT})
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT})
         UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     mapArgs.erase("-pqfalconheight");
     SelectParams(CBaseChainParams::REGTEST);

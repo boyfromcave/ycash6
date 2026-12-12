@@ -150,6 +150,11 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nProtocolVersion = 270150;
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        // PQREADY: no height on mainnet. Protocol version as Vault's for now (one release carries
+        // both; a ladder that rises per upgrade is an open decision).
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nProtocolVersion = 270200;
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         // Vault (plan §15.1): no height until the gate-passing release (P8). The protocol
         // version is the Vault-era PROTOCOL_VERSION, taken with rc1 (testnet plan T-8): once Vault is
         // the current epoch it disconnects peers below it; MIN_PEER_PROTO_VERSION stays at 270013.
@@ -157,7 +162,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         // Falcon (OP_CHECKPQSIG scheme 0x02, FN-DSA-512) from day one (quantum plan D-Q-2, owner
-        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_VAULT exactly and TOK-PQ binds
+        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
         // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
@@ -476,11 +481,13 @@ protected:
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nProtocolVersion = 270150;
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        // PQREADY: its height is per profile, as Vault's; protocol version as Vault's.
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nProtocolVersion = 270200;
         // Vault (plan §15.1): its height and the set maturity are per profile (the subclasses below). The
         // protocol version is the Vault-era PROTOCOL_VERSION on every profile (testnet plan T-8, N4).
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = 270200;
         // Falcon (OP_CHECKPQSIG scheme 0x02, FN-DSA-512) from day one (quantum plan D-Q-2, owner
-        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_VAULT exactly and TOK-PQ binds
+        // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
         // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
@@ -670,6 +677,10 @@ class CTestNetFastParams : public CTestNetParams {
 public:
     CTestNetFastParams() {
         strTestnetProfile = "fast";
+        // PQREADY at the recorded Vault height: the only value that keeps this chain (a lower one
+        // opens an epoch its blocks were not mined under; Vault requires it at or below). The
+        // epoch at 510,400 stays Vault's, so nothing on this network is ever under PQREADY's ID.
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 510400;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 510400;
         // D-Q-31 exit window, D4 (owner 2026-10-29): 48 blocks, about an hour; mainnet keeps 16,128. The YED
         // module's BOND_MATURITY is the same 48 in the fast column (yellowback/params.cpp TestFastParams).
@@ -719,6 +730,7 @@ protected:
         SetShadowSplitHeight(TESTNET_SHADOW_SPLIT_HEIGHT);
         // Vault: each profile sets its own height and branch ID; a mainnet activation hash never applies.
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].hashActivationBlock = std::nullopt;
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].hashActivationBlock = std::nullopt;   // PQREADY likewise
 
         // The testnet's address prefixes (as CTestNetParams), so copied balances display as testnet.
         keyConstants.base58Prefixes[PUBKEY_ADDRESS]     = {0x1C,0x95};
@@ -795,6 +807,7 @@ public:
     CTestNetSlowParams() {
         strTestnetProfile = "slow";
         consensus.vUpgrades[Consensus::UPGRADE_SHADOW].nBranchId = SLOW_SHADOW_BRANCH_ID;
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nBranchId = SLOW_PQREADY_BRANCH_ID;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nBranchId = SLOW_VAULT_BRANCH_ID;
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -900,6 +913,11 @@ public:
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nProtocolVersion = 270150;
         consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nActivationHeight =
+            Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+        // PQREADY: set by -nuparams=50515231:<height>, or implied at Vault's height by
+        // -nuparams=6d5b7a31:<height> alone (init.cpp). Protocol version as Vault's.
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nProtocolVersion = 270200;
+        consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         // Vault (plan §15.1): set by -nuparams=6d5b7a31:<height>. Protocol version as main (T-8).
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion = 270200;

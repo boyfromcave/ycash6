@@ -190,6 +190,7 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
         ydf = one(r"static const int %s\s*=\s*([^;]+?)\s*;" % FAST_YDF_END_CONSTANT,
                   strip_comments(chainparams), "src/chainparams.cpp " + FAST_YDF_END_CONSTANT)
     vault = r"vUpgrades\[Consensus::UPGRADE_VAULT\]\.%s\s*=\s*([^;]+?)\s*;"
+    pqready = r"vUpgrades\[Consensus::UPGRADE_PQREADY\]\.%s\s*=\s*([^;]+?)\s*;"
     falcon = find(r"\bconsensus\.pqFalconHeight\s*=\s*([^;]+?)\s*;", where + " pqFalconHeight", False)
     maturity = find(r"\bconsensus\.nVaultMinSetMaturity\s*=\s*([^;]+?)\s*;", where + " nVaultMinSetMaturity", False)
     if falcon is None:
@@ -200,6 +201,9 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
     out = {
         "vault_protocol_version": number(find(vault % "nProtocolVersion", where + " nProtocolVersion", True)),
         "vault_activation_height": height(find(vault % "nActivationHeight", where + " nActivationHeight", True)),
+        # PQREADY, the slot below Vault (doc/pqready.md): the height the compiled parameters name. Nothing is
+        # implied here: only regtest's -nuparams path puts an unnamed PQREADY at Vault's height.
+        "pqready_activation_height": height(find(pqready % "nActivationHeight", where + " PQREADY nActivationHeight", True)),
         "pq_falcon_height": height(falcon),
         "vault_min_set_maturity": number(maturity),
         "ydf_mandate_end_height": None if ydf is None else height(ydf),
@@ -209,6 +213,9 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
         own = find(vault % "nBranchId", where + " Vault nBranchId", False)
         out["vault_branch_id"] = (branch_id(own, upgrades_h, where + " Vault nBranchId") if own is not None
                                   else table_branch_id(upgrades_cpp, upgrades_h, "Vault"))
+        own = find(pqready % "nBranchId", where + " PQReady nBranchId", False)
+        out["pqready_branch_id"] = (branch_id(own, upgrades_h, where + " PQReady nBranchId") if own is not None
+                                    else table_branch_id(upgrades_cpp, upgrades_h, "PQReady"))
         if chain is not None:
             shadow = r"vUpgrades\[Consensus::UPGRADE_SHADOW\]\.nBranchId\s*=\s*([^;]+?)\s*;"
             own = find(shadow, where + " Shadow nBranchId", False)

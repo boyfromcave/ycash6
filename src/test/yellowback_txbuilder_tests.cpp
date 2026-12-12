@@ -72,8 +72,8 @@ CPQKeyID TestPQOwner(const CPubKey& k)
     return CPQKeyID(pq::SCHEME_SLH_DSA_SHA2_128S, pq::KeyHash(pq::SCHEME_SLH_DSA_SHA2_128S, pk));
 }
 
-/** The flags an owner-path input verifies under: OP_CHECKPQSIG needs SCRIPT_VERIFY_VAULT. */
-const unsigned int OWNER_FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+/** The flags an owner-path input verifies under: OP_CHECKPQSIG needs SCRIPT_VERIFY_PQ. */
+const unsigned int OWNER_FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
 
 /** What SignVaultSpend(.., ownerPath = true) did before the owner became a post-quantum key, done by the
  *  test until the wallet signs (Q5): sign every other input (as the claim path does), then the vault
@@ -685,7 +685,7 @@ BOOST_AUTO_TEST_CASE(sign_vault_spend_owner_path)
     ScriptError err;
     const CScript spk = f.vaultScript;
     BOOST_CHECK_MESSAGE(Verify(b.tx, 0, spk, f.vaultValue, f.branchId, &err, OWNER_FLAGS), ScriptErrorString(err));
-    BOOST_CHECK(Verify(b.tx, 0, spk, f.vaultValue, f.branchId, &err, CONSENSUS_FLAGS | SCRIPT_VERIFY_VAULT));
+    BOOST_CHECK(Verify(b.tx, 0, spk, f.vaultValue, f.branchId, &err, CONSENSUS_FLAGS | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ));
     BOOST_CHECK(!Verify(b.tx, 0, spk, f.vaultValue, f.branchId, &err));                  // OP_CHECKPQSIG without the upgrade
     BOOST_CHECK_EQUAL(err, SCRIPT_ERR_BAD_OPCODE);
     BOOST_CHECK(Verify(b.tx, 1, yed[0].token.scriptPubKey, TOKEN_VALUE, f.branchId, &err));
@@ -1256,6 +1256,7 @@ BOOST_AUTO_TEST_CASE(v3_carrier_templates_are_standard)
     // The built MINT (with carrier and attestor fee), CLAIM_NOTICE and EQUIVOCATION through
     // IsStandardTx and AreInputsStandard with every prevout in a coins view (yellowback_script_tests.cpp's setup).
     RegtestActivateSapling();
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 1);   // U-23: the mint's V output is standard once the upgrade is active
     Armed a;
     CBasicKeyStore ks;
@@ -1323,6 +1324,7 @@ BOOST_AUTO_TEST_CASE(v3_carrier_templates_are_standard)
     SignCarrierInput(sweep, 0, c1, ks, branchId);
     SignCarrierInput(sweep, 1, c2, ks, branchId);
     checkStandard(sweep, "SWEEP_CARRIERS");
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     RegtestDeactivateSapling();
 }

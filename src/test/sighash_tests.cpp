@@ -365,6 +365,7 @@ BOOST_AUTO_TEST_CASE(shadow_fork_replay)
     }
     Consensus::Params& slow = shadow[CBaseChainParams::TESTNET_SLOW];
     Consensus::Params& legacy = shadow[CBaseChainParams::TESTNET_LEGACY];
+    slow.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = VAULT;
     slow.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = VAULT;
 
     // Through H_S the history is mainnet's, branch IDs included; from H_S + 1 each network has its own.
@@ -380,6 +381,7 @@ BOOST_AUTO_TEST_CASE(shadow_fork_replay)
     // Height pairs to sign and verify at: after the split before mainnet's Vault, and after mainnet
     // activates Vault (0x6d5b7a31) at the same height as slow does (the worst case for slow).
     Consensus::Params mainVault = main;
+    mainVault.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = VAULT;
     mainVault.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = VAULT;
     BOOST_CHECK_EQUAL(CurrentEpochBranchId(VAULT, mainVault), NetworkUpgradeInfo[Consensus::UPGRADE_VAULT].nBranchId);
     BOOST_CHECK(SLOW_VAULT_BRANCH_ID != NetworkUpgradeInfo[Consensus::UPGRADE_VAULT].nBranchId);

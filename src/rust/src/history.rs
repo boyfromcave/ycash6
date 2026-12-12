@@ -56,11 +56,14 @@ fn dispatch<S, T>(cbranch: u32, input: S, v1: impl FnOnce(S) -> T, v2: impl FnOn
         | BranchId::Canopy
         // Ycash activates Vault without NU5, so ConnectBlock builds V1 leaves
         // (no Orchard root) in the Vault epoch; the tree must match them.
+        // PQREADY, directly before Vault and v4-only like it: V1 as well.
+        | BranchId::PqReady
         | BranchId::Vault
         // The testnet shadow fork's own IDs (Canopy's and Vault's rules): V1 as well.
         | BranchId::SlowShadow
         | BranchId::LegacyShadow
         | BranchId::SlowVault
+        | BranchId::SlowPqReady
         // Yugen activates after Vault, still without NU5: ConnectBlock builds V1 leaves.
         | BranchId::Yugen => v1(input),
         _ => v2(input),
@@ -247,4 +250,33 @@ fn hash_node_inner<V: Version>(
         .map_err(|e| format!("Invalid node encoding: {}", e))?;
 
     Ok(V::hash(&node))
+}
+
+#[cfg(test)]
+mod tests {
+    use zcash_protocol::consensus::BranchId;
+
+    use super::dispatch;
+
+    /// The tree version `dispatch` picks for a branch ID.
+    fn version(cbranch: u32) -> u8 {
+        dispatch(cbranch, (), |()| 1, |()| 2)
+    }
+
+    #[test]
+    fn pqready_takes_the_v1_arm() {
+        // PQREADY and its testnet-yb-slow ID are v4-only epochs without NU5, like Vault:
+        // ConnectBlock builds V1 leaves in them. A lost arm would fall through to V2.
+        assert_eq!(u32::from(BranchId::PqReady), 0x5051_5231);
+        assert_eq!(u32::from(BranchId::SlowPqReady), 0xca64_035f);
+        assert_eq!(version(0x5051_5231), 1);
+        assert_eq!(version(0xca64_035f), 1);
+        // Its neighbours: Canopy before it, Vault and Yugen after it.
+        assert_eq!(version(u32::from(BranchId::Canopy)), 1);
+        assert_eq!(version(u32::from(BranchId::Vault)), 1);
+        assert_eq!(version(u32::from(BranchId::SlowVault)), 1);
+        assert_eq!(version(u32::from(BranchId::Yugen)), 1);
+        // The V2 arm is still reached by the epochs that have an Orchard root.
+        assert_eq!(version(u32::from(BranchId::Nu5)), 2);
+    }
 }
