@@ -77,6 +77,8 @@ node can be started with.
 Checked at start-up on every network (`src/init.cpp`):
 
 - Vault requires PQREADY at or below its height. A Vault height with no PQREADY height is refused.
+  The release tooling refuses the same schedules before a binary runs (R11 in
+  `qa/yellowback-vault-params.py`, applied by `qa/yellowback-release-heights.sh` at every stage).
 - PQREADY requires Sapling at or below its height and cannot be scheduled with NU5 to NU6.2.
 - Yugen requires Vault at or below its height, as before.
 
@@ -346,21 +348,23 @@ Not tested: the start-up refusal of a compiled schedule with a Vault height and 
 ## Follow with ycash-dd
 
 The slot is a shared change (the shared-defect rule): ycash-dd takes it in one change set with the
-items below, which are left as they are here until then.
+items below.
 
-Comments on the module's Falcon mirror that the split made inexact. The code is safe (every reader
+Comments on the module's Falcon mirror that the split made inexact, now rewritten on both lines
+(`src/yellowback/index.h` and `index.cpp`; the pins in `qa/yellowback-cross-line.manifest` and
+`qa/yellowback-cross-line-allow.txt` are the same on both). The code is safe (every reader
 of the mirror is module policy that acts from Vault, and below Vault the mirror is the later,
-stricter height); the files are cross-line shims whose hashes are pinned, so the text moves on both
+stricter height); the files are cross-line shims whose hashes are pinned, so the text moved on both
 lines at once:
 
-- `src/yellowback/index.h`, the comment on `PQFalconHeightOf`: says the mirror equals
+- `src/yellowback/index.h`, the comment on `PQFalconHeightOf`: said the mirror equals
   `::IsPQFalconActive` "at every h".
-- `src/yellowback/index.cpp`, the comment in `PQFalconHeightOf`: says `::IsPQFalconActive` is
+- `src/yellowback/index.cpp`, the comment in `PQFalconHeightOf`: said `::IsPQFalconActive` is
   "UPGRADE_VAULT active at h && h >= pqFalconHeight".
 - `src/vault/node.cpp`, the audit 04/F-4 comment on the template run ("TemplateRun exists only where
   UPGRADE_VAULT is active"): still true; listed because the PQREADY-only epoch has no such run.
 
-The text to write: equal from the Vault height on; below it the mirror is the later (stricter) one.
+The text now: equal from the Vault height on; below it the mirror is the later (stricter) one.
 
 Files that are byte-identical on the two C++ lines and changed here:
 

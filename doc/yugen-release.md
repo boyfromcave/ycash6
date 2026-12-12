@@ -57,7 +57,7 @@ Every source is a public URL at an exact commit:
 
 | what | where pinned | repository |
 |---|---|---|
-| librustzcash6 (`zcash_*`, `f4jumble`) | `Cargo.toml` `[patch.crates-io]`, `Cargo.lock`, `.cargo/config.toml.offline` | `https://github.com/boyfromcave/librustzcash6.git` @ `057511f1d355` (contains bfd5027b) |
+| librustzcash6 (`zcash_*`, `f4jumble`) | `Cargo.toml` `[patch.crates-io]`, `Cargo.lock`, `.cargo/config.toml.offline` | `https://github.com/boyfromcave/librustzcash6.git` @ `97476c8f4190` (contains bfd5027b and the PQREADY slot, 95c05d77) |
 | Yugen specification and `yugen-ref` | `contrib/yugen-*/PINS` | `https://github.com/boyfromcave/yugen-spec.git` @ `4166114c6131` (0.6.0) |
 | Falcon | same | `https://github.com/boyfromcave/yugen-falcon.git` @ `874438b9f6c1` |
 | proof system A | same | `https://github.com/boyfromcave/yugen-proof-a.git` @ `bbe5c5f6441a` |

@@ -93,6 +93,7 @@ on:
       - harden/yellowback
       - upgrade/vault
       - upgrade/yugen
+      - upgrade/pqready
       - upgrade/vault-in-term
       - upgrade/quantum-vaults
       - feature/yellowback
@@ -1329,6 +1330,11 @@ jobs:
             # decision Y-18: ycash-dd never carries Yugen; the Yugen line compares with its upgrade/vault
             # (qa/yellowback-audit.sh reverts qa/yugen/cross-line-delta.patch first). Never a record branch.
             other=upgrade/vault
+          elif [ "$REF" = upgrade/pqready ]; then
+            # upgrade/pqready is cut from upgrade/yugen, and ycash-dd carries the PQREADY slot on a branch of
+            # the same name (cut from its upgrade/vault): the namesake when ycash-dd has it (other is $REF
+            # already), else its upgrade/vault. Never a record branch; the Yugen delta is reverted as above.
+            :
           elif [ "$REF" != upgrade/vault ] && [ "$other" != "$REF" ]; then
             if [ "$INTERM" = 1 ]; then other=upgrade/vault-in-term; fi
             if [ "$QUANTUM" = 1 ]; then other=upgrade/quantum-vaults; fi
