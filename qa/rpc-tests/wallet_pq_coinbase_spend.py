@@ -159,6 +159,9 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
             nuparams(YCASH_CANOPY_BRANCH_ID, 3),
             nuparams(VAULT_BRANCH_ID, 4),
             '-pqfalconheight=4',
+            # the rule before step 1 of the PQREADY coinbase rule (ycash6 doc/pqready.md): on regtest step 1 is
+            # PQREADY's height unless set, so it is set where this chain never gets (pqready_coinbase.py has step 1)
+            '-pqcoinbaseheight=1000000',
         ]
         shield = common + ['-regtestshieldcoinbase']
         self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, extra_args=[shield, shield, common, common])

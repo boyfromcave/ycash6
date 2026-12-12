@@ -240,6 +240,7 @@ excluded yellowback_framework_smoke    peer-count: asserts an exact getpeerinfo 
 excluded pqready_same_height           no-pqready-slot: the pinned koganyd has no PQREADY upgrade
 excluded pqready_then_vault            no-pqready-slot: the pinned koganyd has no PQREADY upgrade
 excluded pqready_vault_reorg           no-pqready-slot: the pinned koganyd has no PQREADY upgrade
+excluded pqready_coinbase              no-pqready-slot: the pinned koganyd has no PQREADY upgrade (nor the coinbase rule)
 
 # --- column 3 of the W9 matrix (kogany plan S5, §3b): the same wallet-needing scripts with
 #     every node kogany + yewd (YEWD_BIN, YEWD_KOGANY; no ycashd behind any node; the harness compares

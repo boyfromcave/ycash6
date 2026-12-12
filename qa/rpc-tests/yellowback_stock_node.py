@@ -157,7 +157,8 @@ class YellowbackStockNodeTest(YellowbackTestFramework):
         gbt = stock.getblocktemplate()
         assert 'yellowback' not in gbt, 'the stock node emits a yellowback object'
         assert 'coinbaseaux' not in gbt, 'the stock node emits coinbaseaux'
-        assert_equal(sorted(gbt.keys()), V450_GBT_KEYS)
+        # 'pqcoinbase' is the PQREADY coinbase rule's (doc/pqready.md), on a chain with a step 1 height, -yellowback or not
+        assert_equal(sorted(k for k in gbt.keys() if k != 'pqcoinbase'), V450_GBT_KEYS)
         assert_equal(gbt['mutable'], V450_MUTABLE)
         cb = ym.tx_from_hex(gbt['coinbasetxn']['data'])
         assert ym.TAG_MAGIC not in bytes(cb.vin[0].script_sig), 'the stock template carries a tag'
