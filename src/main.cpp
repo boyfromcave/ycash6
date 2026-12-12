@@ -859,6 +859,18 @@ bool IsPQCoinbaseScript(const CScript& script)
     return false;
 }
 
+bool IsPQCoinbaseSchemeInactive(const Consensus::Params& params, int nHeight, const CScript& script)
+{
+    // A coinbase-eligible script whose scheme no spend in a block at nHeight could verify
+    // (GetVaultScriptFlags): scheme 0x01 is admitted from UPGRADE_PQREADY, scheme 0x02 from
+    // pqFalconHeight. A registered scheme with no activation named here counts as inactive.
+    if (!IsPQCoinbaseScript(script)) return false;
+    const uint8_t scheme = (uint8_t)CScript::DecodeOP_N((opcodetype)script[33]);
+    if (scheme == pq::SCHEME_SLH_DSA_SHA2_128S) return !params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY);
+    if (scheme == pq::SCHEME_FN_DSA_512) return !IsPQFalconActive(params, nHeight);
+    return true;
+}
+
 bool IsPQCoinbaseStep1Active(const Consensus::Params& params, int nHeight)
 {
     return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY) &&
@@ -1247,6 +1259,21 @@ bool ContextualCheckTransaction(
                 DOS_LEVEL_BLOCK,
                 error("ContextualCheckTransaction(): coinbase has a shielded output at or above the post-quantum coinbase height"),
                 REJECT_INVALID, "bad-cb-pq-only-shielded-output");
+    }
+    // From step 1 (params.nPQCoinbaseHeight) no coinbase output that carries value pays a
+    // coinbase-eligible post-quantum script whose scheme is not active at nHeight: nothing could
+    // spend the coin until the scheme is admitted, and on a network that never admits it, ever.
+    // Checked over every output before the step 2 output test below.
+    if (tx.IsCoinBase() && IsPQCoinbaseStep1Active(consensus, nHeight)) {
+        for (const CTxOut& out : tx.vout) {
+            if (out.nValue != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, out.scriptPubKey))
+                return state.DoS(
+                    DOS_LEVEL_BLOCK,
+                    error("ContextualCheckTransaction(): coinbase pays a post-quantum script whose scheme is not active"),
+                    REJECT_INVALID, "bad-cb-pq-scheme-inactive");
+        }
+    }
+    if (tx.IsCoinBase() && IsPQCoinbaseStep2Active(consensus, nHeight)) {
         for (const CTxOut& out : tx.vout) {
             if (out.nValue != 0 && !IsPQCoinbaseScript(out.scriptPubKey))
                 return state.DoS(

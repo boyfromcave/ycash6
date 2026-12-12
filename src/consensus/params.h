@@ -253,7 +253,9 @@ struct Params {
      * The PQREADY coinbase rule, step 1 (PQREADY plan PQ-D4, PQ-D22; IsPQCoinbaseStep1Active): the
      * height from which a transaction that spends a coinbase output paying a coinbase-eligible
      * post-quantum script (IsPQCoinbaseScript) is exempt from fCoinbaseMustBeShielded. A height of
-     * its own, not an upgrade: no branch ID, no epoch. Never below UPGRADE_PQREADY's height
+     * its own, not an upgrade: no branch ID, no epoch. From the same height a coinbase output that
+     * carries value may not pay such a script whose scheme is not active at the block's height
+     * (IsPQCoinbaseSchemeInactive, bad-cb-pq-scheme-inactive). Never below UPGRADE_PQREADY's height
      * (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every public network: none is set.
      * Regtest: UPGRADE_PQREADY's height unless -pqcoinbaseheight=<h>.
      */
