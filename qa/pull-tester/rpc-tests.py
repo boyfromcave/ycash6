@@ -139,6 +139,8 @@ BASE_SCRIPTS= [
     'pqready_same_height.py',
     'pqready_then_vault.py',
     'pqready_then_vault.py --gap=1',
+    # Reorgs across both boundaries, a vault-shaped and an intent-shaped output made before Vault, -reindex.
+    'pqready_vault_reorg.py',
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.
     'vault_undo_prune.py',
     # Template-spend relay policy with standardness enforced (-acceptnonstdtxn=0; audit 01/V-4).

@@ -193,7 +193,14 @@ env:
   # wallet_pq_sendmany_lock joined on 2026-11-16 (beta3 review S-1: a post-quantum send keeps its coins locked until it ends; ycash-dd's twin).
   # wallet_pq_shieldcoinbase joined on 2026-11-18 (beta4 item 7a: z_shieldcoinbase moves a post-quantum reward to Sapling at the exact amount, as yewd).
   # wallet_restore_parked_chain joined on 2026-11-18 (beta4 item 2b: a restore on a chain no block extends completes at its header tip, as yewd).
-  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain
+  # pqready_same_height, pqready_then_vault (gap 10) and pqready_vault_reorg joined on 2026-12-12 (PQREADY slot review 2,
+  # S-1: the slot's functional scripts ran in no CI job). Their argument variants are the two quoted entries below.
+  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain pqready_same_height pqready_then_vault pqready_vault_reorg
+  # The PQREADY scripts that take a flag (review 2, S-1): rpc-tests.py registers `<script>.py <flag>` as one entry
+  # and matches a bare name to the plain entry only, so each is its own variable, always passed quoted
+  # (as STOCK_BASELINE_MINEBLOCK). The last yellowback shard runs both.
+  YELLOWBACK_PQREADY_GAP1: pqready_then_vault.py --gap=1
+  YELLOWBACK_PQREADY_ONLY: vault_pq_reorg.py --pqready-only
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
@@ -646,11 +653,12 @@ jobs:
             i=$((i + 1))
           done
           if [ "$SUITE" = stock ] && [ "$SHARD" = "$OF" ]; then sel+=("$STOCK_BASELINE_MINEBLOCK"); fi
+          if [ "$SUITE" = yellowback ] && [ "$SHARD" = "$OF" ]; then sel+=("$YELLOWBACK_PQREADY_GAP1" "$YELLOWBACK_PQREADY_ONLY"); fi
           for n in "${sel[@]}"; do
             case "$n" in
               yellowback_stratum)  test -x "${YOLO_BIN:-}"     || { echo "yolo was not built (sidecars job); $n would SKIP"; exit 1; } ;;
               yellowback_chainviz) test -x "${CHAINVIZ_BIN:-}" || { echo "chain-viz was not built (sidecars job); $n would SKIP"; exit 1; } ;;
-              vault_pq_reorg)
+              vault_pq_reorg|"$YELLOWBACK_PQREADY_ONLY")
                 # Audit 04/F-1: the early, named failure for the script that needs the Falcon signer.
                 python3 - <<'PY' || { echo "the Falcon signer does not build (test_framework/pq.py _falcon_load); $n would SKIP"; exit 1; }
           import sys; sys.path.insert(0, 'qa/rpc-tests')
