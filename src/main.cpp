@@ -1238,7 +1238,9 @@ bool ContextualCheckTransaction(
         // UPGRADE_VAULT (quantum spec R-A3): the vault opcodes and templates are defined over the ZIP-243
         // sighash of v4 transactions only; under Vault a v5 (ZIP-225) transaction is invalid.
         // Potentially relaxing: a later upgrade that defines the ZIP-244 vault message lifts it (U-26).
-        if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT) &&
+        // The rule starts at UPGRADE_PQREADY, which carries OP_CHECKPQSIG (Vault requires PQREADY at
+        // or below its height, so every Vault height is covered). The reject reason keeps its name.
+        if (consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY) &&
             tx.nVersionGroupId != SAPLING_VERSION_GROUP_ID) {
             return state.DoS(
                 dosLevelPotentiallyRelaxing,
