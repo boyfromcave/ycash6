@@ -23,8 +23,17 @@ answer to:
   PQREADY;
 - a spend of an output that executes OP_CHECKSETDORMANT: a bad opcode until the Vault block;
 - OP_CHECKSEQUENCEVERIFY: OP_NOP3 in a block of the PQREADY epoch, enforced from the Vault block;
+- a v5 (ZIP-225 version group) transaction in the PQREADY epoch: refused, as a transaction and in a
+  block, with ``bad-sapling-tx-version-group-id``. That is the reason a node gives for the v4-only
+  rule (R-A3) on every schedule it accepts: NU5 is never scheduled with PQREADY, so the rule that
+  names ``bad-vault-tx-version-group-id`` is not reached (``doc/pqready.md``, "The v4-only rule");
 - the wallet: ``getnewaddress pq``, a payment to it and ``z_sendmany`` from it, and a Sapling
   payment built in the PQREADY epoch (the Rust builder signs for the new ID).
+
+Four of the refusals are also made as a block, built in Python and given to ``submitblock``, so
+that the block rules are asserted and not only the mempool's: a TX_PQPKH spend in the last block
+before PQREADY; an OP_CHECKSETDORMANT spend and a spend signed for Vault's ID in a block of the
+PQREADY epoch; an OP_CHECKSEQUENCEVERIFY spend with a final nSequence in the Vault block.
 
 Then: the vault suite's set, lock, owner-spend and TX_PQPKH sections after Vault; the chain-history
 commitments (ZIP 221, V1 leaves) of the Canopy, PQREADY and Vault epochs recomputed in Python; a
@@ -45,7 +54,7 @@ from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.flyclient import ZcashMMRNode, append, make_root_commitment
-from test_framework.mininode import CBlockHeader
+from test_framework.mininode import CBlockHeader, ZIP225_VERSION_GROUP_ID
 from test_framework.util import (
     PQREADY_BRANCH_ID, VAULT_BRANCH_ID, assert_equal, bytes_to_hex_str, connect_nodes_bi, hex_str_to_bytes,
     nuparams, start_node, stop_node,
@@ -54,7 +63,7 @@ from test_framework import pq
 from test_framework import vault as v
 from test_framework import yellowback_model as ym
 from test_framework.vault_harness import ACTIVATION, COIN, FEE, OWNER, OWNER_KEY
-from test_framework.yellowback_util import YCASH_CANOPY_BRANCH_ID, YCASH_UPGRADE_ARGS
+from test_framework.yellowback_util import YCASH_CANOPY_BRANCH_ID, YCASH_UPGRADE_ARGS, mine_block_raw
 from vault_pq import VaultPQTest
 
 CANOPY = YCASH_CANOPY_BRANCH_ID
@@ -67,6 +76,8 @@ DORMANT = bytes([0x20]) + bytes(32) + bytes([v.OP_CHECKSETDORMANT, 0x75, 0x51])
 CSV = bytes([0x51, 0xb2])
 BAD_OPCODE = 'Opcode missing or not understood'
 SCRIPT_FALSE = 'mandatory-script-verify-flag-failed'
+# The v4-only rule as a node runs it (main.cpp ContextualCheckTransaction, the `!nu5Active` rule)
+V4_ONLY = 'bad-sapling-tx-version-group-id'
 
 
 def hx(branch):
@@ -109,6 +120,38 @@ class PQReadyThenVaultTest(VaultPQTest):
             print('    refused   %s: %s' % (label, e.error['message']))
             return
         raise AssertionError('%s: accepted' % label)
+
+    def refuse_block(self, hex_, label, mempool_reason, reason=None):
+        """A Python-built block holding only the transaction ``hex_`` (and the template's coinbase)
+        on node 0's tip is refused by ``submitblock``, and the tip does not move.
+
+        ``reason`` is the reject reason where the node names one (a contextual transaction rule,
+        found when the block is accepted, before it is connected). A script failure is found when the block is connected;
+        there ``submitblock`` says only ``rejected`` and the log names no script error (the checks
+        run in the script-check queue), so the assertion is: the block is marked invalid, its only
+        transaction beside the template's own coinbase is ``hex_``, and the same transaction given to the
+        mempool is refused with the script error ``mempool_reason``."""
+        self.refuse(hex_, label, mempool_reason)
+        tip = self.node.getbestblockhash()
+        result, bh = mine_block_raw(self.node, [hex_])
+        assert_equal(self.node.getbestblockhash(), tip)
+        tips = {t['hash']: t['status'] for t in self.node.getchaintips()}
+        if reason is None:
+            assert_equal(result, 'rejected', label)
+            assert_equal(tips.get(bh), 'invalid', label)
+            assert_equal(self.node.getblock(bh)['confirmations'], -1)
+        else:
+            assert_equal(result, reason, label)
+            assert tips.get(bh) in (None, 'invalid'), '%s: %s' % (label, tips[bh])
+        print('    refused   block %d holding it: %s' % (self.tip() + 1, result))
+
+    def v5_spend(self, outpoint, branch):
+        """A transparent-only v5 transaction (ZIP-225 version group) carrying ``branch``."""
+        tx = v.make_tx([(outpoint[0], outpoint[1], v.SEQUENCE_FINAL)], [(COIN - FEE, self.change_spk())])
+        tx.nVersion = 5
+        tx.nVersionGroupId = ZIP225_VERSION_GROUP_ID
+        tx.nConsensusBranchId = branch
+        return v.tx_hex(tx), 'v5 transaction carrying %s (%s)' % (NAMES[branch], hx(branch))
 
     def pay(self, spk, n_out):
         txid = v.node_send(self.node, self.wallet_tx_hex([(COIN, spk)] * n_out))   # locks its inputs
@@ -227,6 +270,8 @@ class PQReadyThenVaultTest(VaultPQTest):
             assert 'post-quantum addresses need the PQREADY upgrade active at the next block' in e.error['message'], e.error['message']
             print('    refused   getnewaddress pq: %s' % e.error['message'])
         assert_equal(self.node.vault_getinfo()['active'], False)
+        # The last block before PQREADY cannot hold a TX_PQPKH spend.
+        self.refuse_block(*self.pq_spend(pqs[0], CANOPY), BAD_OPCODE)
         self.mine()                                   # tip pq_h - 1
 
         print('B. the next block is the PQREADY activation block %d' % pq_h)
@@ -243,7 +288,13 @@ class PQReadyThenVaultTest(VaultPQTest):
                 in_block.append(self.send(*self.falcon_spend(fal[0], PQREADY_BRANCH_ID)))
             else:
                 self.refuse(*self.falcon_spend(fal[0], PQREADY_BRANCH_ID), 'OP_CHECKPQSIG scheme unknown or not active')
-        self.refuse(*self.plain_spend(dorm[0], 'spend of an output that executes OP_CHECKSETDORMANT'), BAD_OPCODE)
+        # The block rules of the PQREADY epoch, without the mempool: the set opcodes are not opcodes
+        # yet, and a signature for the next epoch's ID does not verify.
+        self.refuse_block(*self.plain_spend(dorm[0], 'spend of an output that executes OP_CHECKSETDORMANT'), BAD_OPCODE)
+        self.refuse_block(*self.pq_spend(pqs[1], VAULT_BRANCH_ID), SCRIPT_FALSE)
+        # v4 only (R-A3), the reason a node gives: the Sapling-epoch version-group rule.
+        for branch in (PQREADY_BRANCH_ID, VAULT_BRANCH_ID):
+            self.refuse_block(*self.v5_spend(csv[2], branch), V4_ONLY, reason=V4_ONLY)
         addr = self.node.getnewaddress('pq')
         print('    ok        getnewaddress pq: %s' % addr)
         assert_equal(self.node.vault_getinfo()['active'], False)
@@ -313,7 +364,7 @@ class PQReadyThenVaultTest(VaultPQTest):
             in_block.append(self.send(*self.falcon_spend(fal[1], VAULT_BRANCH_ID)))
         in_block.append(self.send(*self.plain_spend(dorm[0], 'spend of an output that executes OP_CHECKSETDORMANT')))
         # OP_CHECKSEQUENCEVERIFY is BIP112 from this block: nSequence must not disable the lock, and the lock must have run.
-        self.refuse(*self.plain_spend(csv[1], 'OP_CHECKSEQUENCEVERIFY with nSequence final'), 'Locktime requirement not satisfied')
+        self.refuse_block(*self.plain_spend(csv[1], 'OP_CHECKSEQUENCEVERIFY with nSequence final'), 'Locktime requirement not satisfied')
         in_block.append(self.send(*self.plain_spend(csv[1], 'OP_CHECKSEQUENCEVERIFY with a one-block relative lock', sequence=1)))
         if gap > 1:
             self.sapling_payment('Sapling at the Vault activation block')

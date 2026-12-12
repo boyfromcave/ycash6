@@ -16,7 +16,10 @@ A. The Canopy / PQREADY boundary. A TX_PQPKH spend mined in the PQREADY activati
 B. A vault-shaped output (the V template's bytes) created in the PQREADY epoch. There it is a
    plain script, as before Vault on any chain: no template rule, no set state. Its OWNER branch
    (OP_CHECKLOCKTIMEVERIFY, OP_CHECKPQSIG) and its APP branch (OP_CHECKLOCKTIMEVERIFY alone, no
-   signature) spend; UNLOCK and OWNER-RELEASED hit a bad opcode (0xc0, 0xc1).
+   signature) spend; UNLOCK and OWNER-RELEASED hit a bad opcode (0xc0, 0xc1). An intent-shaped
+   output (the I template's bytes) is spent in a block through its RELEASE branch
+   (``<delay> OP_CHECKSEQUENCEVERIFY``, OP_NOP3 below Vault) with no signature and a final
+   nSequence, as before Vault on any chain; its CANCEL branch hits a bad opcode.
 C. The PQREADY / Vault boundary, mempool only, both directions: a spend signed for Vault is
    evicted when the tip drops so that the next block is PQREADY's; a spend of the same coin signed
    for PQREADY is evicted when the tip rises again.
@@ -27,8 +30,9 @@ D. The same boundary with mined spends: a chain A through the Vault block, a lon
    is evicted by branch ID although it is valid on A; it is accepted when sent again.
 E. Vault state: a set and three vaults, then the tip dropped below the Vault block (the vault
    database is wiped, every Vault-epoch transaction leaves the mempool) and raised again.
-F. After Vault the outputs of B that were not spent are refused in every branch
-   (``bad-txns-vault-preactivation``, the S-0 activation floor), in the mempool and in a block.
+F. After Vault the outputs of B that were not spent (the intent-shaped one too) are refused in
+   every branch (``bad-txns-vault-preactivation``, the S-0 activation floor), in the mempool and
+   in a block.
 G. ``-reindex``: the same tip, UTXO set hash and vault state hash.
 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_vault_reorg.py --portseed=<n> [--gap=<n>]
@@ -111,6 +115,13 @@ class PQReadyVaultReorgTest(PQReadyThenVaultTest):
             tx.vin[0].scriptSig = v.vault_unlock_scriptsig([bytes(v.SET_SIG_SIZE)])
         return v.tx_hex(tx), 'vault-shaped output, %s' % label
 
+    def intent_spend(self, outpoint, selector, sequence, label):
+        """One input, the intent-shaped output, by RELEASE or CANCEL."""
+        tx = v.make_tx([(outpoint[0], outpoint[1], sequence)], [(COIN - FEE, self.change_spk())])
+        tx.vin[0].scriptSig = (v.intent_release_scriptsig() if selector == v.SEL_RELEASE
+                               else v.intent_cancel_scriptsig([bytes(v.SET_SIG_SIZE)] * 2))
+        return v.tx_hex(tx), 'intent-shaped output, %s' % label
+
     def block_refused(self, hex_, label):
         tip = self.node.getbestblockhash()
         result, _ = mine_block_raw(self.node, [hex_])
@@ -168,6 +179,8 @@ class PQReadyVaultReorgTest(PQReadyThenVaultTest):
         self.vp = v.VaultParams(b'TEST', sid, sid, 5, pq_h + 3, pq_h + 3, OWNER_KEY)
         self.vspk = v.vault_script(self.vp)
         vs = self.pay(self.vspk, 7)
+        self.ip = v.intent_for(self.vp, self.change_spk())
+        ins = self.pay(v.intent_script(self.ip), 2)
         self.mine()
         made_at = self.tip()
         assert pq_h <= made_at < ACTIVATION
@@ -187,6 +200,14 @@ class PQReadyVaultReorgTest(PQReadyThenVaultTest):
         assert_equal(self.node.gettxout(vs[0][0], vs[0][1]), None)
         assert_equal(self.node.gettxout(vs[1][0], vs[1][1]), None)
         print('    ok        block %d holds the OWNER and the APP spend; outputs made at %d' % (self.tip(), made_at))
+        # The intent template below Vault: RELEASE is `<delay> OP_NOP3`, so a block may hold a spend with
+        # no signature and no relative lock (relay policy refuses it: a discouraged NOP), as before the split.
+        raw, label = self.intent_spend(ins[0], v.SEL_RELEASE, v.SEQUENCE_FINAL, 'RELEASE with nSequence final, no signature')
+        self.refuse(raw, label + ' (mempool)', 'NOPx reserved for soft-fork upgrades')
+        self.refuse(*self.intent_spend(ins[0], v.SEL_CANCEL, v.SEQUENCE_FINAL, 'CANCEL (OP_CHECKSETSIG)'), BAD_OPCODE)
+        self.mine_raw([raw], label)
+        assert_equal(self.node.gettxout(ins[0][0], ins[0][1]), None)
+        print('    ok        block %d holds the intent-shaped output\'s RELEASE spend' % self.tip())
 
         print('C. the PQREADY / Vault boundary, mempool only')
         self.mine_to(ACTIVATION - 1)
@@ -305,7 +326,11 @@ class PQReadyVaultReorgTest(PQReadyThenVaultTest):
             self.refuse(*self.vault_spend(vs[2], sel, branch, label + ' after Vault'), PREACTIVATION)
         self.block_refused(self.vault_spend(vs[2], v.SEL_OWNER, VAULT_BRANCH_ID, '')[0], 'vault-shaped output, OWNER after Vault')
         self.block_refused(self.vault_spend(vs[3], v.SEL_APP, None, '')[0], 'vault-shaped output, APP after Vault')
+        raw, label = self.intent_spend(ins[1], v.SEL_RELEASE, self.ip.delay, 'RELEASE after Vault')
+        self.refuse(raw, label, PREACTIVATION)
+        self.block_refused(raw, label)
         assert self.node.gettxout(vs[2][0], vs[2][1]) is not None
+        assert self.node.gettxout(ins[1][0], ins[1][1]) is not None
         self.mine()
 
         print('G. -reindex')

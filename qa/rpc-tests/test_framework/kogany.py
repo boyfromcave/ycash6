@@ -663,7 +663,7 @@ REJECT_CODE_MAP = [
     ('tx', 'bad-txns-*', REJECT_CONSENSUS, 100, 'CheckTransaction / ContextualCheckTransaction'),
     ('tx', 'bad-sapling-bundle-authorization', REJECT_CONSENSUS, 100, ''),
     ('tx', 'bad-orchard-bundle-authorization', REJECT_CONSENSUS, 100, ''),
-    ('tx', 'bad-vault-tx-version-group-id', REJECT_CONSENSUS, 100, 'main.cpp:1225'),
+    ('tx', 'bad-vault-tx-version-group-id', REJECT_CONSENSUS, 100, 'main.cpp:1251'),
     ('tx', 'coinbase', REJECT_CONSENSUS, 100, ''),
 ]
 # A code-16 mempool reason outside the table is REJECT_STATE, reported as unmapped (KOGANY_STRICT

@@ -1250,8 +1250,59 @@ BOOST_AUTO_TEST_CASE(pqready_flags_by_height)
 
 BOOST_AUTO_TEST_CASE(pq_v5_invalid_from_pqready)
 {
-    // R-A3 starts at PQREADY: at a PQREADY-only height (10..19, Vault at 20) a v5 transaction is invalid,
-    // with the reject reason the rule has always had; before PQREADY the rule is silent.
+    // R-A3 (v4 only) at a PQREADY-only height (10..19, Vault at 20), in a schedule a node accepts: no NU5.
+    // The rule a node runs there is the one every epoch since Sapling has had: a non-Sapling version
+    // group is refused with bad-sapling-tx-version-group-id (the `!nu5Active` rule of
+    // ContextualCheckTransaction). The arm that names bad-vault-tx-version-group-id sits under
+    // `if (nu5Active)` and is not reached; it is exercised by the case after this one.
+    SelectParams(CBaseChainParams::REGTEST);
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+                     Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY}) {
+        UpdateNetworkUpgradeParameters(idx, 1);
+    }
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 20);
+    const CChainParams& chainparams = Params();
+    BOOST_CHECK(!chainparams.GetConsensus().NetworkUpgradeActive(1000000, Consensus::UPGRADE_NU5));
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(10, chainparams.GetConsensus()), PQREADY_BRANCH_ID);
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(19, chainparams.GetConsensus()), PQREADY_BRANCH_ID);
+    BOOST_CHECK_EQUAL(CurrentEpochBranchId(20, chainparams.GetConsensus()), VAULT_BRANCH_ID);
+
+    CMutableTransaction mtx4 = SaplingTx();
+    mtx4.vout[0].scriptPubKey = CScript() << OP_TRUE;
+    const CTransaction tx4(mtx4);
+    CMutableTransaction m5 = mtx4;
+    m5.nVersionGroupId = ZIP225_VERSION_GROUP_ID;
+    m5.nVersion = ZIP225_TX_VERSION;
+    m5.nConsensusBranchId = PQREADY_BRANCH_ID;
+    const CTransaction tx5(m5);
+    for (bool isMined : {false, true}) {
+        // 9 is the Canopy epoch: the same rule, the same reason, before PQREADY as after it.
+        for (int h : {9, 10, 15, 19, 20}) {
+            CValidationState s;
+            BOOST_CHECK(!ContextualCheckTransaction(tx5, s, chainparams, h, isMined, NotInIBD));
+            BOOST_CHECK_EQUAL(s.GetRejectReason(), "bad-sapling-tx-version-group-id");
+            int dos = 0;
+            BOOST_CHECK(s.IsInvalid(dos));
+            BOOST_CHECK_EQUAL(dos, isMined ? 100 : 10);
+            CValidationState sv4;
+            BOOST_CHECK(ContextualCheckTransaction(tx4, sv4, chainparams, h, isMined, NotInIBD));
+        }
+    }
+    for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+                     Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY,
+                     Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT}) {
+        UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    }
+    SelectParams(CBaseChainParams::MAIN);
+}
+
+BOOST_AUTO_TEST_CASE(pq_v5_invalid_from_pqready_nu5_scheduled_arm)
+{
+    // NOT A SCHEDULE A NODE ACCEPTS: NU5 (at 5) together with PQREADY is refused at start-up (init.cpp),
+    // on every network and for -nuparams; the parameters are set by hand here. It is the only way to
+    // reach the arm of R-A3 under `if (nu5Active)`: there the rule starts at PQREADY (10..19, Vault at
+    // 20) with the reject reason bad-vault-tx-version-group-id, and is silent before PQREADY.
     SelectParams(CBaseChainParams::REGTEST);
     for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
                      Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY}) {
