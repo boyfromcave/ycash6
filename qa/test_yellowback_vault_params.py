@@ -130,8 +130,8 @@ public:
     return out
 
 
-def reader(chainparams, att="ab" * 32):
-    files = {"src/chainparams.cpp": chainparams, "src/consensus/params.h": PARAMS_H,
+def reader(chainparams, att="ab" * 32, params_h=PARAMS_H):
+    files = {"src/chainparams.cpp": chainparams, "src/consensus/params.h": params_h,
              "src/version.h": VERSION_H, "src/yellowback/params.cpp": PARAMS_CPP % att,
              "src/consensus/upgrades.h": UPGRADES_H, "src/consensus/upgrades.cpp": UPGRADES_CPP}
     return files.__getitem__
@@ -209,6 +209,30 @@ class VaultParams(unittest.TestCase):
         b = dict(a, version=dict(a["version"], MIN_PEER_PROTO_VERSION=270013))
         self.assertEqual(vp.compare(a, b), [])
 
+    def test_line_optional_withdraw_only_height(self):
+        # W is extracted only from a tree whose params.h declares it, and compare skips it when one side has
+        # none (ycash-dd has no Sapling withdraw-only); two trees that both carry it still compare it.
+        base = klass("CMainParams", NO) + testnet() + klass("CRegTestParams", NO)
+        without = vp.extract(reader(base))
+        self.assertNotIn("sapling_withdraw_only_height", without["main"])
+        self.assertNotIn("sapling_withdraw_only_height", without["test"]["fast"])
+        w_h = PARAMS_H + "int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;\n"
+        fast_w = "        consensus.nSaplingWithdrawOnlyHeight = 535072;\n"
+        with_w = vp.extract(reader(klass("CMainParams", NO) + testnet(fast_extra=fast_w) + klass("CRegTestParams", NO),
+                                   params_h=w_h))
+        self.assertEqual(with_w["test"]["fast"]["sapling_withdraw_only_height"], 535072)
+        self.assertEqual(with_w["main"]["sapling_withdraw_only_height"], "NO_ACTIVATION_HEIGHT")
+        self.assertEqual(vp.compare(with_w, without), [])
+        self.assertEqual(vp.compare(without, with_w), [])
+        unset = vp.extract(reader(base, params_h=w_h))
+        self.assertEqual(vp.compare(with_w, unset),
+                         ["test.fast.sapling_withdraw_only_height: 535072 != 'NO_ACTIVATION_HEIGHT'"])
+        # The skip is W's alone: a coinbase step height still differs when one side sets it.
+        step = "        consensus.nPQCoinbaseHeight = 525856;\n"
+        stepped = vp.extract(reader(klass("CMainParams", NO) + testnet(fast_extra=step) + klass("CRegTestParams", NO)))
+        self.assertEqual(vp.compare(stepped, without),
+                         ["test.fast.pq_coinbase_step1_height: 525856 != 'NO_ACTIVATION_HEIGHT'"])
+
     def test_real_tree(self):
         root = os.path.join(HERE, "..")
 
@@ -258,6 +282,23 @@ class VaultParams(unittest.TestCase):
             self.assertEqual(r["test"][p]["ydf_mandate_end_height"], 2275000)
         fast_ydf = r["test"]["fast"]["ydf_mandate_end_height"]
         self.assertTrue(r["test"]["fast"]["vault_activation_height"] < fast_ydf < 900000)
+        # PQ-D29: the coinbase step heights are compiled for the fast testnet only, on both lines.
+        fast = r["test"]["fast"]
+        others = (r["main"], r["regtest"], r["test"]["slow"], r["test"]["legacy"])
+        self.assertEqual((fast["pq_coinbase_step1_height"], fast["pq_coinbase_step2_height"]), (525856, 533920))
+        for net in others:
+            for key in ("pq_coinbase_step1_height", "pq_coinbase_step2_height"):
+                self.assertEqual(net[key], "NO_ACTIVATION_HEIGHT", key)
+        # The Sapling withdraw-only height W (LINE_OPTIONAL): fast only on a line that carries the rule
+        # (ycash6), no key on any network of a line that does not (ycash-dd).
+        with open(os.path.join(HERE, "..", "src", "consensus", "params.h"), encoding="utf-8") as f:
+            has_w = "nSaplingWithdrawOnlyHeight" in f.read()
+        for net in (fast,) + others:
+            self.assertEqual("sapling_withdraw_only_height" in net, has_w)
+        if has_w:
+            self.assertEqual(fast["sapling_withdraw_only_height"], 535072)
+            for net in others:
+                self.assertEqual(net["sapling_withdraw_only_height"], "NO_ACTIVATION_HEIGHT")
 
     def test_shadow_profiles_read_mainnet_then_their_own(self):
         # slow and legacy are CMainParams, then CTestNetShadowParams, then their own body; a later body overrides.

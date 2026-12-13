@@ -30,7 +30,10 @@ owner sets them; a final release needs R1-R9. Part D, raising PROTOCOL_VERSION, 
 stays at or below the live floor. `stage VERSION` prints the stage of a release version. `notes
 VERSION` applies R10 (qa/yellowback-release-heights.sh does so for every tag R9 binds): the notes the
 tag publishes (doc/release-notes/release-notes-VERSION.md on ycash6, the `Changes in VERSION (ycash-dd
-tag ...)` section of doc/release-notes.md on ycash-dd) exist and hold no placeholder. This file is
+tag ...)` section of doc/release-notes.md on ycash-dd) exist and hold no placeholder. A rule only one
+line has (LINE_OPTIONAL: the Sapling withdraw-only height W, which ycash-dd, the v4.5.0 line, does not
+carry) is extracted only from a tree that declares its field, and `compare` skips such a key when one
+side has none: the two lines still compare equal on every field both carry. This file is
 byte-identical on ycash-dd and ycash6. Python 3 standard library only.
 """
 import argparse
@@ -75,6 +78,11 @@ EXPECTED_PQ_FALCON_HEIGHT = 0
 # Release stages (testnet plan §5.1): the tag's suffix names one. configure.ac renders BUILD < 25 as
 # -beta<N>, 25..49 as -rc<N>, 50 as the release and above 50 as -<N> (a later build of a release).
 STAGES = ("beta", "rc", "final")
+# Rules one line carries and the other does not (the field is absent from the other line's params.h): the
+# per-network key is extracted only where params.h declares the field, and `compare` skips a key present
+# on one side only. The Sapling withdraw-only height W (PQ-D8, PQ-D13): ycash6 and kogany carry it, ycash-dd
+# (no Sapling withdraw-only, the lead architect 2026-12-13) does not.
+LINE_OPTIONAL = {"sapling_withdraw_only_height": "nSaplingWithdrawOnlyHeight"}
 RELEASE_VERSION = re.compile(r"^(?P<line>\d+\.\d+)\.\d+(?:-(?P<pre>beta|rc)[1-9]\d*|-[1-9]\d*)?\Z")  # \Z: no trailing newline
 
 
@@ -198,15 +206,21 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
     if maturity is None:
         maturity = one(r"\buint32_t\s+nVaultMinSetMaturity\s*=\s*([^;]+?)\s*;", params_h,
                        "src/consensus/params.h nVaultMinSetMaturity")
-    # The PQREADY coinbase rule's two heights (doc/pqready.md): the network's own assignment, else the
-    # params.h default. A line without the rule has neither field, which reads as unset: the rule is inert
-    # there exactly as with both heights unset, so the two lines compare equal until a height is set.
+    # The PQREADY coinbase rule's two heights (doc/pqready.md) and the Sapling withdraw-only height W
+    # (doc/yugen-node.md, "Sapling withdraw-only"): the network's own assignment, else the params.h
+    # default. A line without the coinbase rule has no field for it, which reads as unset: the rule is inert
+    # there exactly as with its height unset, so the two lines compare equal until a height is set. W is
+    # LINE_OPTIONAL: a tree whose params.h does not declare it (ycash-dd) gets no key, and compare skips it.
     pq_coinbase = {}
     for key, field in (("pq_coinbase_step1_height", "nPQCoinbaseHeight"),
-                       ("pq_coinbase_step2_height", "nPQCoinbaseOnlyHeight")):
+                       ("pq_coinbase_step2_height", "nPQCoinbaseOnlyHeight"),
+                       ("sapling_withdraw_only_height", "nSaplingWithdrawOnlyHeight")):
+        default = optional(r"\bint\s+%s\s*=\s*([^;]+?)\s*;" % field, params_h, "src/consensus/params.h " + field)
+        if key in LINE_OPTIONAL and default is None:
+            continue
         tok = find(r"\bconsensus\.%s\s*=\s*([^;]+?)\s*;" % field, where + " " + field, False)
         if tok is None:
-            tok = optional(r"\bint\s+%s\s*=\s*([^;]+?)\s*;" % field, params_h, "src/consensus/params.h " + field)
+            tok = default
         pq_coinbase[key] = "NO_ACTIVATION_HEIGHT" if tok is None else height(tok)
     out = {
         "vault_protocol_version": number(find(vault % "nProtocolVersion", where + " nProtocolVersion", True)),
@@ -220,6 +234,8 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
         "vault_min_set_maturity": number(maturity),
         "ydf_mandate_end_height": None if ydf is None else height(ydf),
     }
+    if "sapling_withdraw_only_height" in pq_coinbase:
+        out["sapling_withdraw_only_height"] = pq_coinbase["sapling_withdraw_only_height"]
     if upgrades is not None:
         upgrades_h, upgrades_cpp = upgrades
         own = find(vault % "nBranchId", where + " Vault nBranchId", False)
@@ -505,6 +521,8 @@ def compare(a, b):
     for key in sorted(set(fa) | set(fb)):
         if key.startswith("version.") and key[len("version."):] not in VERSION_COMPARED:
             continue
+        if key.rsplit(".", 1)[-1] in LINE_OPTIONAL and (key not in fa or key not in fb):
+            continue  # a rule only one line carries (LINE_OPTIONAL): nothing to compare it with
         if fa.get(key) != fb.get(key):
             bad.append("%s: %r != %r" % (key, fa.get(key), fb.get(key)))
     return bad
