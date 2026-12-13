@@ -15,7 +15,7 @@ example value is `null` is one the text marks *null when …* — the checker ac
 documented type for it. A field the text marks **optional** may be absent, and the checker asserts
 it only in the state the text names. Nothing else may be absent.
 
-**`rpcversion` rule.** `yed_getinfo.rpcversion` is `13` (the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
+**`rpcversion` rule.** `yed_getinfo.rpcversion` is `14` (the PQREADY slot and its coinbase rule took `14`, below; the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
 never bump it; a removal or a shape change does. Phase 8's additions (`yed_estimatesend`,
 `yed_unlockcoin`, `yed_getinfo.lockedOutputs`/`protectedByIndex`, H3/H5/H10) therefore landed
 under `rpcversion = 2`. **v3 bumps to `3` by decision (v3 plan W14), not by the letter of the
@@ -80,6 +80,32 @@ wallet shows before the owner confirms a redeem); `vault-locked` no longer refus
 in term and `claim-not-yet` no longer refuses a claim in term (the threshold decides:
 `claim-not-underwater`). Clients go to `6` with the in-term plan's T4.
 
+**The PQREADY slot and its coinbase rule (`rpcversion` 14; `doc/pqready.md`).** By decision, not by the letter of the
+rule: no `yed_*`, `vault_*`, `set_*` or `yugen_*` result changes shape, but a pool has to read the new field before step 2
+has a height, so the constant (`yed_getinfo.rpcversion`, and `yugen_getinfo.rpcversion` with it) moves from 13 to 14 and
+clients accept 14. The peer protocol version is unchanged (270200). Additions to stock calls: `getblocktemplate.pqcoinbase`
+and `getcoinbasetemplatefor.pqcoinbase`, the object `{"step": 0|1|2, "step1height": n, "step2height": n}` (integers; a
+height is `-1` where the network has none), **present only on a network that has a step 1 height**;
+`getblockchaininfo.upgrades` gains the entry `50515231` (`"name": "PQReady"`; `ca64035f` on testnet-yb-slow) wherever
+PQREADY has a height. **Changed behaviour:** `getnewaddress pq`, payments to and from post-quantum addresses and a `pq`
+payout in `getcoinbasetemplatefor` are available from PQREADY, and their refusals say "the PQREADY upgrade" where they
+said "the vault upgrade"; `-mineraddress` takes a post-quantum address on a network with a PQREADY height (the tag's payout
+default with it, a v2 tag; before step 1 its reward is shielded like any coinbase), and `getblocktemplate`, `generate` and
+the built-in miner answer `pq-coinbase-miner-address: …` where a template may not pay the miner address at its height
+(below PQREADY, a scheme that is not active there, or from step 2 an address that is not post-quantum); a node with a
+wallet and no `-mineraddress` moves to the wallet's own post-quantum mining address at step 2 without a restart;
+`getcoinbasetemplatefor` refuses a `pq` address whose scheme is not active at the height (`Address type cannot receive a
+coinbase at height <h>: pq (the address's signature scheme is not active at that height)`, code -5); from step 2 `getcoinbasetemplatefor` pays kind `pq` only
+(`Address type cannot receive a coinbase at height <h>: <kind> (a coinbase pays post-quantum addresses only from height
+<h2>)`, code -5), says `"fund": 0, "fundrule": "none"`, answers `pq-coinbase-record-run-not-pq: …` (code -1) over a Yugen
+bundle that pays a prover at a script that is not post-quantum, and `getblocksubsidy.founders` is 0. The reject reasons a
+pool sees from `submitblock` are `bad-cb-pq-only-output-not-pq` and `bad-cb-pq-only-shielded-output` from step 2 and,
+from step 1, `bad-cb-pq-scheme-inactive` (a coinbase output of value at a post-quantum script whose scheme is not active
+at the block's height); the mempool refuses a Yugen bundle with a payee that is not post-quantum from step 2 with
+`yugen-bundle-payee-not-pq`, and one with a payee of a scheme that is not active from step 1 with
+`yugen-bundle-payee-scheme-inactive` (`getcoinbasetemplatefor`: `pq-coinbase-record-run-scheme-inactive: …`). The table a pool needs is in
+`doc/pqready.md`, "What a pool needs".
+
 **The Yugen line's changes to stock and `yugen_*` calls (`rpcversion` 13; 6.23.0-beta5).** The constant the Yugen
 line reports (`yugen_getinfo.rpcversion`, and `yed_getinfo.rpcversion` with it) moves from 12 to 13 for these (clients accept 12 and 13;
 `fund` no longer includes the record run). Additions: `yugen_getinfo.pool_cap_zat` (integer zatoshi, always present: the pool
@@ -113,8 +139,10 @@ post-quantum address of the network (the D-9 form, `sqf…`/`sqs…`, `tqf…`/`
 `yed_getfeepayee` `eligible[]` / `default.payoutAddress` / `preferred`, `yed_getprice.pinnedKeys[]`, and every `payee` field
 (`yed_gettxinfo`, `yed_validaterawtransaction`, `yed_getblockverdict`, `yed_listtransactions`, `yed_estimateredeem`, and the
 results of the wallet's mint, redeem and claim calls). Field names are unchanged. `-yellowbackpayoutaddress` and `-yellowbackpreferredpayee` accept a plain post-quantum address of the network as well as
-P2PKH. A post-quantum `-mineraddress` is not supported: the internal miner refuses it at init, and the `-mineraddress`
-default applies only to a P2PKH `-mineraddress`, so a post-quantum payout is set with `-yellowbackpayoutaddress`. An FN-DSA-512
+P2PKH. A post-quantum `-mineraddress` is accepted on a network that has a PQREADY height
+(`rpcversion` 14, above; `doc/pqready.md`): a template pays it from PQREADY where its scheme is active, and it is the tag's
+payout default as a P2PKH `-mineraddress` is (a v2 tag; `-yellowbackpayoutdefault=0` opts out). On a network with no
+PQREADY height the node refuses it at init, and a post-quantum payout is set with `-yellowbackpayoutaddress`. An FN-DSA-512
 (`sqf…`/`tqf…`/`rqf…`) `-yellowbackpayoutaddress` or `-yellowbackpreferredpayee` is refused at init while Falcon is not active at
 the next block (the node's Falcon height, `yed_getinfo.params.pq.falconHeight`; under `-reindex` the check is skipped), and the
 miner emits no FN-DSA tag for a block before Falcon; SLH-DSA is unaffected. Policy only: a v2 FN-DSA tag and an FN-DSA fee
@@ -129,8 +157,9 @@ call, and the one step tells a client that the node has all of them (check `rpcv
 each call). The additions, by beta3 item: `getcoinbasetemplatefor` (3; new call: a coinbase that pays a miner's own
 transparent, Sapling or post-quantum address for a named template, with `fund` and `fundrule`; `doc/yellowback-mining.md`
 §13; a post-quantum payout address must be held in a ycashd or yewd wallet, which moves the reward with `z_sendmany`
-(a YEW app or web address is not suitable: the coinbase must be shielded first, at the exact amount, which those
-wallets cannot do; a miner already paid at one restores the YEW recovery phrase in yewd with `-mnemonicfile`,
+(a YEW app or web address is not suitable: before the PQREADY coinbase rule's step 1, every public network today,
+the coinbase must be shielded first, at the exact amount, which those wallets cannot do; from step 1 it is spent as
+any other coin, `doc/pqready.md`; a miner already paid at one restores the YEW recovery phrase in yewd with `-mnemonicfile`,
 `z_sendmany`s the exact amount to a Sapling address and sends it on from there, as the yewd README describes,
 [`yew/yewd/README.md`](https://github.com/boyfromcave/yew/blob/upgrade/vault/yewd/README.md#recovering-a-mining-reward-paid-to-a-yew-address)):
 "A post-quantum miner shields its coinbase" below); `getblocktemplate.coinbasetxn.foundersreward` derived from the
@@ -305,8 +334,11 @@ YED form): what node operators and clients should know.**
   and `z_mergetoaddress` leaves coinbase out, as it does for an ECC address.
 - **A post-quantum miner shields its coinbase with `z_sendmany` (beta3).** A pool may pay a block reward to an `sq…`
   address (`getcoinbasetemplatefor`); where coinbase must be shielded (mainnet, the testnets, regtest with
-  `-regtestshieldcoinbase`) a transaction that spends it has no transparent output. The wallet's rule, the same on
-  every line, and applied on every network (as the wallet's coinbase rule for an ECC address is):
+  `-regtestshieldcoinbase`) a transaction that spends it has no transparent output, until the PQREADY coinbase
+  rule's step 1 height (`doc/pqready.md`; no public network has one today): from step 1 the coin is spent as any
+  other coin (largest first among the address's coins, transparent recipients, change; the rules below do not apply), and from step 2 the same
+  holds for an ECC coinbase. Before step 1 the wallet's rule, the same on every line, and applied on every network
+  (as the wallet's coinbase rule for an ECC address is):
   1. the address's ordinary coins are used first, exactly as above (change returns to the address);
   2. its *mature* coinbase (101 confirmations, when `listunspent` and `balance_pq` first show it) joins the candidates
      only when every recipient is shielded and the ordinary coins do not cover the amounts and the fee; all candidates
@@ -766,7 +798,7 @@ Result of `yed_getinfo`:
 
 ```json
 {
-  "rpcversion": 13,
+  "rpcversion": 14,
   "enabled": true,
   "network": "regtest",
   "height": 331,
@@ -3193,7 +3225,7 @@ accepted, as the H6 acknowledgement); `-yellowbackenforce`, `-yellowbacksignal`,
 `-yellowbacktemplatepolicy` and `-yellowbackrequirehealthy` are retired (logged and ignored),
 and `-yellowbackstartheight` and `-yellowbackenforceuntil` are refused at init (the start height
 is the activation height). `-yellowbackpayoutaddress=<s1…|sqf…|sqs…>` (P2PKH or post-quantum,
-FN-DSA-512 refused before Falcon; defaults to a P2PKH `-mineraddress`, a post-quantum `-mineraddress` is not supported); `-yellowbackquotemaxage=<sec>` (default
+FN-DSA-512 refused before Falcon; defaults to `-mineraddress`, P2PKH or, on a network with a PQREADY height, post-quantum: `doc/pqready.md`); `-yellowbackquotemaxage=<sec>` (default
 1800); `-yellowbackpreferredpayee=<s1…>`; `-yellowbackpayeepenaltyblocks`, `-yellowbackpayeeaccuracywindow`,
 `-yellowbackpayeetiltbps` (FEE-W overrides, L6; reported in `yed_getinfo.params.policy` and
 `yed_getfeepayee.policy`); `-reindex-yellowback`; `-yellowbackfee`

@@ -17,6 +17,7 @@
 #include "consensus/merkle.h"
 #include "consensus/upgrades.h"
 #include "consensus/validation.h"
+#include "crypto/pq/scheme.h"
 #include "deprecation.h"
 #include "experimental_features.h"
 #include "init.h"
@@ -850,6 +851,45 @@ bool IsPQFalconActive(const Consensus::Params& params, int nHeight)
            nHeight >= params.pqFalconHeight;
 }
 
+bool IsPQCoinbaseScript(const CScript& script)
+{
+    // The list of coinbase-eligible shapes. TX_PQPKH: 0x20 <keyHash:32> OP_n OP_CHECKPQSIG, n registered.
+    if (script.size() == 35 && script[0] == 0x20 && script[33] >= OP_1 && script[33] <= OP_16 && script[34] == OP_CHECKPQSIG)
+        return pq::IsKnownScheme((uint8_t)CScript::DecodeOP_N((opcodetype)script[33]));
+    return false;
+}
+
+bool IsPQCoinbaseSchemeInactive(const Consensus::Params& params, int nHeight, const CScript& script)
+{
+    // A coinbase-eligible script whose scheme no spend in a block at nHeight could verify
+    // (GetVaultScriptFlags): scheme 0x01 is admitted from UPGRADE_PQREADY, scheme 0x02 from
+    // pqFalconHeight. A registered scheme with no activation named here counts as inactive.
+    if (!IsPQCoinbaseScript(script)) return false;
+    const uint8_t scheme = (uint8_t)CScript::DecodeOP_N((opcodetype)script[33]);
+    if (scheme == pq::SCHEME_SLH_DSA_SHA2_128S) return !params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY);
+    if (scheme == pq::SCHEME_FN_DSA_512) return !IsPQFalconActive(params, nHeight);
+    return true;
+}
+
+bool IsPQCoinbaseStep1Active(const Consensus::Params& params, int nHeight)
+{
+    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY) &&
+           params.nPQCoinbaseHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.nPQCoinbaseHeight;
+}
+
+bool IsPQCoinbaseStep2Active(const Consensus::Params& params, int nHeight)
+{
+    return params.nPQCoinbaseOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.nPQCoinbaseOnlyHeight;
+}
+
+bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight, const CScript& script)
+{
+    if (IsPQCoinbaseStep2Active(params, nSpendHeight)) return true;
+    return IsPQCoinbaseStep1Active(params, nSpendHeight) && IsPQCoinbaseScript(script);
+}
+
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
     // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
@@ -1206,6 +1246,40 @@ bool ContextualCheckTransaction(
                     dosLevelPotentiallyRelaxing,
                     error("ContextualCheckTransaction(): coinbase has output descriptions"),
                     REJECT_INVALID, "bad-cb-has-output-description");
+        }
+    }
+
+    // PQREADY coinbase rule, step 2 (PQ-D5, PQ-D11, PQ-D12): from params.nPQCoinbaseOnlyHeight a
+    // coinbase has no shielded output and every output that carries value pays a coinbase-eligible
+    // post-quantum script. An output of value zero (a data output) is not examined. No exception:
+    // the miner's payout, a Yugen record-run output and a development-fund output are all bound.
+    if (tx.IsCoinBase() && IsPQCoinbaseStep2Active(consensus, nHeight)) {
+        if (tx.GetSaplingOutputsCount() > 0 || tx.GetOrchardBundle().IsPresent())
+            return state.DoS(
+                dosLevelConstricting,
+                error("ContextualCheckTransaction(): coinbase has a shielded output at or above the post-quantum coinbase height"),
+                REJECT_INVALID, "bad-cb-pq-only-shielded-output");
+    }
+    // From step 1 (params.nPQCoinbaseHeight) no coinbase output that carries value pays a
+    // coinbase-eligible post-quantum script whose scheme is not active at nHeight: nothing could
+    // spend the coin until the scheme is admitted, and on a network that never admits it, ever.
+    // Checked over every output before the step 2 output test below.
+    if (tx.IsCoinBase() && IsPQCoinbaseStep1Active(consensus, nHeight)) {
+        for (const CTxOut& out : tx.vout) {
+            if (out.nValue != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, out.scriptPubKey))
+                return state.DoS(
+                    dosLevelConstricting,
+                    error("ContextualCheckTransaction(): coinbase pays a post-quantum script whose scheme is not active"),
+                    REJECT_INVALID, "bad-cb-pq-scheme-inactive");
+        }
+    }
+    if (tx.IsCoinBase() && IsPQCoinbaseStep2Active(consensus, nHeight)) {
+        for (const CTxOut& out : tx.vout) {
+            if (out.nValue != 0 && !IsPQCoinbaseScript(out.scriptPubKey))
+                return state.DoS(
+                    dosLevelConstricting,
+                    error("ContextualCheckTransaction(): coinbase pays a script that is not post-quantum at or above the post-quantum coinbase height"),
+                    REJECT_INVALID, "bad-cb-pq-only-output-not-pq");
         }
     }
 
@@ -3066,8 +3140,11 @@ bool CheckTxInputs(const CTransaction& tx, CValidationState& state, const CCoins
 
                 // Ensure that coinbases cannot be spent to transparent outputs
                 // Disabled on regtest
+                // PQREADY coinbase rule: not for a post-quantum coinbase output from step 1, nor
+                // for any coinbase output from step 2 (IsCoinbaseShieldingWaived).
                 if (fCoinbaseEnforcedShieldingEnabled &&
                     consensusParams.fCoinbaseMustBeShielded &&
+                    !IsCoinbaseShieldingWaived(consensusParams, nSpendHeight, coins->vout[prevout.n].scriptPubKey) &&
                     !tx.vout.empty()) {
                     return state.Invalid(
                         error("CheckInputs(): tried to spend coinbase with transparent outputs"),

@@ -198,6 +198,16 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
     if maturity is None:
         maturity = one(r"\buint32_t\s+nVaultMinSetMaturity\s*=\s*([^;]+?)\s*;", params_h,
                        "src/consensus/params.h nVaultMinSetMaturity")
+    # The PQREADY coinbase rule's two heights (doc/pqready.md): the network's own assignment, else the
+    # params.h default. A line without the rule has neither field, which reads as unset: the rule is inert
+    # there exactly as with both heights unset, so the two lines compare equal until a height is set.
+    pq_coinbase = {}
+    for key, field in (("pq_coinbase_step1_height", "nPQCoinbaseHeight"),
+                       ("pq_coinbase_step2_height", "nPQCoinbaseOnlyHeight")):
+        tok = find(r"\bconsensus\.%s\s*=\s*([^;]+?)\s*;" % field, where + " " + field, False)
+        if tok is None:
+            tok = optional(r"\bint\s+%s\s*=\s*([^;]+?)\s*;" % field, params_h, "src/consensus/params.h " + field)
+        pq_coinbase[key] = "NO_ACTIVATION_HEIGHT" if tok is None else height(tok)
     out = {
         "vault_protocol_version": number(find(vault % "nProtocolVersion", where + " nProtocolVersion", True)),
         "vault_activation_height": height(find(vault % "nActivationHeight", where + " nActivationHeight", True)),
@@ -205,6 +215,8 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
         # implied here: only regtest's -nuparams path puts an unnamed PQREADY at Vault's height.
         "pqready_activation_height": height(find(pqready % "nActivationHeight", where + " PQREADY nActivationHeight", True)),
         "pq_falcon_height": height(falcon),
+        "pq_coinbase_step1_height": pq_coinbase["pq_coinbase_step1_height"],
+        "pq_coinbase_step2_height": pq_coinbase["pq_coinbase_step2_height"],
         "vault_min_set_maturity": number(maturity),
         "ydf_mandate_end_height": None if ydf is None else height(ydf),
     }

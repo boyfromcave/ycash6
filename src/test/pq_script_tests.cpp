@@ -28,6 +28,8 @@
 #include "vault/checker.h"
 #include "vault/node.h"
 #include "vault/template.h"
+#include "valuepools.h"
+#include "yugen/state.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -1422,6 +1424,413 @@ BOOST_AUTO_TEST_CASE(pq_rechecks_refuse_v5)
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     SelectParams(CBaseChainParams::MAIN);
+}
+
+// ---- The PQREADY coinbase rule (PQREADY plan PQ-D4..PQ-D6, PQ-D11..PQ-D13, PQ-D22; doc/pqready.md) ----
+
+static CScript PQCoinbaseShape(opcodetype schemeOp, size_t hashLen = 32, opcodetype last = OP_CHECKPQSIG)
+{
+    CScript s;
+    s << std::vector<unsigned char>(hashLen, 0x42);
+    s << schemeOp << last;
+    return s;
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_script_predicate)
+{
+    // Each registered scheme, as GetScriptForDestination writes it.
+    for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
+        CPQKeyID id;
+        id.scheme = scheme;
+        id.hash = uint256S("0x4242424242424242424242424242424242424242424242424242424242424242");
+        const CScript spk = GetScriptForDestination(CTxDestination(id));
+        BOOST_CHECK_EQUAL(spk.size(), 35U);
+        BOOST_CHECK(IsPQCoinbaseScript(spk));
+    }
+    // The predicate asks the registry, not two opcode literals: for every scheme number a script can
+    // name as OP_n it agrees with pq::IsKnownScheme, so registering a scheme is all a later one needs.
+    for (int n = 1; n <= 16; n++) {
+        const CScript spk = PQCoinbaseShape(CScript::EncodeOP_N(n));
+        BOOST_CHECK_EQUAL(spk.size(), 35U);
+        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == pq::IsKnownScheme((uint8_t)n), "scheme " << n);
+    }
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_3)));            // an unknown scheme byte
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_16)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_0)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1NEGATE)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_NOP)));
+    {
+        // the scheme as a one-byte push (01 01), not OP_1: 36 bytes
+        CScript s;
+        s << std::vector<unsigned char>(32, 0x42);
+        s << std::vector<unsigned char>{0x01} << OP_CHECKPQSIG;
+        BOOST_CHECK(!IsPQCoinbaseScript(s));
+    }
+    // Wrong lengths: a 31- and a 33-byte key hash, a trailing byte, a missing opcode, the empty script.
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 31)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 33)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1) << OP_NOP));
+    {
+        const CScript good = PQCoinbaseShape(OP_1);
+        BOOST_CHECK(!IsPQCoinbaseScript(CScript(good.begin(), good.end() - 1)));
+        // 35 bytes whose first byte is not the 32-byte push
+        std::vector<unsigned char> raw(good.begin(), good.end());
+        raw[0] = 0x21;
+        BOOST_CHECK(!IsPQCoinbaseScript(CScript(raw.begin(), raw.end())));
+    }
+    BOOST_CHECK(!IsPQCoinbaseScript(CScript()));
+    // The right bytes with another last opcode.
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 32, OP_CHECKSIG)));
+    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 32, OP_CHECKSETSIG)));
+    // Every other kind of output script: P2PKH, P2SH, P2PK, a data output, TX_PQCHANNEL.
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    BOOST_CHECK(!IsPQCoinbaseScript(GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()))));
+    BOOST_CHECK(!IsPQCoinbaseScript(GetScriptForDestination(CTxDestination(CScriptID(CScript() << OP_TRUE)))));
+    BOOST_CHECK(!IsPQCoinbaseScript(CScript() << ToByteVector(key.GetPubKey()) << OP_CHECKSIG));
+    BOOST_CHECK(!IsPQCoinbaseScript(CScript() << OP_RETURN << std::vector<unsigned char>(32, 0x42)));
+    {
+        CPQKeyID client;
+        client.scheme = pq::SCHEME_SLH_DSA_SHA2_128S;
+        client.hash = uint256S("0x42");
+        const CScript channel = GetScriptForPQChannel(client, key.GetPubKey(), 100);
+        BOOST_CHECK(!channel.empty());
+        BOOST_CHECK(!IsPQCoinbaseScript(channel));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_step_heights)
+{
+    // Step 1 from nPQCoinbaseHeight (with PQREADY active), step 2 from nPQCoinbaseOnlyHeight; either unset
+    // is never. The waiver CheckTxInputs asks: from step 2 every coinbase output, from step 1 a post-quantum one.
+    const int NONE = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2), unknown = PQCoinbaseShape(OP_3);
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    Consensus::Params params = Params(CBaseChainParams::REGTEST).GetConsensus();
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 100;
+    // The compiled default: neither height.
+    BOOST_CHECK_EQUAL(params.nPQCoinbaseHeight, NONE);
+    BOOST_CHECK_EQUAL(params.nPQCoinbaseOnlyHeight, NONE);
+    for (int h : {0, 99, 100, 1000000}) {
+        BOOST_CHECK(!IsPQCoinbaseStep1Active(params, h));
+        BOOST_CHECK(!IsPQCoinbaseStep2Active(params, h));
+        BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, pqSlh));
+        BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, p2pkh));
+    }
+    // No public network has either height.
+    for (const std::string& net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
+        BOOST_CHECK_EQUAL(Params(net).GetConsensus().nPQCoinbaseHeight, NONE);
+        BOOST_CHECK_EQUAL(Params(net).GetConsensus().nPQCoinbaseOnlyHeight, NONE);
+    }
+    // Step 1 at 120, no step 2: never enforced, at any height.
+    params.nPQCoinbaseHeight = 120;
+    for (int h : {119, 120, 121, 1000000}) {
+        BOOST_CHECK_EQUAL(IsPQCoinbaseStep1Active(params, h), h >= 120);
+        BOOST_CHECK(!IsPQCoinbaseStep2Active(params, h));
+        BOOST_CHECK_EQUAL(IsCoinbaseShieldingWaived(params, h, pqSlh), h >= 120);
+        BOOST_CHECK_EQUAL(IsCoinbaseShieldingWaived(params, h, pqFalcon), h >= 120);     // the waiver does not ask Falcon's height:
+                                                                                         // the script check of the spend does
+        BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, unknown));
+        BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, p2pkh));
+        BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, CScript()));
+    }
+    // Step 2 at 200: from it every coinbase output is released.
+    params.nPQCoinbaseOnlyHeight = 200;
+    for (int h : {119, 120, 199, 200, 201}) {
+        BOOST_CHECK_EQUAL(IsPQCoinbaseStep2Active(params, h), h >= 200);
+        BOOST_CHECK_EQUAL(IsCoinbaseShieldingWaived(params, h, pqSlh), h >= 120);
+        BOOST_CHECK_EQUAL(IsCoinbaseShieldingWaived(params, h, p2pkh), h >= 200);
+        BOOST_CHECK_EQUAL(IsCoinbaseShieldingWaived(params, h, unknown), h >= 200);
+    }
+    // Step 1 needs PQREADY active: a height below it (start-up refuses the schedule) exempts nothing early.
+    params.nPQCoinbaseHeight = 50;
+    params.nPQCoinbaseOnlyHeight = NONE;
+    BOOST_CHECK(!IsPQCoinbaseStep1Active(params, 99));
+    BOOST_CHECK(IsPQCoinbaseStep1Active(params, 100));
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_step2_contextual)
+{
+    // Step 2 in ContextualCheckTransaction: from nPQCoinbaseOnlyHeight every coinbase output that carries
+    // value pays a coinbase-eligible post-quantum script; an output of value zero is not examined.
+    // Falcon is active from genesis here (the scheme rule is pq_coinbase_scheme_inactive's subject).
+    mapArgs["-pqfalcon"] = "1";
+    SelectParams(CBaseChainParams::REGTEST);
+    mapArgs.erase("-pqfalcon");
+    const std::vector<Consensus::UpgradeIndex> upgrades = {
+        Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+        Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY};
+    for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+    UpdateRegtestPQCoinbaseHeights(10, 20);
+    const CChainParams& chainparams = Params();
+
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2), unknown = PQCoinbaseShape(OP_3);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    const CScript p2sh = GetScriptForDestination(CTxDestination(CScriptID(CScript() << OP_TRUE)));
+    const CScript p2pk = CScript() << ToByteVector(key.GetPubKey()) << OP_CHECKSIG;
+    const CScript data = CScript() << OP_RETURN << std::vector<unsigned char>(40, 0x59);
+
+    auto coinbase = [&](int h, const std::vector<CTxOut>& outs) {
+        CMutableTransaction m = CreateNewContextualCMutableTransaction(chainparams.GetConsensus(), h, false);
+        m.vin.resize(1);
+        m.vin[0].prevout.SetNull();
+        m.vin[0].scriptSig = CScript() << h << OP_0;
+        m.nExpiryHeight = 0;
+        m.vout = outs;
+        const CTransaction tx(m);
+        BOOST_CHECK(tx.IsCoinBase());
+        return tx;
+    };
+    auto reason = [&](int h, const std::vector<CTxOut>& outs) {
+        CValidationState st;
+        const bool ok = ContextualCheckTransaction(coinbase(h, outs), st, chainparams, h, true, NotInIBD);
+        if (ok) return std::string("");
+        int dos = 0;
+        BOOST_CHECK(st.IsInvalid(dos));
+        BOOST_CHECK_EQUAL(dos, 100);
+        return st.GetRejectReason();
+    };
+    const std::string NOT_PQ = "bad-cb-pq-only-output-not-pq";
+    const CAmount V = 5 * COIN;
+
+    // Below the height (the grace period, 19): every kind is a valid coinbase output.
+    for (const CScript& s : {pqSlh, pqFalcon, unknown, p2pkh, p2sh, p2pk, data})
+        BOOST_CHECK_EQUAL(reason(19, {CTxOut(V, s)}), "");
+    BOOST_CHECK_EQUAL(reason(19, {CTxOut(V, p2pkh), CTxOut(V, pqSlh)}), "");
+
+    for (int h : {20, 21, 500}) {
+        // each scheme; two post-quantum outputs (a miner and a fund paid at a post-quantum script)
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh)}), "");
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqFalcon)}), "");
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(V / 20, pqFalcon)}), "");
+        // a zero-value data output beside them, in any position; a zero-value output of any script
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(0, data)}), "");
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(0, data), CTxOut(V, pqFalcon)}), "");
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(0, p2pkh)}), "");
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(0, data)}), "");
+        // a value-carrying output of any other kind, alone or mixed, first or last
+        for (const CScript& s : {p2pkh, p2sh, p2pk, unknown, data, CScript()}) {
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, s)}), NOT_PQ);
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(1, s)}), NOT_PQ);
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(1, s), CTxOut(V, pqSlh)}), NOT_PQ);
+        }
+    }
+    // A transaction that is no coinbase is not examined by the rule.
+    {
+        CMutableTransaction m = CreateNewContextualCMutableTransaction(chainparams.GetConsensus(), 25, false);
+        m.vin.resize(1);
+        m.vin[0].prevout = COutPoint(uint256S("0x01"), 0);
+        m.nExpiryHeight = 0;
+        m.vout.push_back(CTxOut(V, p2pkh));
+        CValidationState st;
+        BOOST_CHECK(ContextualCheckTransaction(CTransaction(m), st, chainparams, 25, true, NotInIBD));
+    }
+    // With no step 2 height the rule is never enforced.
+    UpdateRegtestPQCoinbaseHeights(10, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    for (int h : {20, 500, 1000000})
+        BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, p2pkh), CTxOut(V, p2pk)}), "");
+
+    UpdateRegtestPQCoinbaseHeights(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    SelectParams(CBaseChainParams::REGTEST);   // Falcon's regtest height back to none
+    SelectParams(CBaseChainParams::MAIN);
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_scheme_inactive)
+{
+    // From step 1 a coinbase output that carries value may not pay a coinbase-eligible script whose scheme
+    // is not active at the block's height: bad-cb-pq-scheme-inactive. Before step 1 nothing changes. In
+    // step 2 this reason is given, over every output, before bad-cb-pq-only-output-not-pq.
+    const int NONE = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const std::vector<Consensus::UpgradeIndex> upgrades = {
+        Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
+        Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY};
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2), unknown = PQCoinbaseShape(OP_3);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    const std::string INACTIVE = "bad-cb-pq-scheme-inactive", NOT_PQ = "bad-cb-pq-only-output-not-pq";
+    const CAmount V = 5 * COIN;
+
+    // The predicate: scheme 0x01 from PQREADY, scheme 0x02 from pqFalconHeight; a script that is not
+    // coinbase-eligible is never "inactive" (an unknown scheme byte is another script).
+    {
+        Consensus::Params params = Params(CBaseChainParams::REGTEST).GetConsensus();
+        params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 10;
+        params.pqFalconHeight = NONE;
+        for (int h : {0, 9, 10, 1000000}) {
+            BOOST_CHECK_EQUAL(IsPQCoinbaseSchemeInactive(params, h, pqSlh), h < 10);
+            BOOST_CHECK(IsPQCoinbaseSchemeInactive(params, h, pqFalcon));
+            for (const CScript& s : {unknown, p2pkh, CScript(), PQCoinbaseShape(OP_1, 31)})
+                BOOST_CHECK(!IsPQCoinbaseSchemeInactive(params, h, s));
+        }
+        params.pqFalconHeight = 15;
+        for (int h : {9, 10, 14, 15, 16})
+            BOOST_CHECK_EQUAL(IsPQCoinbaseSchemeInactive(params, h, pqFalcon), h < 15);
+        params.pqFalconHeight = 0;   // Falcon needs PQREADY as scheme 0x01 does
+        BOOST_CHECK(IsPQCoinbaseSchemeInactive(params, 9, pqFalcon));
+        BOOST_CHECK(!IsPQCoinbaseSchemeInactive(params, 10, pqFalcon));
+    }
+
+    // PQREADY 10, step 1 at 12, step 2 at 20; Falcon: never, then from 15.
+    for (int falcon : {NONE, 15}) {
+        if (falcon != NONE) mapArgs["-pqfalconheight"] = strprintf("%d", falcon);
+        SelectParams(CBaseChainParams::REGTEST);
+        mapArgs.erase("-pqfalconheight");
+        for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, 1);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+        UpdateRegtestPQCoinbaseHeights(12, 20);
+        const CChainParams& chainparams = Params();
+        BOOST_CHECK_EQUAL(chainparams.GetConsensus().pqFalconHeight, falcon);
+        auto coinbase = [&](int h, const std::vector<CTxOut>& outs) {
+            CMutableTransaction m = CreateNewContextualCMutableTransaction(chainparams.GetConsensus(), h, false);
+            m.vin.resize(1);
+            m.vin[0].prevout.SetNull();
+            m.vin[0].scriptSig = CScript() << h << OP_0;
+            m.nExpiryHeight = 0;
+            m.vout = outs;
+            return m;
+        };
+        auto reasonOf = [&](const CMutableTransaction& m, int h) {
+            CValidationState st;
+            if (ContextualCheckTransaction(CTransaction(m), st, chainparams, h, true, NotInIBD)) return std::string("");
+            int dos = 0;
+            BOOST_CHECK(st.IsInvalid(dos));
+            BOOST_CHECK_EQUAL(dos, 100);
+            return st.GetRejectReason();
+        };
+        auto reason = [&](int h, const std::vector<CTxOut>& outs) { return reasonOf(coinbase(h, outs), h); };
+        for (int h : {9, 10, 11, 12, 14, 15, 19, 20, 21, 500}) {
+            const bool step1 = h >= 12, step2 = h >= 20;
+            const bool falconInactive = falcon == NONE || h < falcon;
+            const std::string falconReason = step1 && falconInactive ? INACTIVE : "";
+            // an SLH-DSA output is never refused by the scheme rule
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh)}), "");
+            // a Falcon output: valid before step 1 whatever Falcon's height, refused from step 1 until Falcon is active
+            BOOST_CHECK_MESSAGE(reason(h, {CTxOut(V, pqFalcon)}) == falconReason, "falcon " << falcon << " h " << h);
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(1, pqFalcon)}), falconReason);
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(1, pqFalcon), CTxOut(V, pqSlh)}), falconReason);
+            // an output of value zero is not examined
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqSlh), CTxOut(0, pqFalcon)}), "");
+            // an unknown scheme byte is not a post-quantum script: the scheme rule is silent, step 2 refuses it
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, unknown)}), step2 ? NOT_PQ : "");
+            // the order across outputs: the scheme reason before the step 2 output reason, wherever the outputs are
+            const std::string both = step1 && falconInactive ? INACTIVE : step2 ? NOT_PQ : "";
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, p2pkh), CTxOut(V, pqFalcon)}), both);
+            BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqFalcon), CTxOut(V, p2pkh)}), both);
+        }
+        // A transaction that is no coinbase may pay a Falcon script at any height (it always could).
+        {
+            CMutableTransaction m = CreateNewContextualCMutableTransaction(chainparams.GetConsensus(), 13, false);
+            m.vin.resize(1);
+            m.vin[0].prevout = COutPoint(uint256S("0x01"), 0);
+            m.nExpiryHeight = 0;
+            m.vout.push_back(CTxOut(V, pqFalcon));
+            CValidationState st;
+            BOOST_CHECK(ContextualCheckTransaction(CTransaction(m), st, chainparams, 13, true, NotInIBD));
+        }
+        // With no step 1 height the rule is never enforced.
+        UpdateRegtestPQCoinbaseHeights(NONE, NONE);
+        for (int h : {12, 20, 1000000}) BOOST_CHECK_EQUAL(reason(h, {CTxOut(V, pqFalcon)}), "");
+        for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, NONE);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, NONE);
+    }
+    SelectParams(CBaseChainParams::REGTEST);
+    SelectParams(CBaseChainParams::MAIN);
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
+{
+    // Three places know the TX_PQPKH shape: the consensus predicate (the registry, OP_1..OP_16), Solver and the
+    // value-pool classifier (both OP_1 | OP_2 literals). They agree for every scheme byte today. A third
+    // registered scheme would be a coinbase-eligible script that Solver does not call TX_PQPKH and the pools
+    // do not count as transparent_pq: this test then fails, which is the reminder to move the two literals.
+    for (int n = 0; n <= 16; n++) {
+        const CScript spk = PQCoinbaseShape(CScript::EncodeOP_N(n));
+        txnouttype type;
+        std::vector<std::vector<unsigned char>> solutions;
+        const bool solver = Solver(spk, type, solutions) && type == TX_PQPKH;
+        const bool pools = valuepools::ClassifyTransparentScript(spk).cls == valuepools::PoolClass::TRANSPARENT_PQ;
+        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == solver, "Solver, scheme " << n);
+        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == pools, "value pools, scheme " << n);
+    }
+    for (const CScript& s : {PQCoinbaseShape(OP_1, 31), PQCoinbaseShape(OP_1, 33), PQCoinbaseShape(OP_1) << OP_NOP,
+                             PQCoinbaseShape(OP_1, 32, OP_CHECKSIG), CScript()}) {
+        txnouttype type;
+        std::vector<std::vector<unsigned char>> solutions;
+        BOOST_CHECK(!(Solver(s, type, solutions) && type == TX_PQPKH));
+        BOOST_CHECK(valuepools::ClassifyTransparentScript(s).cls != valuepools::PoolClass::TRANSPARENT_PQ);
+        BOOST_CHECK(!IsPQCoinbaseScript(s));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_run_scripts_all)
+{
+    // yugen::TxRunScriptsAll, the template and mempool policy's walk of a bundle's payee table:
+    // version, count n, n * 129 bytes, payee count (2 bytes, little endian), then <len> <script> per payee.
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2);
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    auto bundle = [](const std::vector<unsigned char>& transfer) {
+        CMutableTransaction m;
+        m.fOverwintered = true;
+        m.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
+        m.nVersion = SAPLING_TX_VERSION;
+        m.yugen.transfer = transfer;
+        return CTransaction(m);
+    };
+    auto table = [](const std::vector<CScript>& payees) {
+        std::vector<unsigned char> b{yugen::BUNDLE_VERSION, 0x01, 0x02};
+        b.insert(b.end(), 128, 0xaa);
+        b.push_back(payees.size() & 0xff);
+        b.push_back(payees.size() >> 8);
+        for (const CScript& s : payees) { b.push_back((uint8_t)s.size()); b.insert(b.end(), s.begin(), s.end()); }
+        return b;
+    };
+    int seen = 0;
+    const auto count = [&](const CScript&) { seen++; return true; };
+    BOOST_CHECK(bundle(table({pqSlh})).IsYugenBundle());
+    // every payee post-quantum; a mixed table in either order; zero payees
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), IsPQCoinbaseScript));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh})), IsPQCoinbaseScript));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({p2pkh, pqSlh})), IsPQCoinbaseScript));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), IsPQCoinbaseScript));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), [](const CScript&) { return false; }));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh, pqFalcon})), count));
+    BOOST_CHECK_EQUAL(seen, 3);
+    // a predicate with state (the scheme-active test at a height)
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), [&](const CScript& s) { return s != pqFalcon; }));
+    // truncated tables: after the version byte, inside the 129-byte entries, before the payee count
+    for (size_t len : {(size_t)1, (size_t)2, (size_t)60, (size_t)131, (size_t)132}) {
+        std::vector<unsigned char> b = table({p2pkh});
+        b.resize(len);
+        seen = 0;
+        BOOST_CHECK_MESSAGE(yugen::TxRunScriptsAll(bundle(b), [](const CScript&) { return false; }), "length " << len);
+    }
+    // the payee count says two, the bytes hold one: the one is read, nothing past the end
+    {
+        std::vector<unsigned char> b = table({pqSlh});
+        b[131] = 2;
+        seen = 0;
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), count));
+        BOOST_CHECK_EQUAL(seen, 1);
+    }
+    // a length byte that runs past the end: the script is what is left (and is not post-quantum)
+    {
+        std::vector<unsigned char> b = table({pqSlh});
+        b[133] = 200;
+        CScript got;
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
+        BOOST_CHECK(got == pqSlh);
+        BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(std::vector<unsigned char>(b.begin(), b.end() - 5)), IsPQCoinbaseScript));
+        b.resize(134);   // the length byte is the last byte: an empty script
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
+        BOOST_CHECK(got.empty());
+    }
+    // a transaction that is no bundle passes whatever the predicate
+    BOOST_CHECK(yugen::TxRunScriptsAll(CTransaction(CMutableTransaction()), [](const CScript&) { return false; }));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

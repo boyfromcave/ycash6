@@ -1083,6 +1083,11 @@ public:
         consensus.pqFalconHeight = height;
     }
 
+    void SetRegTestPQCoinbaseHeights(int step1Height, int step2Height) {
+        consensus.nPQCoinbaseHeight = step1Height;
+        consensus.nPQCoinbaseOnlyHeight = step2Height;
+    }
+
     void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
         consensus.vYugenPoolCap = schedule;
     }
@@ -1294,6 +1299,11 @@ unsigned int CChainParams::EquihashK(int nHeight) const {
 void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivationHeight)
 {
     regTestParams.UpdateNetworkUpgradeParameters(idx, nActivationHeight);
+}
+
+void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height)
+{
+    regTestParams.SetRegTestPQCoinbaseHeights(step1Height, step2Height);
 }
 
 bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)

@@ -649,15 +649,18 @@ WalletTxBuilder::PreparePQTransaction(
     // the Yellowback drop: at an attested price a Falcon token is such a coin, and its refusal must name it.
     const CAmount marginal = PQInputMarginalFee(source.scheme);
     coins.erase(std::remove_if(coins.begin(), coins.end(), [&](const COutput& o) { return o.Value() <= marginal; }), coins.end());
+    // The PQREADY coinbase rule: from step 1 this address's mature coinbase is under no shielding rule
+    // (IsCoinbaseShieldingWaived at the next height), so it stays among the candidates as any other coin.
+    const bool coinbaseFree = IsCoinbaseShieldingWaived(consensus, nHeight, GetScriptForDestination(source));
     std::vector<COutput> coinbaseCoins;     // mature coinbase of this address, not yet among the candidates
     CAmount coinbaseValue = 0;
     for (const COutput& c : coins) {
-        if (c.fIsCoinbase) {
+        if (c.fIsCoinbase && !coinbaseFree) {
             coinbaseCoins.push_back(c);
             coinbaseValue += c.Value();
         }
     }
-    coins.erase(std::remove_if(coins.begin(), coins.end(), [](const COutput& o) { return o.fIsCoinbase; }), coins.end());
+    coins.erase(std::remove_if(coins.begin(), coins.end(), [&](const COutput& o) { return o.fIsCoinbase && !coinbaseFree; }), coins.end());
     // Largest first: each post-quantum input costs its full signature in size and fee.
     const auto largestFirst = [](const COutput& i, const COutput& j) -> bool {
         return i.Value() > j.Value();
@@ -774,7 +777,7 @@ WalletTxBuilder::PreparePQTransaction(
                                false, leftOut(!coinbaseCoins.empty())));
         }
         // A send that spends coinbase makes no change output: what is left over is refused below.
-        const bool spendsCoinbase = std::any_of(selected.begin(), selected.end(), [](const COutput& o) { return o.fIsCoinbase; });
+        const bool spendsCoinbase = !coinbaseFree && std::any_of(selected.begin(), selected.end(), [](const COutput& o) { return o.fIsCoinbase; });
         change = sum - target;
         // Change below the post-quantum dust threshold (priced on the real spend size) goes to the fee, as
         // sendtoaddress does: no dust output is made.
@@ -901,6 +904,15 @@ CAmount GetConstrainedFee(
             DUMMY_TX_SIZE);
 }
 
+/** The PQREADY coinbase rule, step 2 (doc/pqready.md): from that height no coinbase coin is under the shielding
+ *  rule, whatever its script (IsCoinbaseShieldingWaived), so a selection that holds transparent coinbase may pay
+ *  a transparent recipient and make change like any other. cs_main is held (ResolveInputsAndPayments). */
+static bool CoinbaseReleasedNext()
+{
+    AssertLockHeld(cs_main);
+    return IsPQCoinbaseStep2Active(Params().GetConsensus(), chainActive.Height() + 1);
+}
+
 static tl::expected<void, InputSelectionError>
 AddChangePayment(
         const SpendableInputs& spendable,
@@ -912,7 +924,7 @@ AddChangePayment(
     assert(changeAmount > 0);
 
     // When spending transparent coinbase outputs, all inputs must be fully consumed.
-    if (spendable.HasTransparentCoinbase()) {
+    if (spendable.HasTransparentCoinbase() && !CoinbaseReleasedNext()) {
         return tl::make_unexpected(ChangeNotAllowedError(spendable.Total(), targetAmount));
     }
 
@@ -1177,7 +1189,7 @@ WalletTxBuilder::ResolveInputsAndPayments(
     }
 
     // When spending transparent coinbase outputs they may only be sent to shielded recipients.
-    if (spendableMut.HasTransparentCoinbase() && resolved.HasTransparentRecipient()) {
+    if (spendableMut.HasTransparentCoinbase() && resolved.HasTransparentRecipient() && !CoinbaseReleasedNext()) {
         return tl::make_unexpected(AddressResolutionError::TransparentRecipientNotAllowed);
     }
 

@@ -692,6 +692,14 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
                     transactionsToRemove.push_back(tx);
                     break;
                 }
+                // PQREADY coinbase rule: a reorg to below one of its two heights puts a coinbase spend
+                // with a transparent output back under the shielding rule (CheckTxInputs).
+                if (coins->IsCoinBase() && !tx.vout.empty() && fCoinbaseEnforcedShieldingEnabled &&
+                    Params().GetConsensus().fCoinbaseMustBeShielded && txin.prevout.n < coins->vout.size() &&
+                    !IsCoinbaseShieldingWaived(Params().GetConsensus(), (int)nMemPoolHeight, coins->vout[txin.prevout.n].scriptPubKey)) {
+                    transactionsToRemove.push_back(tx);
+                    break;
+                }
             }
         }
     }

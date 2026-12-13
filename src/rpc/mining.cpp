@@ -228,7 +228,15 @@ UniValue generate(const UniValue& params, bool fHelp)
     UniValue blockHashes(UniValue::VARR);
     while (nHeight < nHeightEnd)
     {
-        std::unique_ptr<CBlockTemplate> pblocktemplate(BlockAssembler(Params()).CreateNewBlock(minerAddress));
+        // The mining address is resolved again where the next block cannot pay the one in hand (RefreshMinerAddress:
+        // the wallet's post-quantum mining address from step 2 of the PQREADY coinbase rule), under cs_main so that
+        // the template is built on the tip it was resolved for.
+        std::unique_ptr<CBlockTemplate> pblocktemplate;
+        {
+            LOCK(cs_main);
+            RefreshMinerAddress(minerAddress, chainActive.Height() + 1, Params().GetConsensus());
+            pblocktemplate.reset(BlockAssembler(Params()).CreateNewBlock(minerAddress));
+        }
         if (!pblocktemplate.get())
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
         CBlock *pblock = &pblocktemplate->block;
@@ -438,6 +446,18 @@ static UniValue BIP22ValidationResult(const CValidationState& state)
     return "valid?";
 }
 
+/** The PQREADY coinbase rule as a pool reads it (doc/pqready.md, "RPC"): the step in force at nHeight (0: the
+ *  old rule; 1: a post-quantum payout is spent without shielding; 2: a coinbase pays post-quantum addresses
+ *  only) and the network's two heights, -1 for one that is not set. */
+static UniValue PQCoinbaseInfo(const Consensus::Params& consensus, int nHeight)
+{
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("step", IsPQCoinbaseStep2Active(consensus, nHeight) ? 2 : IsPQCoinbaseStep1Active(consensus, nHeight) ? 1 : 0);
+    o.pushKV("step1height", consensus.nPQCoinbaseHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT ? -1 : consensus.nPQCoinbaseHeight);
+    o.pushKV("step2height", consensus.nPQCoinbaseOnlyHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT ? -1 : consensus.nPQCoinbaseOnlyHeight);
+    return o;
+}
+
 UniValue getblocktemplate(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() > 1)
@@ -512,7 +532,12 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
             "  \"sizelimit\" : n,                   (numeric) limit of block size\n"
             "  \"curtime\" : ttt,                   (numeric) current timestamp in seconds since epoch (Jan 1 1970 GMT)\n"
             "  \"bits\" : \"xxx\",                    (string) compressed target of next block\n"
-            "  \"height\" : n                       (numeric) The height of the next block\n"
+            "  \"height\" : n,                      (numeric) The height of the next block\n"
+            "  \"pqcoinbase\" : {                   (json object) The post-quantum coinbase rule at that height; present only on a network that has a step 1 height\n"
+            "    \"step\" : n,                      (numeric) 0: coinbase as before; 1: a coinbase output paying a post-quantum address is spent without being shielded; 2: a coinbase pays post-quantum addresses only\n"
+            "    \"step1height\" : n,               (numeric) the height step 1 applies from, -1 if this network has none\n"
+            "    \"step2height\" : n                (numeric) the height step 2 applies from, -1 if this network has none\n"
+            "  }\n"
             "}\n"
 
             "\nExamples:\n"
@@ -683,6 +708,9 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
 
         if (!IsRPCRunning())
             throw JSONRPCError(RPC_CLIENT_NOT_CONNECTED, "Shutting down");
+        // The tip may have moved under the wait: the mining address resolved before it is resolved again where
+        // the next block cannot pay it (RefreshMinerAddress; step 2 of the PQREADY coinbase rule).
+        RefreshMinerAddress(minerAddress, chainActive.Height() + 1, Params().GetConsensus());
         // TODO: Maybe recheck connections/IBD and (if something wrong) send an expires-immediately template to stop miners?
     }
 
@@ -861,6 +889,9 @@ UniValue getblocktemplate(const UniValue& params, bool fHelp)
     result.pushKV("bits", strprintf("%08x", pblock->nBits));
     result.pushKV("height", (int64_t)(pindexPrev->nHeight+1));
     if (yellowback::g_yellowback) result.pushKV("yellowback", yellowback::g_yellowback->TemplateInfo(GetTime(), pblock->vtx[0].vin[0].scriptSig));
+    // Only on a network that has the rule (a step 1 height): elsewhere the template's key set is the stock one.
+    if (consensus.nPQCoinbaseHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, pindexPrev->nHeight + 1));
 
     return result;
 }
@@ -996,6 +1027,9 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
         unsigned int nYdfFeePercentage =
             GetArg("-ydf", DEFAULT_YDF_FEE_PERCENTAGE);
         nFoundersReward = nBlockSubsidy * nYdfFeePercentage / 100;
+        // From step 2 of the PQREADY coinbase rule the node's coinbase leaves the output out (miner.cpp).
+        if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(Params().GetFoundersRewardScriptAtHeight(nHeight)))
+            nFoundersReward = 0;
     }
     CAmount nMinerReward = nBlockSubsidy - nFoundersReward;
     result.pushKV("miner", ValueFromAmount(nMinerReward));
@@ -1035,7 +1069,8 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "\nArguments:\n"
             "1. \"address\"      (string, required) The payout address: transparent (P2PKH or P2SH), Sapling, or a\n"
             "                    post-quantum YEC address. A Sapling address needs Heartwood active at the next height,\n"
-            "                    a post-quantum one the Vault upgrade.\n"
+            "                    a post-quantum one the PQREADY upgrade (and its signature scheme active there). From the\n"
+            "                    post-quantum-only coinbase height (step 2, \"pqcoinbase\" below) only a post-quantum one.\n"
             "2. template        (json object, required) Exactly these two keys; any other key is refused.\n"
             "     {\n"
             "       \"previousblockhash\" : \"hex\",   (string, required) previousblockhash of the getblocktemplate reply\n"
@@ -1060,8 +1095,15 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             "  \"yugenwithheld\" : n,          (numeric) the Yugen fees no coinbase output may claim: those of the bundled transfers the block skips\n"
             "  \"txcount\" : n,                (numeric) the number of transaction ids the amount was derived from\n"
             "  \"flags\" : \"hex\",              (string) the scriptSig bytes after <height> OP_0 (the Yellowback quote tag, or empty), as getblocktemplate's coinbaseaux.flags\n"
-            "  \"sigops\" : n                  (numeric) the coinbase's legacy signature-operation count\n"
+            "  \"sigops\" : n,                 (numeric) the coinbase's legacy signature-operation count\n"
+            "  \"pqcoinbase\" : {\"step\" : n, \"step1height\" : n, \"step2height\" : n}   (json object) the post-quantum coinbase rule at height, as in getblocktemplate (present only on a network that has a step 1 height)\n"
             "}\n"
+            "\nFrom step 2 of the post-quantum coinbase rule (pqcoinbase.step2height) only a post-quantum address is paid: any other\n"
+            "kind is refused with \"Address type cannot receive a coinbase at height ...\", the coinbase carries no development-fund\n"
+            "output, and \"pq-coinbase-record-run-not-pq: ...\" means a named Yugen bundle pays a prover at a script that is not post-quantum.\n"
+            "At any step a post-quantum address whose signature scheme is not active at the height is refused (\"... pq (the address's\n"
+            "signature scheme is not active at that height)\"), and from step 1 \"pq-coinbase-record-run-scheme-inactive: ...\" means a named\n"
+            "Yugen bundle pays a prover at such a script.\n"
             "\nA reference that no longer holds is refused with \"template-stale: ...\" (the tip moved, or a named\n"
             "transaction left the mempool): fetch getblocktemplate again. \"coinbase-does-not-fit: ...\" means the block\n"
             "of the named transactions has no room for this coinbase. \"yugen-template-trial-failed: <reason>\" (past Yugen's\n"
@@ -1160,6 +1202,14 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         if ((strAddressType == "pq" && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY)) ||
             (strAddressType == "sapling" && !consensus.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_HEARTWOOD)))
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: %s", nHeight, strAddressType));
+        // The PQREADY coinbase rule, step 2: a coinbase pays post-quantum addresses only.
+        if (IsPQCoinbaseStep2Active(consensus, nHeight) && strAddressType != "pq")
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: %s (a coinbase pays post-quantum addresses only from height %d)", nHeight, strAddressType, consensus.nPQCoinbaseOnlyHeight));
+        // A post-quantum address of a scheme that is not active at nHeight: from step 1 consensus refuses the
+        // output (bad-cb-pq-scheme-inactive); before it the coin could not be spent until the scheme is admitted.
+        if (strAddressType == "pq" &&
+            IsPQCoinbaseSchemeInactive(consensus, nHeight, std::get<boost::shared_ptr<CReserveScript>>(minerAddress.value())->reserveScript))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: pq (the address's signature scheme is not active at that height)", nHeight));
 
         // From NU5 the header commits to the coinbase (hashBlockCommitments), so a coinbase cannot be paired
         // with another template's header fields. No Ycash network activates NU5.
@@ -1192,6 +1242,16 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         // No coinbase over these transactions is valid (getblocktemplate leaves them out).
         if (!yugenTail.ok)
             throw JSONRPCError(RPC_MISC_ERROR, "yugen-template-trial-failed: " + yugenTail.reason);
+        // The PQREADY coinbase rule, step 2: the record run is coinbase outputs, so no coinbase over a bundle that
+        // pays a prover at another kind of script is valid (getblocktemplate leaves such a bundle out).
+        if (IsPQCoinbaseStep2Active(consensus, nHeight))
+            for (const auto& r : yugenTail.run)
+                if (r.first != 0 && !IsPQCoinbaseScript(r.second))
+                    throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-not-pq: a named Yugen bundle pays a prover at a script that is not post-quantum");
+        if (IsPQCoinbaseStep1Active(consensus, nHeight))
+            for (const auto& r : yugenTail.run)
+                if (r.first != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, r.second))
+                    throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-scheme-inactive: a named Yugen bundle pays a prover at a post-quantum script whose scheme is not active");
 
         // The tag a coinbase built now carries: what CreateNewBlock would write, read into a local.
         if (yellowback::g_yellowback)
@@ -1275,6 +1335,8 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
     result.pushKV("txcount", (int64_t)vTxids.size());
     result.pushKV("flags", HexStr(coinbaseFlags.begin(), coinbaseFlags.end()));
     result.pushKV("sigops", (int64_t)nCoinbaseSigOps);
+    if (consensus.nPQCoinbaseHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        result.pushKV("pqcoinbase", PQCoinbaseInfo(consensus, nHeight));
     return result;
 }
 

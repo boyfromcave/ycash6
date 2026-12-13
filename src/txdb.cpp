@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
 // Copyright (c) 2016-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -784,6 +785,30 @@ bool CInsightExplorerDB::ReadFlag(const std::string &name, bool &fValue) const {
 
 bool CBlockTreeDB::WriteFlag(const std::string &name, bool fValue) {
     return Write(std::make_pair(DB_FLAG, name), fValue ? '1' : '0');
+}
+
+bool CBlockTreeDB::WritePQCoinbaseHeights(int step1Height, int step2Height, int falconHeight) {
+    // The record with the Falcon height (scheme review N-1); the two-height record of earlier builds of this
+    // rule is left in place and no longer read once this one exists.
+    return Write(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights3")),
+                 std::make_pair(std::make_pair(step1Height, step2Height), falconHeight), true);
+}
+
+bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std::optional<int> &falconHeight) const {
+    std::pair<std::pair<int, int>, int> three;
+    if (Read(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights3")), three)) {
+        step1Height = three.first.first;
+        step2Height = three.first.second;
+        falconHeight = three.second;
+        return true;
+    }
+    std::pair<int, int> heights;
+    if (!Read(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights")), heights))
+        return false;
+    step1Height = heights.first;
+    step2Height = heights.second;
+    falconHeight = std::nullopt;   // not recorded
+    return true;
 }
 
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {

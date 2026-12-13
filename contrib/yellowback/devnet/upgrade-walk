@@ -104,6 +104,10 @@ from test_framework import yellowback_model as ym                  # noqa: E402
 # newest row is the tree's own (YELLOWBACK_RPC_VERSION, read from doc/yellowback-rpc-contract.json; the
 # clients step fails until a bump adds its row here).
 RPCVERSION_LADDER = [
+    # 14 is the PQREADY slot and its coinbase rule (doc/pqready.md): getblockchaininfo.upgrades gains the PQReady
+    # entry wherever PQREADY has a height (regtest: implied by the Vault height); no yed_* shape change.
+    (14, "the PQREADY slot: getblockchaininfo.upgrades PQReady, getblocktemplate.pqcoinbase",
+     lambda params, chain: any(u.get("name") == "PQReady" for u in chain.get("upgrades", {}).values())),
     # 13 is Yugen free movement (yugen_getinfo.pool_cap_zat); no yed_* params- or chain-visible field either.
     (13, "Yugen free movement: yugen_getinfo pool caps, no yed_* shape change",
      lambda params, chain: "transparentPools" in chain and isinstance(params.get("pqAddressVersion"), dict)),

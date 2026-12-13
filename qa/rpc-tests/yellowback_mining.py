@@ -148,7 +148,8 @@ class YellowbackMiningTest(YellowbackTestFramework):
         # N10: a node without -yellowback answers getblocktemplate with v4.5.0's exact key set.
         print('gbt_shape_without_flag')
         gbt = self.nodes[STOCK].getblocktemplate()
-        assert_equal(sorted(gbt.keys()), V450_GBT_KEYS)
+        # 'pqcoinbase' is the PQREADY coinbase rule's (doc/pqready.md), on a chain with a step 1 height, -yellowback or not
+        assert_equal(sorted(k for k in gbt.keys() if k != 'pqcoinbase'), V450_GBT_KEYS)
         assert 'yellowback' not in gbt
         assert 'coinbaseaux' not in gbt
         assert_equal(gbt['mutable'], V450_MUTABLE)

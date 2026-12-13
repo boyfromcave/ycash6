@@ -250,6 +250,28 @@ struct Params {
     int pqFalconHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
     /**
+     * The PQREADY coinbase rule, step 1 (PQREADY plan PQ-D4, PQ-D22; IsPQCoinbaseStep1Active): the
+     * height from which a transaction that spends a coinbase output paying a coinbase-eligible
+     * post-quantum script (IsPQCoinbaseScript) is exempt from fCoinbaseMustBeShielded. A height of
+     * its own, not an upgrade: no branch ID, no epoch. From the same height a coinbase output that
+     * carries value may not pay such a script whose scheme is not active at the block's height
+     * (IsPQCoinbaseSchemeInactive, bad-cb-pq-scheme-inactive). Never below UPGRADE_PQREADY's height
+     * (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every public network: none is set.
+     * Regtest: UPGRADE_PQREADY's height unless -pqcoinbaseheight=<h>.
+     */
+    int nPQCoinbaseHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
+     * The PQREADY coinbase rule, step 2 (PQ-D5, PQ-D11, PQ-D12, PQ-D13, PQ-D22;
+     * IsPQCoinbaseStep2Active): the height from which every value-carrying coinbase output must pay
+     * a coinbase-eligible post-quantum script and a coinbase has no shielded output, and from which
+     * fCoinbaseMustBeShielded binds no coinbase coin. Strictly above nPQCoinbaseHeight and never
+     * without it (init.cpp). NO_ACTIVATION_HEIGHT (this default): the network never enforces step 2.
+     * Regtest: -pqcoinbaseonlyheight=<h>.
+     */
+    int nPQCoinbaseOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
      * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,
      * PoolCap): entries (height, cap in zatoshi); the cap at a height is that of the last entry at or
      * below it, and the first entry (height 0) applies from Yugen's activation. A leaf deposit that

@@ -442,8 +442,15 @@ The same contract holds on the kogany node line (the two lines expose the same f
 
 ### A reward paid to a post-quantum address
 
+The steps below hold **before the post-quantum coinbase height (step 1)** of the PQREADY coinbase rule
+([`pqready.md`](pqready.md), "The coinbase rule"), which is every network with no step 1 height, so
+every public network today. From step 1 the mature reward of a post-quantum address is spent with
+`z_sendmany` like any other coin (transparent recipients, change), and from the post-quantum-only
+coinbase height (step 2) the same holds for a legacy transparent reward; `z_shieldcoinbase` stays
+valid at every height.
+
 - **Pay it to an address held in a ycashd or yewd wallet; a YEW app or web address is not suitable.**
-  A coinbase output must be shielded first, to a Sapling address, at the exact amount (the selected
+  Before step 1 a coinbase output must be shielded first, to a Sapling address, at the exact amount (the selected
   rewards less the fee, no change). The YEW phone app and the web wallet cannot do that: they cannot
   tell that a coin is a coinbase (the light-client coin listing, lightwalletd's `GetAddressUtxos`,
   carries no such flag), so they show the reward as spendable, and the node refuses their sends until
@@ -493,7 +500,7 @@ The same contract holds on the kogany node line (the two lines expose the same f
   ```
 
   `z_shieldcoinbase "*"` still takes ECC rewards only, and `z_mergetoaddress` leaves coinbase out.
-  A transparent (ECC or
+  Before step 1 a transparent (ECC or
   post-quantum) recipient never receives it; the refusal names the mining rewards the address holds
   and the exact amount that sends them to one Sapling address, for example (beta4):
 
