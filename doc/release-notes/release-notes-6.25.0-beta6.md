@@ -1,0 +1,83 @@
+ycashd v6.25.0-beta6 — PQREADY, beta 6
+======================================
+
+<!-- DRAFT for the 6.25.0-beta6 cut. Every "TBD" and "<HEIGHT" below is filled at the cut; the release
+     rules (R10, qa/yellowback-vault-params.py notes) refuse a tag while any remains. -->
+
+This is a **beta** for testing, not for production: the first release of the **PQREADY line**
+(6.25.x, `upgrade/pqready`). Network upgrades are now split into three slots, activated in this
+order: **PQREADY**, then **Vault**, then **Yugen**. PQREADY carries the post-quantum signature
+schemes and addresses, which Vault and Yugen build on, so they can activate first.
+
+`rpcversion` is **14** (13 before): `getblocktemplate` and `getcoinbasetemplatefor` carry a
+`pqcoinbase` object, `getblockchaininfo` lists the `PQReady` upgrade, and some refusal messages
+changed. No `yed_*`, `vault_*`, `set_*` or `yugen_*` reply changes shape.
+
+**Mainnet and the normal testnet have no PQREADY, Vault or Yugen height.** Sapling is safe to use
+today and nothing in this release changes that on mainnet. Regtest and devnets activate PQREADY with
+`-nuparams=50515231:<h>`; a regtest Vault height alone implies PQREADY at the same height.
+
+PQREADY, the vault upgrade, Yugen and Yellowback are proposed, not adopted by the Ycash Foundation,
+and not audited.
+
+What PQREADY carries
+--------------------
+
+- **The PQREADY slot** (branch ID `0x50515231`; testnet-yb-slow `0xca64035f`), directly before Vault
+  (ycash6 #225): `OP_CHECKPQSIG` with SLH-DSA and FN-DSA, the post-quantum address types, and the
+  v4-only rule. `doc/pqready.md` has the details.
+- **Coinbase to post-quantum addresses, in two steps** (ycash6 #226). Step 1: a coinbase may pay a
+  post-quantum address, and such an output is exempt from forced shielding. Step 2: every value
+  output of a coinbase must pay a post-quantum address. From step 2 the wallet makes its own
+  post-quantum mining key; `-mineraddress` must then be a post-quantum address.
+- **Sapling withdraw-only** at its own height, never before step 2 (ycash6 #227: TBD, merge commit
+  to be filled at the cut).
+
+Fast testnet (testnet-yb-fast)
+------------------------------
+
+PQREADY shares Vault's height, 510,400. The staged heights compiled into this build:
+
+| Rule | Height |
+|---|---|
+| Coinbase step 1 | <HEIGHT step 1> |
+| Coinbase step 2 | <HEIGHT step 2> |
+| Sapling withdraw-only | <HEIGHT withdraw-only> |
+
+Minimum peer protocol version: TBD (270200 unless this release sets the step 2 height; release
+checklist RC-3).
+
+Who must upgrade
+----------------
+
+- **Every fast-testnet node**, before the chain reaches step 1. A node first started on this build
+  after step 1 has passed must rebuild its chain state with `-reindex`.
+- **Every fast-testnet miner and pool** before step 2: a node started with a P2PKH, P2SH or Sapling
+  `-mineraddress` refuses to start once the next block is at step 2. See
+  `doc/mining-software-pq-addresses.md` and `doc/pool-operators-pq-payouts.md`.
+- **Light-wallet servers**: the lightwalletd that accepts `rpcversion` 14 must run before or with
+  this node.
+- **Mainnet and the normal testnet: optional.**
+
+koganyd v1.9.0-ycash.beta6, released beside this one, carries the same rules.
+
+Release package
+---------------
+
+As 6.24.1-beta6: packages for linux_x86_64, linux_aarch64, macos_aarch64 and macos_x86_64, each with
+`ycashd`, `ycash-cli`, `ycash-tx`, `ycashd-wallet-tool`, `yugen-leafverify`, `yugen-sendbuild`,
+`yewd-yugen`, `b2verify` and `COPYING`. The verifying plan (`-yugenbplan`, about 6.9 GB) is a
+separate download. The macOS binaries are unsigned by Apple: on first run, open each binary once
+from Finder with Control-click, Open, or clear the quarantine attribute with
+`xattr -d com.apple.quarantine <file>`; the release's own signatures are the trust anchor.
+
+Reviews
+-------
+
+Every change in this release was reviewed before merge. Two independent reviews performed.
+
+Known limits
+------------
+
+1. TBD (carried from 6.24.1-beta6 and the PQREADY run; filled at the cut).
+2. **No mainnet or normal-testnet PQREADY, Vault or Yugen height.**

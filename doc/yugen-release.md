@@ -7,11 +7,12 @@ The Yugen line (`upgrade/yugen`, `src/yugen/` present) releases **6.24.x** from 
 
 ## Version guard
 
-- The release workflow's version step selects the line from the tree: `src/yugen/` gives 6.24,
-  else `src/vault/` gives 6.22, else 6.21. A tag must equal configure.ac's version and lie on the
+- The release workflow's version step selects the line from the tree: `src/yugen/` gives 6.24
+  (6.25 when `src/consensus/params.h` also has `UPGRADE_PQREADY`: the PQREADY line, `upgrade/pqready`,
+  from 6.25.0-beta6, packaged as this line), else `src/vault/` gives 6.22, else 6.21. A tag must equal configure.ac's version and lie on the
   line; otherwise it is refused (a strict proving run likewise).
 - `qa/yellowback-release-heights.sh --release-version` applies the same rule to the tree it reads
-  (`qa/test_yellowback_release_heights.py`, `test_yugen_tree_releases_6_23`).
+  (`qa/test_yellowback_release_heights.py`, `test_yugen_tree_releases_6_24`, `test_pqready_tree_releases_6_25`).
 - Activation: `UPGRADE_YUGEN` activates on the fast testnet (testnet-yb-fast) only, at 513,488 from
   6.23.0-beta5 (`CTestNetFastParams`, `src/chainparams.cpp`; the fastnet tip at the cut, 513,080, plus
   400, rounded up to a multiple of 16). Mainnet, the other testnet profiles and regtest keep
