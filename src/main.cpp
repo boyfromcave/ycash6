@@ -8687,6 +8687,21 @@ void static ProcessOrphanTx(const CChainParams& chainparams, std::set<uint256>& 
     }
 }
 
+
+/**
+ * The minimum protocol version a peer must advertise at nHeight: the current epoch's nProtocolVersion, raised
+ * to nPQCoinbaseOnlyProtocolVersion from nPQCoinbaseOnlyHeight on a network that sets one (pqready plan PQ-D26,
+ * RC-3: the fast testnet only). Every other network gets the epoch's version, exactly as before.
+ */
+static int MinPeerProtoVersionAt(int nHeight, const Consensus::Params& params)
+{
+    int nMin = params.vUpgrades[CurrentEpoch(nHeight, params)].nProtocolVersion;
+    if (params.nPQCoinbaseOnlyProtocolVersion > 0 && IsPQCoinbaseStep2Active(params, nHeight)) {
+        nMin = std::max(nMin, params.nPQCoinbaseOnlyProtocolVersion);
+    }
+    return nMin;
+}
+
 bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string strCommand, CDataStream& vRecv, int64_t nTimeReceived)
 {
     LogPrint("net", "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
@@ -8744,8 +8759,8 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
 
             // Reject incoming connections from nodes that don't know about the current epoch
             const Consensus::Params& consensusParams = chainparams.GetConsensus();
-            auto currentEpoch = CurrentEpoch(GetHeight(), consensusParams);
-            if (nVersion < consensusParams.vUpgrades[currentEpoch].nProtocolVersion &&
+            const int nMinPeerVersion = MinPeerProtoVersionAt(GetHeight(), consensusParams);
+            if (nVersion < nMinPeerVersion &&
                 !(
                     chainparams.NetworkIDString() == "regtest" &&
                     !GetBoolArg("-nurejectoldversions", DEFAULT_NU_REJECT_OLD_VERSIONS)
@@ -8753,8 +8768,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
             ) {
                 LogPrintf("peer=%d using obsolete version %i; disconnecting\n", pfrom->id, nVersion);
                 pfrom->PushMessage("reject", strCommand, REJECT_OBSOLETE,
-                                   strprintf("Version must be %d or greater",
-                                   consensusParams.vUpgrades[currentEpoch].nProtocolVersion));
+                                   strprintf("Version must be %d or greater", nMinPeerVersion));
                 pfrom->fDisconnect = true;
                 return false;
             }
@@ -8908,8 +8922,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
     // Disconnect existing peer connection when:
     // 1. The version message has been received
     // 2. Peer version is below the minimum version for the current epoch
-    else if (pfrom->nVersion < chainparams.GetConsensus().vUpgrades[
-        CurrentEpoch(GetHeight(), chainparams.GetConsensus())].nProtocolVersion &&
+    else if (pfrom->nVersion < MinPeerProtoVersionAt(GetHeight(), chainparams.GetConsensus()) &&
         !(
             chainparams.NetworkIDString() == "regtest" &&
             !GetBoolArg("-nurejectoldversions", DEFAULT_NU_REJECT_OLD_VERSIONS)
@@ -8918,8 +8931,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
         LogPrintf("peer=%d using obsolete version %i; disconnecting\n", pfrom->id, pfrom->nVersion);
         pfrom->PushMessage("reject", strCommand, REJECT_OBSOLETE,
                             strprintf("Version must be %d or greater",
-                            chainparams.GetConsensus().vUpgrades[
-                                CurrentEpoch(GetHeight(), chainparams.GetConsensus())].nProtocolVersion));
+                            MinPeerProtoVersionAt(GetHeight(), chainparams.GetConsensus())));
         pfrom->fDisconnect = true;
         return false;
     }

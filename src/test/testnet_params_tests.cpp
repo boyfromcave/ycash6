@@ -708,4 +708,38 @@ BOOST_AUTO_TEST_CASE(shadow_difficulty_reset)
     }
 }
 
+// PQ-D29 (the lead architect, 2026-12-13): the PQREADY coinbase heights are compiled for the fast testnet only.
+// Mainnet, the slow and legacy profiles and regtest's compiled parameters keep both unset (regtest sets them only
+// from -nuparams / -pqcoinbaseheight / -pqcoinbaseonlyheight at init).
+BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const Consensus::Params& fast = TestNet("fast").GetConsensus();
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseHeight, 525856);
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyHeight, 533920);
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseHeight % 16, 0);
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyHeight - fast.nPQCoinbaseHeight, 8064);
+    // The init.cpp schedule checks hold: PQREADY at or below step 1, step 2 above it and above the YDF mandate end.
+    BOOST_CHECK(fast.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight <= fast.nPQCoinbaseHeight);
+    BOOST_CHECK(fast.nPQCoinbaseOnlyHeight >= TestNet("fast").GetYdfMandateEndHeight());
+    for (const std::string profile : {"slow", "legacy"}) {
+        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nPQCoinbaseHeight, never);
+        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nPQCoinbaseOnlyHeight, never);
+    }
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseHeight, never);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseOnlyHeight, never);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseHeight, never);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseOnlyHeight, never);
+
+    // RC-3 (PQ-D26): only the fast testnet raises the peer protocol version at step 2 (and advertises it).
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyProtocolVersion, PQ_COINBASE_STEP2_PROTOCOL_VERSION);
+    BOOST_CHECK_EQUAL(PQ_COINBASE_STEP2_PROTOCOL_VERSION, 270300);
+    BOOST_CHECK(PQ_COINBASE_STEP2_PROTOCOL_VERSION > fast.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion);
+    for (const std::string profile : {"slow", "legacy"}) {
+        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
+    }
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
