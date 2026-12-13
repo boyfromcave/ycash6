@@ -28,6 +28,8 @@
 #include "vault/checker.h"
 #include "vault/node.h"
 #include "vault/template.h"
+#include "valuepools.h"
+#include "yugen/state.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -1737,6 +1739,98 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_scheme_inactive)
     }
     SelectParams(CBaseChainParams::REGTEST);
     SelectParams(CBaseChainParams::MAIN);
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
+{
+    // Three places know the TX_PQPKH shape: the consensus predicate (the registry, OP_1..OP_16), Solver and the
+    // value-pool classifier (both OP_1 | OP_2 literals). They agree for every scheme byte today. A third
+    // registered scheme would be a coinbase-eligible script that Solver does not call TX_PQPKH and the pools
+    // do not count as transparent_pq: this test then fails, which is the reminder to move the two literals.
+    for (int n = 0; n <= 16; n++) {
+        const CScript spk = PQCoinbaseShape(CScript::EncodeOP_N(n));
+        txnouttype type;
+        std::vector<std::vector<unsigned char>> solutions;
+        const bool solver = Solver(spk, type, solutions) && type == TX_PQPKH;
+        const bool pools = valuepools::ClassifyTransparentScript(spk).cls == valuepools::PoolClass::TRANSPARENT_PQ;
+        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == solver, "Solver, scheme " << n);
+        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == pools, "value pools, scheme " << n);
+    }
+    for (const CScript& s : {PQCoinbaseShape(OP_1, 31), PQCoinbaseShape(OP_1, 33), PQCoinbaseShape(OP_1) << OP_NOP,
+                             PQCoinbaseShape(OP_1, 32, OP_CHECKSIG), CScript()}) {
+        txnouttype type;
+        std::vector<std::vector<unsigned char>> solutions;
+        BOOST_CHECK(!(Solver(s, type, solutions) && type == TX_PQPKH));
+        BOOST_CHECK(valuepools::ClassifyTransparentScript(s).cls != valuepools::PoolClass::TRANSPARENT_PQ);
+        BOOST_CHECK(!IsPQCoinbaseScript(s));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_coinbase_run_scripts_all)
+{
+    // yugen::TxRunScriptsAll, the template and mempool policy's walk of a bundle's payee table:
+    // version, count n, n * 129 bytes, payee count (2 bytes, little endian), then <len> <script> per payee.
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2);
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    auto bundle = [](const std::vector<unsigned char>& transfer) {
+        CMutableTransaction m;
+        m.fOverwintered = true;
+        m.nVersionGroupId = YUGEN_VERSION_GROUP_ID;
+        m.nVersion = SAPLING_TX_VERSION;
+        m.yugen.transfer = transfer;
+        return CTransaction(m);
+    };
+    auto table = [](const std::vector<CScript>& payees) {
+        std::vector<unsigned char> b{yugen::BUNDLE_VERSION, 0x01, 0x02};
+        b.insert(b.end(), 128, 0xaa);
+        b.push_back(payees.size() & 0xff);
+        b.push_back(payees.size() >> 8);
+        for (const CScript& s : payees) { b.push_back((uint8_t)s.size()); b.insert(b.end(), s.begin(), s.end()); }
+        return b;
+    };
+    int seen = 0;
+    const auto count = [&](const CScript&) { seen++; return true; };
+    BOOST_CHECK(bundle(table({pqSlh})).IsYugenBundle());
+    // every payee post-quantum; a mixed table in either order; zero payees
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), IsPQCoinbaseScript));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh})), IsPQCoinbaseScript));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({p2pkh, pqSlh})), IsPQCoinbaseScript));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), IsPQCoinbaseScript));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), [](const CScript&) { return false; }));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh, pqFalcon})), count));
+    BOOST_CHECK_EQUAL(seen, 3);
+    // a predicate with state (the scheme-active test at a height)
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), [&](const CScript& s) { return s != pqFalcon; }));
+    // truncated tables: after the version byte, inside the 129-byte entries, before the payee count
+    for (size_t len : {(size_t)1, (size_t)2, (size_t)60, (size_t)131, (size_t)132}) {
+        std::vector<unsigned char> b = table({p2pkh});
+        b.resize(len);
+        seen = 0;
+        BOOST_CHECK_MESSAGE(yugen::TxRunScriptsAll(bundle(b), [](const CScript&) { return false; }), "length " << len);
+    }
+    // the payee count says two, the bytes hold one: the one is read, nothing past the end
+    {
+        std::vector<unsigned char> b = table({pqSlh});
+        b[131] = 2;
+        seen = 0;
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), count));
+        BOOST_CHECK_EQUAL(seen, 1);
+    }
+    // a length byte that runs past the end: the script is what is left (and is not post-quantum)
+    {
+        std::vector<unsigned char> b = table({pqSlh});
+        b[133] = 200;
+        CScript got;
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
+        BOOST_CHECK(got == pqSlh);
+        BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(std::vector<unsigned char>(b.begin(), b.end() - 5)), IsPQCoinbaseScript));
+        b.resize(134);   // the length byte is the last byte: an empty script
+        BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
+        BOOST_CHECK(got.empty());
+    }
+    // a transaction that is no bundle passes whatever the predicate
+    BOOST_CHECK(yugen::TxRunScriptsAll(CTransaction(CMutableTransaction()), [](const CScript&) { return false; }));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

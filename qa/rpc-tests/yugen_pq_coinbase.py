@@ -16,7 +16,9 @@ or System B proof is made or verified here.
 Vault (and so PQREADY and step 1) at 16, Yugen at 32, step 2 at 200 (-pqcoinbaseonlyheight).
 
   below 200   a bundle with a P2PKH payee is accepted and mined (the record run pays the P2PKH
-              script), as before; the block assembler used below is checked here: a mined block
+              script), as before; one with a payee of a post-quantum scheme that is not active
+              (FN-DSA-512 here) is refused by the mempool from step 1
+              (yugen-bundle-payee-scheme-inactive); the block assembler used below is checked here: a mined block
               whose bundle pays a post-quantum payee is rebuilt by hand around the same bundle with
               a P2PKH payee (the record run's script replaced) and connects
   across 200  node 1 alone takes a P2PKH-payee bundle while its next block is 199; node 0 mines
@@ -51,6 +53,7 @@ PQ_ARGS = list(ARGS) + ['-pqcoinbaseonlyheight=%d' % STEP2]
 NOT_PQ = 'bad-cb-pq-only-output-not-pq'
 PAYEE_NOT_PQ = 'yugen-bundle-payee-not-pq'
 RUN_NOT_PQ = 'pq-coinbase-record-run-not-pq'
+PAYEE_INACTIVE = 'yugen-bundle-payee-scheme-inactive'
 
 
 def coinbase_outputs(cb):
@@ -155,6 +158,13 @@ class YugenPQCoinbaseTest(YugenBundleTest):
         tx, proofs = self.bundle(n0, 11, legacy_payee)
         self.mine_bundle(n0, tx, proofs, legacy_payee, miner_spk)
         print('    ACCEPTED  block %d: the record run pays a P2PKH script' % n0.getblockcount())
+
+        # from step 1 (16 here) a coinbase does not pay a post-quantum scheme that is not active (Falcon has no
+        # height on this network), so a bundle that names such a payee has no valid block: refused by policy
+        falcon_payee = pq.pqpkh_script(pq.SCHEME_FN_DSA_512, bytes(range(32)))
+        tx_f, proofs_f = self.bundle(n0, 16, falcon_payee)
+        self.refused(n0, tx_f, proofs_f, PAYEE_INACTIVE)
+        print('    refused   a bundle with an FN-DSA-512 payee, Falcon not active: %s' % PAYEE_INACTIVE)
 
         print('== below step 2: the hand-built block (the assembler used at step 2)')
         tx_pq, proofs_pq = self.bundle(n0, 12, pq_payee)
