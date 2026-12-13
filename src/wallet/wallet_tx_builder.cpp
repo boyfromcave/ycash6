@@ -361,9 +361,8 @@ WalletTxBuilder::GetChangeAddress(
     {
         AssertLockHeld(cs_main);
         if (IsSaplingWithdrawOnlyActive(params.GetConsensus(), chainActive.Height() + 1)) {
-            CAmount pqTotal = 0;
-            for (const PQPayment& pq : resolvedPayments.GetPQPayments()) pqTotal += pq.amount;
-            const CAmount changeBound = spendable.Total() - resolvedPayments.Total() - pqTotal;
+            // Payments::Total() already counts the post-quantum payments (AddPQPayment adds them to the transparent total).
+            const CAmount changeBound = spendable.Total() - resolvedPayments.Total();
             steerChangeFromSapling = spendable.GetSaplingTotal() < resolvedPayments.GetSaplingTotal() + changeBound;
         }
     }

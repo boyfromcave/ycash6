@@ -692,6 +692,9 @@ BuiltTx RunVaultSpend(YellowbackWallet& yw, std::function<BuiltTx()> build, bool
 UniValue CompleteClaim(YellowbackWallet& yw, const uint256& vaultTxid, const std::string& to, const CarrierRecord& carrier, CAmount minOutZat,
                        int64_t maxBurnCents)
 {
+    // Again here: a claim scheduled after its carrier (wait=false) runs a block or more after the call, and the
+    // withdraw-only height may have passed meanwhile; the pending operation then fails with the named reason.
+    RefuseSaplingToIfWithdrawOnly(to);
     uint256 txid;
     BuiltTx built = RunVaultSpend(yw, [&]() {
         RefuseVaultSpendPending(COutPoint(vaultTxid, 0));   // N1: before coin selection

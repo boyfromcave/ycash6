@@ -998,7 +998,7 @@ void CTxMemPool::removeSaplingDeposits()
         std::list<CTransaction> removed;
         remove(tx, removed, true);
         if (removed.empty()) continue;   // already removed as a descendant of an earlier one
-        LogPrintf("Sapling withdraw-only: removed from the mempool a transaction that adds value to Sapling (txid %s, %u with its descendants); its coins return to the sender's wallet\n",
+        LogPrintf("Sapling withdraw-only: removed from the mempool a transaction that adds value to Sapling (txid %s, %u with its descendants); it stays unmined, and its sender's coins are spendable again once it expires or is abandoned\n",
                   tx.GetHash().ToString(), (unsigned)removed.size());
     }
 }

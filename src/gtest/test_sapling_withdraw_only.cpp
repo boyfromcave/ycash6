@@ -301,7 +301,11 @@ TEST_F(SaplingWithdrawOnly, WriteSharedVectors)
         "and in the mempool. The verdict is this rule's alone: the inputs are not real coins and the Sapling "
         "anchors are test trees, so only a contextual transaction check (ycashd ContextualCheckTransaction) "
         "applies. With no withdraw-only height every case is valid at every height. Proofs and signatures are "
-        "made under consensusBranchId at those heights.");
+        "made under consensusBranchId at those heights. Schedule assumed: regtest with Overwinter and Sapling active "
+        "and no later upgrade at heights 19 to 21 (consensusBranchId 76b809bb, the Sapling epoch), and the "
+        "withdraw-only height set alone, with no step 2 or Yugen height. Cross-line contract rule 5 refuses that "
+        "schedule at start-up, so a replay calls the rule directly (a contextual check at the given height) rather "
+        "than starting a node with it.");
     doc.pushKV("network", "regtest");
     doc.pushKV("withdrawOnlyHeight", W);
     doc.pushKV("consensusBranchId", strprintf("%08x", CurrentEpochBranchId(W, Params().GetConsensus())));
