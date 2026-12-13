@@ -1744,8 +1744,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     // -saplingwithdrawonlyheight=<h> here (unset by default). Then the order, on every network's final
     // parameters: it requires the step 2 height and is not below it (until step 2 a legacy coinbase
     // coin can only be spent into Sapling, so closing Sapling earlier would strand it), and it is not
-    // below the Yugen height (below it Sapling is the only shielded destination; the plan's reading of
-    // "may equal", left to the specification S-1 to confirm). Yugen requires Vault, Vault PQREADY,
+    // below the Yugen height (below it Sapling is the only shielded destination; decided by the Yellowback
+    // lead architect on 2026-12-13, W = Y and W = B allowed: workspace
+    // docs/plans/pqready/decision-sapling-withdraw-only-2026-12-13.md). Yugen requires Vault, Vault PQREADY,
     // PQREADY Sapling (above), so Sapling is active wherever this height is.
     {
         const bool fRegtest = chainparams.NetworkIDString() == "regtest";
