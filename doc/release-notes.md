@@ -4,6 +4,22 @@ release-notes at release time)
 Notable changes
 ===============
 
+Next release (PQREADY), changes since 6.24.1-beta6
+-------------------------------------------------
+
+- **Sapling withdraw-only from its own height.** From a height `W` set by a release, value may leave the Sapling
+  pool and may not enter it: a transaction whose Sapling value balance is negative is invalid
+  (`bad-txns-sapling-withdraw-only`). Sapling notes keep working: they can be sent to transparent, post-quantum,
+  Yugen or other Sapling addresses, with Sapling change. What ends at `W`: sends from transparent or
+  post-quantum coins to a Sapling address, `z_shieldcoinbase` into Sapling, the Yugen to Sapling route, the
+  Sprout to Sapling migration, and Yellowback vault and bond spends paid to a Sapling address; the wallet
+  refuses each by name before it makes a proof. `W` is not set on any network yet; regtest takes
+  `-saplingwithdrawonlyheight`. It never comes before the post-quantum-only coinbase height or the Yugen
+  height. `W` has no branch ID, so it ships in a mandatory release well before the height: upgrade before
+  `W`. A node upgraded after its chain passed `W` asks for `-reindex` at start-up. Pools pay miners at
+  transparent, post-quantum or Yugen addresses from `W` (doc/pool-operators-pq-payouts.md). Details:
+  doc/yugen-node.md, "Sapling withdraw-only".
+
 Next release (beta4), changes since 6.22.0-beta3
 ------------------------------------------------
 
