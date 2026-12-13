@@ -48,7 +48,6 @@
 #include <boost/tuple/tuple.hpp>
 #include <atomic>
 #ifdef ENABLE_MINING
-#include <atomic>
 #include <functional>
 #endif
 #include <mutex>
