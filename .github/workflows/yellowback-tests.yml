@@ -202,6 +202,11 @@ env:
   # (as STOCK_BASELINE_MINEBLOCK). The last yellowback shard runs both.
   YELLOWBACK_PQREADY_GAP1: pqready_then_vault.py --gap=1
   YELLOWBACK_PQREADY_ONLY: vault_pq_reorg.py --pqready-only
+  # pqready_coinbase_heights.py node 4 (a datadir of the previous release, no heights record) runs the previous
+  # release's ycashd as PREV_YCASHD: the shard that runs the script fetches this published linux x86_64 package
+  # and checks it against the sha256 below (the release's SHA256SUMS). Moves with each release of this line.
+  PREV_YCASHD_TAG: v6.24.1-beta6
+  PREV_YCASHD_SHA256: f69c9bc5c33f3f985089b66d6399dedaea87d9a0d5e55bef58e62ce34400d8f0
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
@@ -238,7 +243,8 @@ env:
   # D-9: an older build refuses the node's rpcversion and leaves YellowbackStreamer unregistered).
   # It must be pushed before the nightly resolves it, and it moves with every rpcversion bump.
   # On upgrade/yugen: lightwalletd-dd's upgrade/yugen (71b66ec, rpcversion 9 to 13; 924230a stops at 12, 83a154d at 11).
-  LWD_COMMIT: ${{ inputs.lwd_commit || '71b66ecf87004781c4339acf69cb843b64850bf6' }}
+  # On upgrade/pqready: lightwalletd-dd's upgrade/pqready (f751079, lightwalletd-dd#30: rpcversion 9 to 14).
+  LWD_COMMIT: ${{ inputs.lwd_commit || 'f7510796f359623db534ac17c053787d50503a01' }}
   GO_VERSION: 1.24.7
   GO_SHA256: da18191ddb7db8a9339816f3e2b54bdded8047cdc2a5d67059478f8d1595c43f
   # sprout-groth16.params for the nightly's ycash-gtest (Joinsplit.FullApiTest); the hash zcutil/fetch-params.sh
@@ -302,7 +308,9 @@ env:
   # docs/plans/beta3/rpc-contract-delta.md section 4.13).
   # 370c434 (yellowback#80's merge, beta4 P1) adds the generator's beta4 line (rpcversion 11: yed_gettag.version and
   # payoutScheme, docs/plans/beta4/rpc-contract-delta.md section 4.14).
-  YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || '370c4347875faa711801ca272f8aac735efe7763' }}
+  # e5a9feb (the workspace's upgrade/pqready, yellowback#91) chains the generator through rpcversion 14 (12 yugen,
+  # 13 freemove, 14 pqready, docs/plans/pqready/rpc-contract-delta.md): a title of 14 reads as the pqready line.
+  YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || 'e5a9febfb62f3c3bb63271b2f2a9bad058dcfc85' }}
   # The mixed tier's pins (workspace docs/plans/kogany/ci-design.md; bump by PR, never a branch tip).
   # kogany: upgrade/vault at 33a32a911 (the koganyd identity); its koganyd-bin artifact (any
   # kogany workflow) or, when that has expired or does not exist, a build at this commit (dev
@@ -659,6 +667,16 @@ jobs:
             case "$n" in
               yellowback_stratum)  test -x "${YOLO_BIN:-}"     || { echo "yolo was not built (sidecars job); $n would SKIP"; exit 1; } ;;
               yellowback_chainviz) test -x "${CHAINVIZ_BIN:-}" || { echo "chain-viz was not built (sidecars job); $n would SKIP"; exit 1; } ;;
+              pqready_coinbase_heights)
+                # node 4 needs the previous release's ycashd (env PREV_YCASHD_TAG, checked by sha256); without it the
+                # node is skipped, so a failed fetch fails the shard.
+                pkg="ycashd_${PREV_YCASHD_TAG}_linux_x86_64"
+                curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/$PREV_YCASHD_TAG/$pkg.tar.gz"
+                echo "$PREV_YCASHD_SHA256  $RUNNER_TEMP/$pkg.tar.gz" | sha256sum -c -
+                tar xzf "$RUNNER_TEMP/$pkg.tar.gz" -C "$RUNNER_TEMP" "$pkg/ycashd"
+                export PREV_YCASHD="$RUNNER_TEMP/$pkg/ycashd"
+                "$PREV_YCASHD" --version | head -1
+                ;;
               vault_pq_reorg|"$YELLOWBACK_PQREADY_ONLY")
                 # Audit 04/F-1: the early, named failure for the script that needs the Falcon signer.
                 python3 - <<'PY' || { echo "the Falcon signer does not build (test_framework/pq.py _falcon_load); $n would SKIP"; exit 1; }
@@ -1402,6 +1420,9 @@ jobs:
               for v in (13, 14):
                   if "YELLOWBACK_RPC_VERSION = %d;" % v in src:
                       ver = v
+              # The pinned generator (YB_WORKSPACE_COMMIT, through rpcversion 14) names each step's line; the
+              # bridge below remains for a doc whose title still says the beta4 line's 11.
+              line = {12: "yugen", 13: "freemove", 14: "pqready"}[ver]
               bridge = x.doc_line(doc) == "beta4"
           if x.doc_line(doc) != line and not bridge:
               sys.exit("doc/yellowback-rpc.md is rpcversion %s; the %s line is rpcversion %d" % (x.rpcdoc_version(doc), line, ver))
@@ -1417,7 +1438,7 @@ jobs:
               sys.exit("contract rpcversion is not %d" % ver)
           if have != want:
               sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), want.splitlines(True), "committed", "generated"))
-              sys.exit("doc/yellowback-rpc-contract.json is not the generator's output: regenerate it (make spec%s in the workspace)" % ({"interm": "-in-term", "quantum": "-quantum", "fees": "-fees", "prefix": "-prefix", "beta3": "-beta3", "beta4": "-beta4", "yugen": "-yugen"}.get(line, "-upgrade")))
+              sys.exit("doc/yellowback-rpc-contract.json is not the generator's output: regenerate it (make spec%s in the workspace)" % ({"interm": "-in-term", "quantum": "-quantum", "fees": "-fees", "prefix": "-prefix", "beta3": "-beta3", "beta4": "-beta4", "yugen": "-yugen", "freemove": "-freemove", "pqready": "-pqready"}.get(line, "-upgrade")))
           print("contract: rpcversion %d, identical to the generator's output (%d bytes)" % (ver, len(have)))
           PY
 
