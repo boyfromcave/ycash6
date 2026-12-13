@@ -1,7 +1,7 @@
 # Mining pools and post-quantum payouts
 
-**Status:** Pre-release. Applies to the PQREADY upgrade in ycashd 6.25.0 (beta). Heights are not yet set on any
-public network; details may change before they are announced.
+**Status:** Pre-release. Applies to the PQREADY upgrade in ycashd 6.25.0 (beta). PQREADY has no height on mainnet,
+and step 1 and step 2 have no height on any public network; details may change before they are announced.
 
 This guide is for operators of Ycash mining pools.
 
@@ -20,7 +20,8 @@ addresses in two steps:
 - **Step 2** is a later height. From step 2, every coinbase output that carries value must pay a PQ address. Coinbase
   payouts to legacy transparent addresses and to Sapling addresses end.
 
-No height is set yet for PQREADY, step 1 or step 2 on any public network.
+PQREADY has no height on mainnet. Step 1 and step 2 have no height on any public network. (The public fast testnet
+has PQREADY at height 510,400; see "Testing".)
 
 ## Checklist
 
@@ -29,7 +30,8 @@ No height is set yet for PQREADY, step 1 or step 2 on any public network.
 2. **During the grace period:** pay the coinbase to the pool's PQ address and pay miners from it with `z_sendmany`.
    Accept both address kinds, warn miners who use a legacy address, and announce your cut-off date.
 3. **Before step 2:** make sure every coinbase you submit pays only PQ outputs, with no P2PKH, P2PK, P2SH, Sapling or
-   development-fund output. From your cut-off date, require PQ payout addresses.
+   development-fund output. From your cut-off date, require PQ payout addresses. Set a PQ `-mineraddress` in time:
+   once the next block is at step 2, a node whose `-mineraddress` is not PQ refuses to start.
 4. **After step 2:** watch `submitblock` results.
 
 ## Block production
@@ -63,15 +65,19 @@ network. Treat `height >= step2height >= 0` as "PQ only".
 Set `mineraddress=<PQ address>` in the configuration file and restart. Add `minetolocalwallet=0` if the address
 belongs to another wallet. Do this once PQREADY is active, best at step 1: below PQREADY the node builds no template
 for a PQ address (it starts, logs a warning that names the PQREADY height, and refuses `getblocktemplate` until
-then), and a PQ coinbase mined before step 1 must be shielded before it is spent. The same holds for an FN-DSA-512
+then), and a PQ coinbase spent before step 1 must be shielded first. The same holds for an FN-DSA-512
 address below the height from which FN-DSA-512 is active; an SLH-DSA-SHA2-128s address (`getnewaddress pqslh`) is
 paid from PQREADY.
 
-From step 2 the node builds no template for a `-mineraddress` that is not PQ, and its error message names the fix. A node with a wallet and no `-mineraddress` creates its own PQ mining address at step 2; pools should still set one.
+From step 2 the node builds no template for a `-mineraddress` that is not PQ, and its error message names the fix. If
+the next block is already at or above step 2 when the node starts, such a node refuses to start. A node with a wallet and no `-mineraddress` creates its own PQ mining address at step 2; pools should still set one.
 If that wallet is encrypted and locked when the block at step 2 is built, the node refuses the template and names
 the fix: unlock the wallet once (`walletpassphrase`); it may be locked again afterwards. The node's built-in miner
 (`gen=1`) waits while a template is refused and resumes on its own once the wallet is unlocked or the height is
 reached.
+
+koganyd operators set `miner_address` in the `[mining]` section of the configuration file instead of `mineraddress=`;
+its messages name `mining.miner_address` (see `docs/kogany.md` in the kogany repository).
 
 ### Pools that build their own coinbase
 
@@ -86,7 +92,9 @@ coinbase for one address. From step 2 it accepts PQ addresses only.
 The optional development-fund output (`-ydf`) pays a script that is not PQ. The node's own coinbase leaves it out from
 step 2, and `getcoinbasetemplatefor` then reports `"fund": 0`. A self-built coinbase must leave it out too.
 
-Yugen bundles pay their provers in coinbase outputs, so those payees must be PQ from step 2. From step 2 the node's
+A Yugen bundle is one transaction that carries many shielded Yugen payments with a single combined proof; the miners
+who computed that proof (its provers) are paid in outputs of the block's coinbase, listed in the bundle as its payees.
+So those payees must be PQ from step 2. From step 2 the node's
 mempool refuses a bundle with a payee that is not PQ, and when the chain reaches step 2 it removes the ones it
 accepted before, so its templates never include one and a corrected bundle can take their place.
 
@@ -94,7 +102,8 @@ accepted before, so its templates never include one and a corrected bundle can t
 
 ### Validating by RPC
 
-`validateaddress <addr>` returns, for a PQ address on a node with a wallet:
+`validateaddress <addr>` returns, for a PQ address on a node built with wallet support (also when it runs with
+`-disablewallet`):
 
 | Field | Value |
 |---|---|
@@ -106,7 +115,8 @@ accepted before, so its templates never include one and a corrected bundle can t
 | `pqschemename` | `SLH-DSA-SHA2-128s` or `FN-DSA-512` |
 | `pqkeyhash` | the 32-byte key hash, in hex |
 
-`z_validateaddress <addr>` returns the same scheme fields with `address_type: "pq"`.
+`z_validateaddress <addr>` returns the same scheme fields with `address_type: "pq"`, on a node built with wallet
+support.
 
 ### Address formats
 
@@ -155,7 +165,8 @@ Ycash developers ask pools to adopt it.
 
 - Pay miners with `z_sendmany "<pool PQ address>" [{"address": "...", "amount": ...}, ...]`. It spends that address's
   coins, largest first, and returns the change to the same address.
-- `sendtoaddress` and `sendmany` can pay a PQ address, but they never spend PQ coins. Neither does `ANY_TADDR`.
+- `sendtoaddress` and `sendmany` can pay a PQ address, but they never spend PQ coins. Neither does `z_sendmany` with
+  `ANY_TADDR` as the source (the form that spends from any of the wallet's legacy transparent addresses).
 - `z_gettotalbalance` reports `transparent_ecc`, `transparent_pq` and `pq_by_scheme`.
 
 ### Size and fees
@@ -168,7 +179,8 @@ Each PQ input carries a full signature and public key:
 | SLH-DSA-SHA2-128s | 7,856 bytes | 32 bytes | `getnewaddress pqslh` (larger spends) |
 
 - The wallet prices these sends by size. It raises a default fee to that amount and refuses an explicit fee below it.
-  `-pqfeerate` sets the fallback rate per kB.
+  `-pqfeeusdperkb` sets the rate in dollars per kB at the attested YEC price (default 0.02); `-pqfeerate` sets the
+  rate per kB used while no attested price exists.
 - The wallet puts at most 100 PQ inputs in one transaction. `z_mergetoaddress` does not take coinbase outputs, so pay
   out often enough that one payout needs no more than 100 coinbase coins.
 - Relay policy sets a dust threshold for a payment to a PQ address that allows for the large input that will spend it.
@@ -202,8 +214,15 @@ Verify that `pqcoinbase` follows the heights, that your coinbase is accepted on 
 output is refused from it, that `z_sendmany` pays miners from a PQ coinbase from step 1, and that stratum accepts PQ
 addresses and refuses malformed ones.
 
-The public fast testnet (seed `fastnet-seed.ycash.team`, explorer `fastnet-explorer.ycash.team`) supports PQ addresses
-and payments. It has no step heights; a testnet schedule for the steps has not been decided.
+The public fast testnet (explorer `fastnet-explorer.ycash.team`) supports PQ addresses and payments: PQREADY is active
+there from height 510,400. Join it with:
+
+```sh
+ycashd -testnet -testnetprofile=fast -addnode=fastnet-seed.ycash.team
+```
+
+It has no step heights; a testnet schedule for the steps has not been decided. Until it has a step 1 height, a PQ
+coinbase mined there must still be shielded before it is spent, like any other coinbase.
 
 ## Compatibility
 

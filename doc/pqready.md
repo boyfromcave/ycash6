@@ -192,6 +192,23 @@ an inactive-scheme output, in either order, is refused with `bad-cb-pq-scheme-in
 failure is a consensus failure of the block (DoS 100). Before step 1 none of the three applies: a
 coinbase may pay a PQ key-hash script of an inactive scheme, as it could since PQREADY.
 
+**Known differences in reject reason (both nodes refuse the block).** The order above holds among
+the three checks. Against the block's other rules, ycashd and koganyd can name different reasons:
+
+- A block whose coinbase breaks this rule and that also breaks a rule ycashd checks earlier: a
+  `CheckBlock` / `CheckTransaction` rule for any of its transactions (`bad-txns-inputs-duplicate`,
+  `bad-cb-length`, `bad-blk-sigops`, `bad-blk-length`, ...) or the coinbase's version and expiry
+  tests. ycashd names the earlier rule; koganyd names this one.
+- A coinbase with a wrong height in its scriptSig that also breaks this rule: koganyd names the
+  height rule (it needs the height to choose this rule); ycashd checks the height afterwards and
+  names this rule.
+- A coinbase with an Orchard bundle at step 2: ycashd names `bad-cb-pq-only-shielded-output`,
+  koganyd its Orchard decryption rule. Not reachable while no Ycash network activates NU5 (a v5
+  coinbase is refused earlier on both).
+
+From step 1, a coinbase with a Sapling output that does not decrypt and a breach of this rule gives
+`bad-cb-output-desc-invalid-ct` on both.
+
 **A transaction in a block at height `h` that spends a coinbase output** (on a network where
 coinbase must be shielded) and has a transparent output is refused with
 `bad-txns-coinbase-spend-has-transparent-outputs` unless, for every coinbase output it spends:
@@ -222,6 +239,13 @@ paid or not; for a payee table that does not decode in full each line may judge 
 (ycashd applies the test to the scripts it can read and refuses a truncated last one), and either way
 consensus refuses such a bundle later. kogany applies the same removal on its mempool's tip-change
 path.
+
+**Known difference in policy (mempool only).** Where the Falcon height is above step 1 (`F > A`; on
+no network today, where `F` is 0), a reorg across the Falcon height can make ycashd remove a bundle
+with an FN-DSA-512 payee that the final chain could still carry: ycashd applies the test after each
+disconnected block, at that step's next height, while koganyd checks its mempool once at the final
+tip and keeps the bundle. The two mempools differ until the bundle is sent again; no block is
+affected.
 
 ### What step 2 binds
 

@@ -1,7 +1,7 @@
 # Post-quantum payout addresses: a guide for mining software developers
 
-**Status:** Pre-release. Applies to the PQREADY upgrade in ycashd 6.25.0 (beta). Heights are not yet set on any
-public network; details may change before they are announced.
+**Status:** Pre-release. Applies to the PQREADY upgrade in ycashd 6.25.0 (beta). PQREADY has no height on mainnet,
+and step 1 and step 2 have no height on any public network; details may change before they are announced.
 
 This guide is for developers of stratum miners and of any software that builds a Ycash coinbase transaction.
 
@@ -17,10 +17,11 @@ the block reward.
 - **Step 1** starts the **grace period**. From step 1, a coinbase output paid to a PQ address can be spent to any
   address once it is mature, without being shielded first. A coinbase output is **mature** 100 blocks after it was
   mined. Coinbases that pay legacy addresses stay valid.
-- **Step 2** is a later height. From step 2, every coinbase output that carries value must pay a PQ address. Payouts
-  to `s1…` transparent addresses and to Sapling addresses are refused in the coinbase.
+- **Step 2** is a later height. From step 2, every coinbase output that carries value must pay a PQ address. Coinbase
+  outputs that pay legacy transparent addresses (`s1…` and `s3…`), Sapling addresses or the optional development fund
+  are refused.
 
-No height is set yet for PQREADY, step 1 or step 2 on any public network.
+PQREADY has no height on mainnet. Step 1 and step 2 have no height on any public network.
 
 ## What your software must do
 
@@ -67,14 +68,17 @@ As a stratum username with a worker name: `sqf2UdhNDw9wegXF2LBeiWyWQp84g4Bb4ojrg
 
 ## If your software creates addresses for users
 
-A built-in wallet that creates a legacy transparent key today must create a PQ key before step 2. Users must be able to
-restore that key in a Ycash wallet. Ask the Ycash developers before you build this. Until then, ask users to paste an
+A pool that pays miners in the coinbase cannot pay a legacy address from step 2; a pool that pays from its own wallet
+may still pay one. So a built-in wallet that creates a legacy transparent key today should create a PQ key before
+step 2 if its users mine at pools that pay in the coinbase. Users must be able to restore that key in a Ycash wallet.
+Ask the Ycash developers before you build this. Until then, ask users to paste an
 address made by a Ycash full-node wallet with `getnewaddress pq`. That call works once PQREADY is active.
 
 ## If your software mines a developer fee
 
-If your software sends part of its hashrate to a payout address of your own, that address must be a PQ address before
-step 2. From step 2 a pool cannot pay a legacy address in the coinbase.
+If your software sends part of its hashrate to a payout address of your own, make that a PQ address before step 2
+wherever the fee is mined at a pool that pays in the coinbase: from step 2 such a pool cannot pay a legacy address. A
+pool that pays from its own wallet may still pay one.
 
 ## Testing
 
