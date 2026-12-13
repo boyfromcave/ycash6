@@ -92,7 +92,9 @@ struct MinerAddressRefreshGate {
 
 /** RefreshMinerAddress for the built-in miner's loop: the address is resolved again only when the tip or the
  *  wallet's lock state has changed since the last call. A template the PQREADY coinbase rule refuses (a locked
- *  wallet at step 2) is retried every second; without the gate each retry reserved and returned a keypool key. */
+ *  wallet at step 2) is retried every second; without the gate each retry reserved and returned a keypool key.
+ *  A wallet fixed live without a restart (a seed or key added) is resolved again only on the next tip or lock-state
+ *  change, not at once: restart the node, as the refusal message says. */
 void RefreshMinerAddress(MinerAddress& minerAddr, const CBlockIndex* tip, const Consensus::Params& consensus,
                          MinerAddressRefreshGate& gate);
 

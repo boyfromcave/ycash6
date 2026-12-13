@@ -46,8 +46,8 @@
 
 #include <boost/thread.hpp>
 #include <boost/tuple/tuple.hpp>
-#ifdef ENABLE_MINING
 #include <atomic>
+#ifdef ENABLE_MINING
 #include <functional>
 #endif
 #include <mutex>
