@@ -2766,6 +2766,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     }
  #endif // !ENABLE_WALLET
 
+ #ifdef ENABLE_WALLET
+    // The built-in miner resolves its address again when the wallet is locked or unlocked (MinerAddressRefreshGate).
+    if (pwalletMain) pwalletMain->NotifyStatusChanged.connect([](CCryptoKeyStore*) { NotifyMinerWalletStatusChanged(); });
+ #endif // ENABLE_WALLET
+
     if (mapArgs.count("-mineraddress")) {
  #ifdef ENABLE_WALLET
         bool minerAddressInLocalWallet = false;
