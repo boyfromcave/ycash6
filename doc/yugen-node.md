@@ -1352,9 +1352,10 @@ byte-identical (`testdata/yellowback/PIN`, audit leg (c)) and replays it; the fi
   operation; for a Sapling address source this cannot happen: its notes cover its payments and change);
   `z_shieldcoinbase` into Sapling, from a transparent or a post-quantum address, and `z_mergetoaddress` into
   Sapling (at the call; a merge of Sapling notes alone into Sapling is allowed); `z_sendmany` from the Yugen
-  account to a Sapling address (at the call: its Sapling leg is a deposit); `yed_redeem`, `yed_claim`, the
-  vault release and sweep, and `yed_withdrawbond` with a Sapling `to` (`bad-address: to: Sapling
-  withdraw-only ...`, at the start of the build). Sapling to transparent, post-quantum or Yugen sends, with
+  account to a Sapling address (at the call: its Sapling leg is a deposit); `yed_redeem` (and its VOID
+  release), `yed_claim` and `yed_withdrawbond` with a Sapling `to` (`bad-address: to: Sapling withdraw-only
+  ...`, at the call, before any carrier or coin selection; `src/rpc/yellowbackwallet.cpp`, since
+  `src/yellowback` is shared byte for byte with ycash-dd). `yed_sweepcarriers` never pays Sapling. Sapling to transparent, post-quantum or Yugen sends, with
   Sapling change, are unchanged.
 - Change from `W`: a source that can hold transparent coins and Sapling notes together (a unified address or
   viewing key) sends its change to its transparent receiver instead of Sapling where the Sapling notes it
