@@ -931,6 +931,23 @@ struct ClaimExtras
 };
 
 /**
+ * Sapling withdraw-only (doc/yugen-node.md): from the height no transaction may add value to Sapling, and a
+ * vault spend or bond withdrawal paid to a Sapling `to` would (its inputs are transparent). Refused by name
+ * here, at the start of the build, before any proof, under the existing `bad-address` identifier (no new
+ * error identifier, doc/yellowback-rpc.md); a transparent `to` is unchanged.
+ */
+static void RefuseSaplingDestinationIfWithdrawOnly(int chainHeight, const AddressChoice& dest)
+{
+    const Consensus::Params& consensus = ::Params().GetConsensus();
+    if (dest.kind == AddressChoice::SAPLING && IsSaplingWithdrawOnlyActive(consensus, chainHeight + 1)) {
+        throw std::runtime_error(strprintf(
+            "bad-address: to: Sapling withdraw-only: from height %d no transaction may add value to the Sapling pool, so "
+            "this cannot pay the Sapling address %s (bad-txns-sapling-withdraw-only); give a transparent address as `to`",
+            consensus.nSaplingWithdrawOnlyHeight, dest.text));
+    }
+}
+
+/**
  * The shared body of BuildRedeem (ACTIVE and VOID), BuildClaim and BuildSweep: a vault spend of
  * `vault` with `burn` = the debt (REDEEM/CLAIM) or none (release/sweep), to `to`, with payload
  * refHeight `R` (the index tip for an owner-path spend, the carrier's R for a claim).
@@ -939,6 +956,7 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
                         const ClaimExtras* extras = nullptr)
 {
     const AddressChoice dest = ParseAddressChoice(to, "to");
+    RefuseSaplingDestinationIfWithdrawOnly(ctx.chainHeight, dest);
     const bool ownerPath = kind != BuiltKind::CLAIM;
     const bool withPayload = kind == BuiltKind::REDEEM || kind == BuiltKind::CLAIM;
 
@@ -1988,6 +2006,7 @@ BuiltTx BuildWithdrawBond(YellowbackWallet& yw, uint16_t seq, const std::string&
 {
     Context ctx(yw);
     const AddressChoice dest = ParseAddressChoice(to, "to");
+    RefuseSaplingDestinationIfWithdrawOnly(ctx.chainHeight, dest);
     std::optional<AttestorRecord> rec = ctx.st.GetAttestor(seq);
     if (!rec.has_value()) throw std::runtime_error(strprintf("attest-unknown-seq: no attestor with seq %u", (unsigned)seq));
     const CPubKey bond = rec->BondKey();

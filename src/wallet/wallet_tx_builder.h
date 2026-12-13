@@ -258,9 +258,12 @@ public:
 
     /**
      * Sapling withdraw-only (doc/yugen-node.md): where nextHeight is under the rule and these effects
-     * would add value to the Sapling pool (Sapling outputs, change included, above the Sapling notes
-     * spent), the refusal message naming the rule; nothing otherwise. ApproveAndBuild checks it before
-     * any proof is made, and the RPCs that prepare synchronously check it before queueing.
+     * would add value to the Sapling pool, the refusal message naming the rule; nothing otherwise. The
+     * amount added is the Sapling payments (a Sapling change output is among them: AddChangePayment)
+     * less the Sapling notes spent, which is exactly -valueBalanceSapling of the transaction built.
+     * From the height GetChangeAddress keeps change out of Sapling where the notes might not cover it,
+     * so change alone does not cause a refusal where transparent change is allowed. ApproveAndBuild
+     * checks it before any proof is made, and the RPCs that prepare synchronously check it before queueing.
      */
     std::optional<std::string> SaplingWithdrawOnlyRefusal(const Consensus::Params& consensus, int nextHeight) const;
 

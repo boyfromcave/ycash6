@@ -7447,7 +7447,19 @@ private:
         p.push_back(0);
         p.push_back(ValueFromAmount(YUGEN_SAPLING_HOP_FEE));
         p.push_back("AllowRevealedSenders");
-        const std::string opid = z_sendmany(p, false).get_str();
+        // The call may refuse the Sapling leg (Sapling withdraw-only, when the boundary passed while the withdrawal
+        // waited for its bundle; doc/yugen-node.md): the withdrawal is done either way, so say where the coins are.
+        std::string opid;
+        try {
+            opid = z_sendmany(p, false).get_str();
+        } catch (const UniValue& e) {
+            const UniValue& m = find_value(e, "message");
+            throw JSONRPCError(RPC_WALLET_ERROR, "Yugen -> Sapling: the withdrawal " + wtxid + " is done; the Sapling send was refused (" +
+                               (m.isStr() ? m.get_str() : e.write()) + "): the coins are at the wallet's own transparent address " + hop);
+        } catch (const std::exception& e) {
+            throw JSONRPCError(RPC_WALLET_ERROR, "Yugen -> Sapling: the withdrawal " + wtxid + " is done; the Sapling send was refused (" +
+                               std::string(e.what()) + "): the coins are at the wallet's own transparent address " + hop);
+        }
         // Run the Sapling operation here, not on the queue: this operation holds a queue worker
         // (-rpcasyncthreads defaults to 1), so waiting for the queue would never end.
         auto q = getAsyncRPCQueue();

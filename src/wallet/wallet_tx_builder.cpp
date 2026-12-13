@@ -351,7 +351,24 @@ WalletTxBuilder::GetChangeAddress(
     // Determine the account we're sending from.
     auto sendFromAccount = wallet.FindAccountForSelector(selector).value_or(ZCASH_LEGACY_ACCOUNT);
 
-    auto getAllowedChangePools = [&](const std::set<ReceiverType>& receiverTypes) {
+    // Sapling withdraw-only (doc/yugen-node.md): from the height, change is kept out of Sapling where the selected
+    // Sapling notes might not cover the Sapling payments and the change (the bound leaves out the fee, so it errs
+    // towards transparent change), and a transparent change pool is allowed: transparent change is always valid,
+    // Sapling change there could be a deposit. Only a source that can hold transparent coins and Sapling notes
+    // together reaches this (a unified address or viewing key); a Sapling address's change stays at that address
+    // (its notes cover it) and a transparent address's change is transparent.
+    bool steerChangeFromSapling = false;
+    {
+        AssertLockHeld(cs_main);
+        if (IsSaplingWithdrawOnlyActive(params.GetConsensus(), chainActive.Height() + 1)) {
+            CAmount pqTotal = 0;
+            for (const PQPayment& pq : resolvedPayments.GetPQPayments()) pqTotal += pq.amount;
+            const CAmount changeBound = spendable.Total() - resolvedPayments.Total() - pqTotal;
+            steerChangeFromSapling = spendable.GetSaplingTotal() < resolvedPayments.GetSaplingTotal() + changeBound;
+        }
+    }
+
+    auto getAllowedChangePools = [&](const std::set<ReceiverType>& receiverTypes, bool steer) {
         std::set<OutputPool> result{resolvedPayments.GetRecipientPools()};
         // We always allow shielded change when not sending from the legacy account.
         if (sendFromAccount != ZCASH_LEGACY_ACCOUNT) {
@@ -377,6 +394,9 @@ WalletTxBuilder::GetChangeAddress(
                     }
                     break;
             }
+        }
+        if (steer && result.count(OutputPool::Transparent) > 0) {
+            result.erase(OutputPool::Sapling);
         }
         return result;
     };
@@ -410,7 +430,7 @@ WalletTxBuilder::GetChangeAddress(
         }
         auto addr = wallet.GenerateChangeAddressForAccount(
                 sendFromAccount,
-                getAllowedChangePools(receiverTypes));
+                getAllowedChangePools(receiverTypes, false));
         if (addr.has_value()) {
             return {addr.value()};
         } else {
@@ -428,7 +448,7 @@ WalletTxBuilder::GetChangeAddress(
         } else {
             auto addr = wallet.GenerateChangeAddressForAccount(
                     sendFromAccount,
-                    getAllowedChangePools({ReceiverType::Sapling}));
+                    getAllowedChangePools({ReceiverType::Sapling}, false));
             assert(addr.has_value());
             return addr.value();
         }
@@ -437,7 +457,10 @@ WalletTxBuilder::GetChangeAddress(
     auto changeAddressForZUFVK = [&](
             const ZcashdUnifiedFullViewingKey& zufvk,
             const std::set<ReceiverType>& receiverTypes) {
-        auto addr = zufvk.GetChangeAddress(getAllowedChangePools(receiverTypes));
+        // Withdraw-only steering first; a key with no transparent part falls back to the usual pools (a Sapling
+        // change that is then refused by name, SaplingWithdrawOnlyRefusal).
+        auto addr = steerChangeFromSapling ? zufvk.GetChangeAddress(getAllowedChangePools(receiverTypes, true)) : std::nullopt;
+        if (!addr.has_value()) addr = zufvk.GetChangeAddress(getAllowedChangePools(receiverTypes, false));
         assert(addr.has_value());
         return addr.value();
     };
@@ -480,9 +503,11 @@ WalletTxBuilder::GetChangeAddress(
                     fvk.GetKnownReceiverTypes());
         },
         [&](const AccountZTXOPattern& acct) -> tl::expected<ChangeAddress, AddressResolutionError> {
+            // An account makes no transparent change (GenerateChangeAddressForAccount), so withdraw-only steering
+            // does not apply; accounts need NU5, which Ycash does not activate.
             return wallet.GenerateChangeAddressForAccount(
                     acct.GetAccountId(),
-                    getAllowedChangePools(acct.GetReceiverTypes()))
+                    getAllowedChangePools(acct.GetReceiverTypes(), false))
                 .map_error([](auto err) {
                     switch (err) {
                         case AccountChangeAddressFailure::DisjointReceivers:

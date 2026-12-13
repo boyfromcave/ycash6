@@ -993,10 +993,13 @@ void CTxMemPool::removeSaplingDeposits()
         }
     }
 
+    // Always logged (not under -debug=mempool): a wallet that sent one of these sees it unmined with no other notice.
     for (const CTransaction& tx : transactionsToRemove) {
         std::list<CTransaction> removed;
         remove(tx, removed, true);
-        LogPrint("mempool", "Removing Sapling deposit at the Sapling withdraw-only height, txid: %s\n", tx.GetHash().ToString());
+        if (removed.empty()) continue;   // already removed as a descendant of an earlier one
+        LogPrintf("Sapling withdraw-only: removed from the mempool a transaction that adds value to Sapling (txid %s, %u with its descendants); its coins return to the sender's wallet\n",
+                  tx.GetHash().ToString(), (unsigned)removed.size());
     }
 }
 
