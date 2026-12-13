@@ -1285,8 +1285,10 @@ A transaction with no Sapling spends and no Sapling outputs has vb(tx) = 0, beca
    with `-ibdskiptxverification` (off by default) and only for blocks at or below the last checkpoint during
    initial download; kogany's checkpoint verifier skips every transaction rule up to its checkpoint. So each
    line's checkpoints must stay below `W`: neither line may add a checkpoint at or above `W` unless the
-   other adds the same one. A consensus failure of the block (DoS 100); a mempool refusal is DoS 10
-   (a constricting rule).
+   other adds the same one. A consensus failure of the block (DoS 100). A mempool refusal scores
+   no peer (ycashd DoS 0, kogany a cooldown, never a ban): `W` has no branch ID and no protocol version, so a
+   peer whose tip is a block behind `W`, or a wallet resending a deposit it made below `W`, relays such a
+   transaction honestly. Peer scoring is not a consensus rule; the block verdict is the same on both lines.
 2. **Nothing else changes.** No new test on Sapling spends, Sprout (closed to deposits since Canopy,
    `bad-txns-vpub_old-nonzero`), Orchard (no NU5 on Ycash), transparent or post-quantum outputs, or Yugen
    transactions. Sapling to Yugen moves through a transparent or post-quantum hop, which is a withdrawal
