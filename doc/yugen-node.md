@@ -1329,6 +1329,20 @@ byte-identical (`testdata/yellowback/PIN`, audit leg (c); to be added on kogany)
 the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at start-up); the file changes only with the rule
 (`src/gtest/test_sapling_withdraw_only.cpp` writes it, and checks it in `SaplingWithdrawOnly.SharedVectors`).
 
+A second file, `src/test/data/sapling_withdraw_only_vectors_2.json` (format
+`ycash-sapling-withdraw-only-vectors-2`), adds the cases the first cannot hold, under a schedule rule 5 accepts
+(PQREADY and Vault at 10, Yugen at 16, step 1 at 12, step 2 and `W` at 20; the first file stays as it is): a
+coinbase with a Sapling output (refused from `W` with `bad-cb-pq-only-shielded-output` first, rule 4; kogany
+`CoinbaseHasShieldedOutputPqStep2`), a Yugen-group v4 transaction carrying a Sapling deposit
+(`bad-yugen-tx-shielded-parts` below `W`, this rule from `W` on both lines), a vault/YED transaction that also
+deposits into Sapling and one funded from Sapling with Sapling change, a value balance of -10000 with no Sapling
+spend or output (both parsers refuse it, so `bad-txns-valuebalance-nonzero` is not reached from the wire), and a
+value balance of exactly 0 with a Sapling output and no spend. Each check records the verdict with and without
+`W` and, where invalid, each line's first reason. ycashd replays it through `CheckTransactionWithoutProofVerification`
+and `ContextualCheckTransaction` (`SaplingWithdrawOnlyV2.SharedVectors`); kogany through its parse, the block
+verifier's coinbase rules, the transaction verifier's quick checks and the Yugen check, and through the
+transaction verifier service.
+
 ### This node
 
 - Consensus: `Consensus::Params::nSaplingWithdrawOnlyHeight` (`src/consensus/params.h`),
