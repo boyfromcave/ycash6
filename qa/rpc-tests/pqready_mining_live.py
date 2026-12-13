@@ -12,13 +12,20 @@ Regtest with -regtestshieldcoinbase, PQREADY at 5, step 1 at 10, step 2 at 20 (B
   node 0   a wallet, no -mineraddress: ONE generate call from height 0 to past B
   node 1   the same: a getblocktemplate long poll held while block B-1 arrives
   node 2   the same, with the built-in miner (-gen=1): on regtest it stops after one block (stock), so one
-           block per start, on both sides of B; its loop across B cannot be run here
+           block per start, on both sides of B; its loop through B without a pause cannot be run here
   node 3   a P2PKH -mineraddress, then a Sapling one: the refusal of getblocktemplate and generate at B, the
            start-up warning below B
-  node 4   an encrypted wallet, locked at B: refused by name; unlocked once, it mines on, locked again
+  node 4   an encrypted wallet, locked at B: refused by name (unlocking named first); the built-in miner
+           started then waits (one log line) and mines block B once the wallet is unlocked; locked again,
+           the node mines on to the same address
   node 5   step 1 at 130, step 2 at 131 (a grace period of one block), a post-quantum -mineraddress set
            long before step 1: paid from PQREADY, its reward shielded with z_shieldcoinbase before step 1
            and spent to a transparent address from it, and the node mines through both heights untouched
+  node 6   a post-quantum -mineraddress below PQREADY with the built-in miner (-gen=1): the start-up warning,
+           the miner waits, node 7's blocks bring the tip to PQREADY - 1 and node 6's miner mines block PQREADY
+  node 7   (the peer above, then) two getblocktemplate calls at once at B-1: one mining key, one log line
+  node 6   again with -disablewallet and the same -mineraddress: one generate call across B pays it; a P2PKH
+           -mineraddress is refused at start-up once the next block is under step 2
 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_mining_live.py --portseed=<n> --tmpdir=<dir>
 """
@@ -34,8 +41,9 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import CTransaction
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    PQREADY_BRANCH_ID, assert_equal, bitcoind_processes, bytes_to_hex_str, get_rpc_proxy, hex_str_to_bytes, nuparams,
-    rpc_url, start_node, wait_and_assert_operationid_status, wait_bitcoinds, z_sendmany_opid,
+    PQREADY_BRANCH_ID, assert_equal, assert_start_raises_init_error, bitcoind_processes, bytes_to_hex_str, connect_nodes,
+    get_rpc_proxy, hex_str_to_bytes, nuparams, p2p_port, rpc_url, start_node, wait_and_assert_operationid_status,
+    wait_bitcoinds, z_sendmany_opid,
 )
 from test_framework import pq
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
@@ -48,7 +56,7 @@ REFUSAL = 'pq-coinbase-miner-address'
 class PQReadyMiningLiveTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
-        self.num_nodes = 6
+        self.num_nodes = 8
         self.cache_behavior = 'clean'
 
     def node_args(self, extra=None, step1=STEP1, step2=STEP2):
@@ -86,6 +94,12 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         deadline = time.time() + timeout
         while node.getblockcount() < height:
             assert time.time() < deadline, 'height %d not reached (at %d)' % (height, node.getblockcount())
+            time.sleep(0.25)
+
+    def wait_for(self, predicate, what, timeout=120):
+        deadline = time.time() + timeout
+        while not predicate():
+            assert time.time() < deadline, 'timed out: %s' % what
             time.sleep(0.25)
 
     def confirmed(self, node, txid):
@@ -134,27 +148,32 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
 
     def long_poll(self):
         print('== node 1: a getblocktemplate long poll held across the last block before step 2')
-        node = self.start(1)
+        node = self.start(1, ['-debug=rpc'])
         node.generate(STEP2 - 2)
         template = node.getblocktemplate()
         assert_equal((template['height'], template['pqcoinbase']['step']), (STEP2 - 1, 1))
         result = {}
+        seen = len(self.log(1, 'ThreadRPCServer method=getblocktemplate'))
 
         def poll():
             try:
                 proxy = get_rpc_proxy(rpc_url(1), 1, timeout=120)
                 result['template'] = proxy.getblocktemplate({'longpollid': template['longpollid']})
+                result['answered'] = time.time()
             except Exception as e:           # noqa: the main thread reports it
                 result['error'] = e
 
         thread = threading.Thread(target=poll)
         thread.start()
-        time.sleep(2)
+        # the node has the long poll in hand (-debug=rpc logs each call as it arrives), and it is still waiting
+        self.wait_for(lambda: len(self.log(1, 'ThreadRPCServer method=getblocktemplate')) > seen, 'the long poll reached the node')
         assert thread.is_alive(), 'the long poll answered before the tip moved: %r' % result
+        moved = time.time()
         node.generate(1)                     # block B-1, P2PKH: the next block is under step 2
         thread.join(120)
         assert not thread.is_alive(), 'the long poll did not answer'
         assert 'error' not in result, 'the long poll that woke on block %d answered with an error: %s' % (STEP2 - 1, result.get('error'))
+        assert result['answered'] >= moved, 'the long poll answered before block %d was mined' % (STEP2 - 1)
         woke = result['template']
         assert_equal((woke['height'], woke['pqcoinbase']['step']), (STEP2, 2))
         cb = CTransaction()
@@ -237,17 +256,31 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         node.generate(1)
         assert_equal(node.getblockcount(), STEP2 - 1)
         self.refused(lambda: node.generate(1),
-                     (REFUSAL, 'this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)'),
+                     (REFUSAL, 'this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)',
+                      'If the wallet is locked, unlock it (`walletpassphrase`): mining resumes with no restart'),
                      'generate at %d, wallet locked' % STEP2)
         self.refused(lambda: node.getblocktemplate(), (REFUSAL,), 'getblocktemplate, the same')
+        # the built-in miner started now (setgenerate is not served on regtest: a restart with -gen=1; an encrypted
+        # wallet starts locked) waits on the refusal, logs it once, and mines once the wallet is unlocked
+        self.stop(node, 4)
+        node = self.start(4, flags + ['-gen=1', '-genproclimit=1'])
+        waiting = 'ZcashMiner: waiting: pq-coinbase-miner-address: from height %d' % STEP2
+        self.wait_for(lambda: len(self.log(4, waiting)) == 1, 'the built-in miner logs the refusal')
+        time.sleep(2.5)                       # two or more retries of the loop (one a second)
+        assert_equal(len(self.log(4, waiting)), 1)
+        assert_equal(node.getblockcount(), STEP2 - 1)
+        assert_equal(self.log(4, 'ZcashMiner runtime error'), [])
+        print('    the built-in miner waits at %d with the wallet locked (one log line)' % (STEP2 - 1))
         node.walletpassphrase('pqready', 600)
-        node.generate(1)
+        self.wait_height(node, STEP2)
+        self.wait_for(lambda: len(self.log(4, 'ZcashMiner: the mining address is accepted again')) == 1, 'the miner resumes')
         spk = self.coinbase_out(node, STEP2)
         assert pq.parse_pqpkh(hex_str_to_bytes(spk['hex'])), spk
-        node.walletlock()
+        self.stop(node, 4)
+        node = self.start(4, flags)              # locked again (an encrypted wallet starts locked)
         node.generate(2)
         assert_equal(self.coinbase_out(node, STEP2 + 2), spk)
-        print('    unlocked once, block %d pays %s; locked again, blocks %d and %d pay the same address' % (STEP2, spk['addresses'][0], STEP2 + 1, STEP2 + 2))
+        print('    unlocked once, the built-in miner mines block %d to %s; locked again, blocks %d and %d pay the same address' % (STEP2, spk['addresses'][0], STEP2 + 1, STEP2 + 2))
         self.stop(node, 4)
 
     def early_pq_miner_address(self):
@@ -304,6 +337,83 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         print('    ACCEPTED  z_sendmany from it to a transparent address from step 1: %s' % txid)
         self.stop(node, 5)
 
+    def early_pq_miner_address_built_in(self):
+        print('== node 6: a post-quantum -mineraddress below PQREADY (%d), the built-in miner waits; node 7 brings the tip up' % PQ_H)
+        node = self.start(6)
+        node.generate(PQ_H)                   # PQREADY active: the wallet makes the post-quantum key
+        slh = node.getnewaddress('pqslh')
+        slh_spk = node.validateaddress(slh)['scriptPubKey']
+        node.invalidateblock(node.getblockhash(1))     # back to the genesis block; the key stays in the wallet
+        assert_equal(node.getblockcount(), 0)
+        self.stop(node, 6)
+        node = self.start(6, ['-mineraddress=%s' % slh, '-gen=1', '-genproclimit=1'])
+        assert_equal(len(self.log(6, 'Warning: -mineraddress is a post-quantum address, which a coinbase pays from height %d' % PQ_H)), 1)
+        waiting = 'ZcashMiner: waiting: pq-coinbase-miner-address: the post-quantum -mineraddress is paid from height %d' % PQ_H
+        self.wait_for(lambda: len(self.log(6, waiting)) >= 1, 'the built-in miner waits below PQREADY')
+        assert_equal(node.getblockcount(), 0)
+        print('    the miner waits at tip 0: %s' % self.log(6, waiting)[0].split('waiting: ')[1].strip()[:150])
+        peer = self.start(7)
+        peer.generate(PQ_H - 1)
+        connect_nodes(node, 7)
+        self.wait_height(node, PQ_H)
+        assert_equal(self.coinbase_out(node, PQ_H)['hex'], slh_spk)
+        assert_equal(len(self.log(6, 'ZcashMiner: the mining address is accepted again')), 1)
+        assert_equal(self.log(6, 'ZcashMiner runtime error'), [])
+        print('    node 7 brought the tip to %d; node 6\'s built-in miner mined block %d to %s' % (PQ_H - 1, PQ_H, slh))
+        self.wait_height(peer, PQ_H)
+        self.stop(node, 6)
+        self.slh_of_node6 = slh
+        return peer
+
+    def concurrent_templates(self, node):
+        print('== node 7: two getblocktemplate calls at once at %d, the last block below step 2' % (STEP2 - 1))
+        node.generate(STEP2 - 1 - node.getblockcount())
+        assert_equal(node.getblockcount(), STEP2 - 1)
+        results = {}
+
+        def call(k):
+            try:
+                results[k] = get_rpc_proxy(rpc_url(7), 7, timeout=120).getblocktemplate()
+            except Exception as e:           # noqa: reported below
+                results[k] = e
+
+        threads = [threading.Thread(target=call, args=(k,)) for k in (0, 1)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(120)
+        scripts = []
+        for k in (0, 1):
+            assert not isinstance(results[k], Exception), results[k]
+            assert_equal((results[k]['height'], results[k]['pqcoinbase']['step']), (STEP2, 2))
+            cb = CTransaction()
+            cb.deserialize(BytesIO(hex_str_to_bytes(results[k]['coinbasetxn']['data'])))
+            scripts.append(bytes(cb.vout[0].scriptPubKey))
+        assert pq.parse_pqpkh(scripts[0]), bytes_to_hex_str(scripts[0])
+        assert_equal(scripts[0], scripts[1])
+        assert_equal(len(self.log(7, 'this wallet now mines to its new post-quantum address')), 1)
+        node.generate(1)
+        assert_equal(self.coinbase_out(node, STEP2)['hex'], bytes_to_hex_str(scripts[0]))
+        print('    both templates pay one new post-quantum address; one log line; block %d pays it' % STEP2)
+        self.stop(node, 7)
+
+    def no_wallet(self, peer, address):
+        print('== node 6 again, with -disablewallet: its post-quantum -mineraddress, one generate call across step 2')
+        flags = ['-disablewallet', '-minetolocalwallet=0']
+        node = self.start(6, flags + ['-mineraddress=%s' % address])
+        assert_equal(node.getblockcount(), PQ_H)
+        spk = node.validateaddress(address)['scriptPubKey']
+        node.generate(STEP2 + 2 - PQ_H)
+        for h in range(PQ_H, STEP2 + 3):
+            assert_equal(self.coinbase_out(node, h)['hex'], spk)
+        print('    blocks %d to %d in one call, across step 2, pay %s with no wallet loaded' % (PQ_H + 1, STEP2 + 2, address))
+        legacy = peer.getnewaddress()
+        self.stop(node, 6)
+        assert_start_raises_init_error(6, self.options.tmpdir, self.node_args(flags + ['-mineraddress=%s' % legacy]),
+                                       'from height %d a coinbase pays post-quantum addresses only' % STEP2)
+        bitcoind_processes.pop(6, None)
+        print('    refused   a P2PKH -mineraddress with no wallet at start-up, the next block under step 2')
+
     def run_test(self):
         self.one_generate_call()
         self.long_poll()
@@ -311,6 +421,9 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         self.legacy_miner_address()
         self.locked_wallet()
         self.early_pq_miner_address()
+        peer = self.early_pq_miner_address_built_in()
+        self.no_wallet(peer, self.slh_of_node6)
+        self.concurrent_templates(peer)
 
 
 if __name__ == '__main__':

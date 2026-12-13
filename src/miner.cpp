@@ -101,13 +101,17 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
     if (IsPQCoinbaseStep2Active(consensus, nHeight) && !pq) {
         // What to set, exactly. Without -mineraddress the wallet mines to a post-quantum address of its own from
         // step 2 (CWallet::GetAddressForMining), so that case is a wallet that could not make the key.
+        // A locked wallet is the common case and needs no restart: unlocking it is named first (review N-1).
+        const bool set = mapArgs.count("-mineraddress");
         return strprintf("from height %d a coinbase pays post-quantum addresses only (the post-quantum-only coinbase height, "
-                         "step 2), and %s. Make a post-quantum address with `getnewaddress pq` (or take one of "
+                         "step 2), and %s. %sMake a post-quantum address with `getnewaddress pq` (or take one of "
                          "another wallet), put mineraddress=<that address> in the configuration file (and "
                          "minetolocalwallet=0 if the address is not this wallet's) and restart the node",
                          consensus.nPQCoinbaseOnlyHeight,
-                         mapArgs.count("-mineraddress") ? "-mineraddress is not a post-quantum address"
-                                                        : "this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)");
+                         set ? "-mineraddress is not a post-quantum address"
+                             : "this node has no -mineraddress and its wallet could not make a post-quantum mining address (it is locked or has no seed)",
+                         set ? "" : "If the wallet is locked, unlock it (`walletpassphrase`): mining resumes with no restart, and the "
+                                    "address is kept when it is locked again. If it has no seed: ");
     }
     // A post-quantum address is paid from PQREADY (consensus has taken such a coinbase output since then;
     // before step 1 its reward is shielded like any coinbase), and only where its scheme is active at the
@@ -1167,6 +1171,7 @@ void static BitcoinMiner(const CChainParams& chainparams)
             throw std::runtime_error("No miner address available (mining requires a wallet or -mineraddress)");
         }
         auto minerAddress = maybeMinerAddress.value();
+        std::string lastRefusal;   // the PQREADY coinbase rule's refusal of the address, while it lasts
 
         while (true) {
             if (chainparams.MiningRequiresPeers()) {
@@ -1212,10 +1217,27 @@ void static BitcoinMiner(const CChainParams& chainparams)
             // The mining address is resolved again where the next block cannot pay the one in hand
             // (RefreshMinerAddress), under cs_main so that the template is built on the tip it was resolved for.
             unique_ptr<CBlockTemplate> pblocktemplate;
-            {
+            try {
                 LOCK(cs_main);
                 RefreshMinerAddress(minerAddress, chainActive.Height() + 1, chainparams.GetConsensus());
                 pblocktemplate.reset(BlockAssembler(chainparams).CreateNewBlock(minerAddress));
+            } catch (const std::runtime_error& e) {
+                // The PQREADY coinbase rule refuses this address at the next height (a wallet that is locked
+                // at step 2, a post-quantum -mineraddress below PQREADY or its scheme's height): the thread
+                // waits and tries again, so unlocking the wallet or reaching the height resumes mining with
+                // no restart. Logged once per change of the refusal. Any other error ends the thread as before.
+                const std::string what = e.what();
+                if (what.rfind("pq-coinbase-miner-address: ", 0) != 0) throw;
+                if (what != lastRefusal) {
+                    LogPrintf("ZcashMiner: waiting: %s\n", what);
+                    lastRefusal = what;
+                }
+                MilliSleep(1000);
+                continue;
+            }
+            if (!lastRefusal.empty()) {
+                LogPrintf("ZcashMiner: the mining address is accepted again; mining resumes\n");
+                lastRefusal.clear();
             }
             if (!pblocktemplate.get())
             {

@@ -7500,6 +7500,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, int nConfMine, int
  *  coin: IsPQCoinbaseStep2Active). */
 static bool CoinbaseMustBeShieldedNext()
 {
+    AssertLockHeld(cs_main);   // chainActive (its twin in wallet_tx_builder.cpp asserts it too)
     const Consensus::Params& consensus = Params().GetConsensus();
     return consensus.fCoinbaseMustBeShielded && !IsPQCoinbaseStep2Active(consensus, chainActive.Height() + 1);
 }
