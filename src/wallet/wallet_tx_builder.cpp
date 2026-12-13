@@ -1320,6 +1320,23 @@ bool TransactionEffects::InvolvesOrchard() const
     return spendable.GetOrchardTotal() > 0 || payments.HasOrchardRecipient();
 }
 
+std::string SaplingWithdrawOnlyMessage(const Consensus::Params& consensus, CAmount added)
+{
+    return strprintf(
+        "Sapling withdraw-only: from height %d no transaction may add value to the Sapling pool, and this one "
+        "would add %s (bad-txns-sapling-withdraw-only). Send to a transparent, post-quantum or Yugen address; "
+        "Sapling notes can still be spent, with Sapling change.",
+        consensus.nSaplingWithdrawOnlyHeight, FormatMoney(added));
+}
+
+std::optional<std::string> TransactionEffects::SaplingWithdrawOnlyRefusal(const Consensus::Params& consensus, int nextHeight) const
+{
+    if (!IsSaplingWithdrawOnlyActive(consensus, nextHeight)) return std::nullopt;
+    const CAmount added = payments.GetSaplingTotal() - spendable.GetSaplingTotal();
+    if (added <= 0) return std::nullopt;
+    return SaplingWithdrawOnlyMessage(consensus, added);
+}
+
 TransactionBuilderResult TransactionEffects::ApproveAndBuild(
         const CChainParams& params,
         const CWallet& wallet,
@@ -1338,6 +1355,11 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
     }
 
     int nextBlockHeight = chain.Height() + 1;
+
+    // Sapling withdraw-only: refused here, before any proof is made.
+    if (auto refusal = SaplingWithdrawOnlyRefusal(params.GetConsensus(), nextBlockHeight)) {
+        return TransactionBuilderResult(refusal.value());
+    }
 
     // Allow Orchard recipients by setting an Orchard anchor.
     std::optional<uint256> orchardAnchor;

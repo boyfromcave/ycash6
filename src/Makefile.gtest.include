@@ -44,6 +44,7 @@ ycash_gtest_SOURCES = \
 	gtest/test_random.cpp \
 	gtest/test_rpc.cpp \
 	gtest/test_sapling_note.cpp \
+	gtest/test_sapling_withdraw_only.cpp \
 	gtest/test_sighash.cpp \
 	gtest/test_timedata.cpp \
 	gtest/test_transaction.cpp \

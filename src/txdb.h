@@ -143,6 +143,10 @@ public:
     bool WritePQCoinbaseHeights(int step1Height, int step2Height, int falconHeight);
     /** false: no record. `falconHeight` is nullopt for a record of the two step heights only. */
     bool ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std::optional<int> &falconHeight) const;
+    // The Sapling-withdraw-only height as this block tree was validated under it (init.cpp, the same guard).
+    bool WriteSaplingWithdrawOnlyHeight(int height);
+    /** false: no record, `height` untouched. */
+    bool ReadSaplingWithdrawOnlyHeight(int &height) const;
     bool LoadBlockIndexGuts(
         std::function<CBlockIndex*(const uint256&)> insertBlockIndex,
         const CChainParams& chainParams);

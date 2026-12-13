@@ -890,6 +890,12 @@ bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight
     return IsPQCoinbaseStep1Active(params, nSpendHeight) && IsPQCoinbaseScript(script);
 }
 
+bool IsSaplingWithdrawOnlyActive(const Consensus::Params& params, int nHeight)
+{
+    return params.nSaplingWithdrawOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.nSaplingWithdrawOnlyHeight;
+}
+
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
     // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
@@ -1298,6 +1304,18 @@ bool ContextualCheckTransaction(
         // Rules that apply generally before Canopy. These were
         // previously noncontextual checks that became contextual
         // after Canopy activation.
+    }
+
+    // Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): from params.nSaplingWithdrawOnlyHeight
+    // no transaction adds value to the Sapling pool. The Sapling value balance (spends minus outputs)
+    // must not be negative; Sapling outputs the transaction's own Sapling spends cover (change, a
+    // Sapling-to-Sapling payment) stay valid. A coinbase has no Sapling output from step 2 already
+    // (bad-cb-pq-only-shielded-output), and this height is never below step 2's (init.cpp).
+    if (IsSaplingWithdrawOnlyActive(consensus, nHeight) && tx.GetValueBalanceSapling() < 0) {
+        return state.DoS(
+            dosLevelConstricting,
+            error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"),
+            REJECT_INVALID, "bad-txns-sapling-withdraw-only");
     }
 
     // Rules that apply to NU5 or later:
@@ -5198,6 +5216,11 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     // transactions via ContextualCheckTransaction.
     if (chainparams.GetConsensus().nTemporaryOrchardDisablingSoftForkHeight == pindexNew->nHeight + 1) {
         mempool.removeContainingOrchard();
+    }
+    // Sapling withdraw-only, likewise at its boundary: AcceptToMemoryPool refuses such transactions
+    // from the height on (ContextualCheckTransaction), and the template is not re-checked per transaction.
+    if (chainparams.GetConsensus().nSaplingWithdrawOnlyHeight == pindexNew->nHeight + 1) {
+        mempool.removeSaplingDeposits();
     }
 
     // Update chainActive & related variables.
