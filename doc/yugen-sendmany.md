@@ -18,6 +18,10 @@ Spec 0.5.2 (yugen-spec tag spec-0.5.2).
   (stock z_sendmany operation, policy AllowRevealedRecipients, its own fee), then deposits that one coin
   (no change output). One operation id; its result is the deposit txid.
 - A memo to a payment request is refused up front (§9.2), never dropped.
+- Sapling withdraw-only (doc/yugen-node.md): from the withdraw-only height `W` a Sapling source still pays a Yugen
+  address this way (its first transaction is a withdrawal from Sapling), and a send from the Yugen account to a
+  Sapling address ends: its second transaction would add value to Sapling, so the wallet refuses it at the call.
+  Send to a transparent, post-quantum or Yugen address instead.
 - Helpers, never linked into ycashd: `-yugenbuilder=<contrib/yugen-sendbuild>` builds the transfer
   (yewd-yugen's builder, yew 49fc04a) and runs `-yugenprover=<yewd-yugen>` as `prove a` / `prove b`
   child processes. `-yugenprovetimeout` (default 1,800 s).

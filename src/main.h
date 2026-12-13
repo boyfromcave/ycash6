@@ -570,6 +570,13 @@ bool IsPQCoinbaseStep2Active(const Consensus::Params& params, int nHeight);
 bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight, const CScript& script);
 
 /**
+ * Sapling withdraw-only (PQREADY plan PQ-D8, PQ-D13; doc/yugen-node.md): nHeight is at or above
+ * params.nSaplingWithdrawOnlyHeight. From it a transaction with a negative Sapling value balance is
+ * invalid (bad-txns-sapling-withdraw-only, ContextualCheckTransaction).
+ */
+bool IsSaplingWithdrawOnlyActive(const Consensus::Params& params, int nHeight);
+
+/**
  * BIP68 relative lock-time, height-based only (UPGRADE_VAULT, plan §15.2). Consensus
  * critical; callers apply it only at heights where UPGRADE_VAULT is active.
  *

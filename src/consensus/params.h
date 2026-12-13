@@ -272,6 +272,18 @@ struct Params {
     int nPQCoinbaseOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
     /**
+     * Sapling withdraw-only (PQREADY plan PQ-D8, PQ-D13; IsSaplingWithdrawOnlyActive;
+     * doc/yugen-node.md, "Sapling withdraw-only"): the height from which a transaction's Sapling
+     * value balance (valueBalanceSapling) must not be negative, so no transaction adds value to the
+     * Sapling pool; it may still spend Sapling notes and make Sapling outputs (change, transfers)
+     * that the spends cover. A height of its own in YUGEN's scope, not an upgrade: no branch ID, no
+     * epoch. Never below nPQCoinbaseOnlyHeight (step 2) nor UPGRADE_YUGEN's height, and never
+     * without step 2 (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every network until a
+     * release sets it. Regtest: -saplingwithdrawonlyheight=<h>.
+     */
+    int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
      * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,
      * PoolCap): entries (height, cap in zatoshi); the cap at a height is that of the last entry at or
      * below it, and the first entry (height 0) applies from Yugen's activation. A leaf deposit that

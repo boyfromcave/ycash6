@@ -2,8 +2,8 @@
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
 branch IDs below are proposed values. This note covers the slot and the gating split in this node.
-The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change at Yugen
-(withdraw-only) is not implemented here.
+The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change in Yugen's
+scope (withdraw-only, at a height of its own) is doc/yugen-node.md, "Sapling withdraw-only".
 
 ## Order
 
@@ -397,8 +397,8 @@ into a shielded pool, and Yugen refuses coinbase coins as deposit inputs (`src/y
 so that pool is Sapling. If Sapling stopped taking deposits before step 2, or on a network with no
 step 2 height, legacy transparent coinbase would have no valid spend until step 2. The schedule
 rule for that work, already the decided order: **Sapling's withdraw-only height is not below the
-step 2 height, and requires one.** No code here enforces it yet; the withdraw-only change adds the
-start-up refusal beside the ones above.
+step 2 height, and requires one.** The node refuses to start otherwise (doc/yugen-node.md, "Sapling
+withdraw-only", rule 5).
 
 **The wallet.** Before step 1 a post-quantum address's mature coinbase is shielded with
 `z_shieldcoinbase` from that address (or `z_sendmany` to shielded recipients with no change). From

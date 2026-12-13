@@ -1089,6 +1089,10 @@ public:
         consensus.nPQCoinbaseOnlyHeight = step2Height;
     }
 
+    void SetRegTestSaplingWithdrawOnlyHeight(int height) {
+        consensus.nSaplingWithdrawOnlyHeight = height;
+    }
+
     void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
         consensus.vYugenPoolCap = schedule;
     }
@@ -1305,6 +1309,11 @@ void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivation
 void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height)
 {
     regTestParams.SetRegTestPQCoinbaseHeights(step1Height, step2Height);
+}
+
+void UpdateRegtestSaplingWithdrawOnlyHeight(int height)
+{
+    regTestParams.SetRegTestSaplingWithdrawOnlyHeight(height);
 }
 
 bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)
