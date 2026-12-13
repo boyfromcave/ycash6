@@ -22,9 +22,9 @@ Vault (and so PQREADY and step 1) at 16, Yugen at 32, step 2 at 200 (-pqcoinbase
               whose bundle pays a post-quantum payee is rebuilt by hand around the same bundle with
               a P2PKH payee (the record run's script replaced) and connects
   across 200  node 1 alone takes a P2PKH-payee bundle while its next block is 199; node 0 mines
-              199 without it. With the next block at 200 the bundle is still in node 1's mempool:
-              getblocktemplate leaves it out, getcoinbasetemplatefor over it answers
-              pq-coinbase-record-run-not-pq, and block 200 is mined without it
+              199 without it. When block 199 connects on node 1 (the next block is 200) the bundle is
+              removed from its mempool, which frees its nullifiers: the corrected bundle over the
+              same transfers, with a post-quantum payee, is accepted and mined in block 200
   from 200    a bundle with a post-quantum payee is accepted and mined: every coinbase output of
               value pays a post-quantum script, the last one the payee; a bundle with a P2PKH payee
               is refused by the mempool (yugen-bundle-payee-not-pq); the hand-built block (the same
@@ -35,6 +35,7 @@ Vault (and so PQREADY and step 1) at 16, Yugen at 32, step 2 at 200 (-pqcoinbase
     ZCASHD=<ycashd> python qa/rpc-tests/yugen_pq_coinbase.py --portseed=<n> --tmpdir=<dir>
 """
 
+import os
 import struct
 from io import BytesIO
 
@@ -52,7 +53,6 @@ STEP2 = 200
 PQ_ARGS = list(ARGS) + ['-pqcoinbaseonlyheight=%d' % STEP2]
 NOT_PQ = 'bad-cb-pq-only-output-not-pq'
 PAYEE_NOT_PQ = 'yugen-bundle-payee-not-pq'
-RUN_NOT_PQ = 'pq-coinbase-record-run-not-pq'
 PAYEE_INACTIVE = 'yugen-bundle-payee-scheme-inactive'
 
 
@@ -89,6 +89,10 @@ class YugenPQCoinbaseTest(YugenBundleTest):
             self.nodes[i] = start_node(i, self.options.tmpdir,
                                        PQ_ARGS + ['-mineraddress=%s' % address] + (['-minetolocalwallet=0'] if i else []))
         connect_nodes_bi(self.nodes, 0, 1)
+
+    def log(self, i, needle):
+        with open(os.path.join(self.options.tmpdir, 'node%d' % i, 'regtest', 'debug.log'), encoding='utf-8', errors='replace') as f:
+            return [l for l in f if needle in l]
 
     def bundle(self, node, seed, payee_spk):
         b, pa, pb = self.make(node, 3, seed, payee_spk.hex())
@@ -195,27 +199,24 @@ class YugenPQCoinbaseTest(YugenBundleTest):
         assert_equal(n0.getblockcount(), STEP2 - 1)
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks(self.nodes)
-        assert x in n1.getrawmempool(), 'the bundle left node 1\'s mempool when block %d connected' % (STEP2 - 1)
+        assert x not in n1.getrawmempool(), 'the bundle stayed in node 1\'s mempool when block %d connected' % (STEP2 - 1)
         assert x not in n0.getrawmempool()
+        assert_equal(len(self.log(1, 'bundle %s has no valid block at height %d (%s): stale in the mempool' % (x, STEP2, PAYEE_NOT_PQ))), 1)
+        print('    removed   from node 1\'s mempool when block %d connected (the next block is %d): %s' % (STEP2 - 1, STEP2, PAYEE_NOT_PQ))
+        # its nullifiers are free: the corrected bundle over the same transfers (the same seed) is accepted and mined
+        tx_c, proofs_c = self.bundle(n1, 13, pq_payee)
+        c = n1.submitbundle({'tx': tx_c, 'proofs': proofs_c})['txid']
+        assert c in n1.getrawmempool()
         t = n1.getblocktemplate()
         assert_equal((t['height'], t['pqcoinbase']['step']), (STEP2, 2))
-        assert x not in [e['hash'] for e in t['transactions']], 'the template selected a bundle with a P2PKH payee at step 2'
-        print('    the template for block %d leaves the bundle out (it stays in the mempool)' % STEP2)
-        try:
-            n1.getcoinbasetemplatefor(miner_addr, {'previousblockhash': t['previousblockhash'], 'txids': [x]})
-            raise AssertionError('getcoinbasetemplatefor built a coinbase over a P2PKH-payee bundle at step 2')
-        except JSONRPCException as e:
-            assert RUN_NOT_PQ in e.error['message'], e.error['message']
-            print('    refused   getcoinbasetemplatefor over it: %s' % e.error['message'])
+        assert c in [e['hash'] for e in t['transactions']]
         h200 = n1.generate(1)[0]
         sync_blocks(self.nodes)
         assert_equal(n1.getblockcount(), STEP2)
-        assert_equal(len(n1.getblock(h200)['tx']), 1)
-        assert x in n1.getrawmempool()
-        print('    ACCEPTED  block %d, mined by node 1 without it' % STEP2)
-        # the same bundle offered to node 0 now is refused by policy
-        self.refused(n0, tx_x, proofs_x, PAYEE_NOT_PQ)
-        print('    refused   by node 0\'s mempool: %s' % PAYEE_NOT_PQ)
+        blk = n1.getblock(h200, 2)
+        assert_equal([e['txid'] for e in blk['tx']][1:], [c])
+        assert_equal(blk['tx'][0]['vout'][-1]['scriptPubKey']['hex'], pq_payee.hex())
+        print('    ACCEPTED  the corrected bundle over the same transfers, with a post-quantum payee, mined in block %d' % STEP2)
 
         print('== from step 2')
         tx_n, proofs_n = self.bundle(n0, 14, legacy_payee)

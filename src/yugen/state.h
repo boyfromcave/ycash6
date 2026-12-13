@@ -331,6 +331,10 @@ unsigned int TxRunSigOpsMax(const CTransaction& tx);
 // reads it) passes `pred`. The record run pays table entries only, so a bundle that passes adds only such
 // outputs to a coinbase. True for a transaction that is no bundle.
 bool TxRunScriptsAll(const CTransaction& tx, const std::function<bool(const CScript&)>& pred);
+// Mempool policy (the PQREADY coinbase rule): the reason a bundle's payee table has no valid block at
+// nextHeight ("yugen-bundle-payee-not-pq" from step 2, "yugen-bundle-payee-scheme-inactive" from step 1),
+// or "" when it has. Asked when a bundle enters the mempool and, through StaleInPool, after every tip change.
+std::string PayeePolicyRefusal(const CTransaction& tx, int nextHeight, const Consensus::Params& consensus);
 // Template policy: a Yugen transaction a template left out as the likely cause of a failed trial or
 // validity test is not selected again until the tip moves (TipChanged, DisconnectBlock). cs_main.
 void TemplateRefuse(const uint256& txid);
@@ -342,7 +346,9 @@ std::optional<std::string> BundleStatement(const CTransaction& tx, int h, const 
                                            const std::vector<std::vector<unsigned char>>* proofs = nullptr);
 
 // Review H-2: a pooled Yugen tx that the next block (nextHeight) cannot hold: an anchor out of the
-// window, an anchor at or above a disconnected height (disconnectedHeight >= 0), or a spent nullifier.
+// window, an anchor at or above a disconnected height (disconnectedHeight >= 0), or a spent nullifier;
+// or a bundle whose payee table PayeePolicyRefusal refuses at nextHeight (the tip crossed step 2, or a
+// reorg left a payee's scheme inactive), so that its nullifiers are freed for a corrected bundle.
 // `tip`: the block the pool is judged after, when chainActive is not there yet (the sweep in ConnectTip).
 bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight, const CChainParams& params,
                  const CBlockIndex* tip = nullptr);

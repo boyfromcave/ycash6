@@ -582,6 +582,21 @@ bool TxRunScriptsAll(const CTransaction& tx, const std::function<bool(const CScr
     return true;
 }
 
+std::string PayeePolicyRefusal(const CTransaction& tx, int nextHeight, const Consensus::Params& consensus)
+{
+    if (!tx.IsYugenBundle()) return "";
+    // The PQREADY coinbase rule, step 2 (policy, as N-D20): the record run is coinbase outputs, so a bundle with a
+    // payee script that is not post-quantum has no valid block from that height; no template selects it.
+    if (IsPQCoinbaseStep2Active(consensus, nextHeight) && !TxRunScriptsAll(tx, IsPQCoinbaseScript))
+        return "yugen-bundle-payee-not-pq";
+    // From step 1 the same for a payee script of a post-quantum scheme that is not active at nextHeight
+    // (bad-cb-pq-scheme-inactive refuses the coinbase that would pay it).
+    if (IsPQCoinbaseStep1Active(consensus, nextHeight) &&
+        !TxRunScriptsAll(tx, [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(consensus, nextHeight, s); }))
+        return "yugen-bundle-payee-scheme-inactive";
+    return "";
+}
+
 void TemplateRefuse(const uint256& txid) { g_templateRefused.put(txid, true); }
 bool TemplateRefused(const uint256& txid) { return g_templateRefused.get(txid) != nullptr; }
 
@@ -1907,15 +1922,12 @@ bool CheckMempoolTx(const CTransaction& tx, const CTxMemPool& pool, const CChain
         for (const auto& x : *p) pb += x.size();
         if (!FitsTemplateBudget(tx, pb)) return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-over-template-budget",
                                                     BodyCorruption::Possible);
-        // The PQREADY coinbase rule, step 2 (policy, as N-D20): the record run is coinbase outputs, so a bundle
-        // with a payee script that is not post-quantum has no valid block from that height; no template selects it.
-        if (tip && IsPQCoinbaseStep2Active(params.GetConsensus(), tip->nHeight + 1) && !TxRunScriptsAll(tx, IsPQCoinbaseScript))
-            return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-payee-not-pq");
-        // From step 1 the same for a payee script of a post-quantum scheme that is not active at the next height
-        // (bad-cb-pq-scheme-inactive refuses the coinbase that would pay it).
-        if (tip && IsPQCoinbaseStep1Active(params.GetConsensus(), tip->nHeight + 1) &&
-            !TxRunScriptsAll(tx, [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(params.GetConsensus(), tip->nHeight + 1, s); }))
-            return state.DoS(0, false, REJECT_INVALID, "yugen-bundle-payee-scheme-inactive");
+        // The PQREADY coinbase rule (policy, as N-D20): a bundle whose payee table has no valid block at the next
+        // height. After a tip change StaleInPool asks the same of the bundles already in the mempool.
+        if (tip) {
+            const std::string payee = PayeePolicyRefusal(tx, tip->nHeight + 1, params.GetConsensus());
+            if (!payee.empty()) return state.DoS(0, false, REJECT_INVALID, payee);
+        }
     }
     const uint256 key = RefusalKey(tx, tx.IsYugenBundle() ? &one.vYugenProofs[0].proofs : nullptr);
     // Only a peer's candidate is answered from the cache: the node's own transaction (sendrawtransaction,
@@ -1975,6 +1987,17 @@ bool StaleInPool(const CTransaction& tx, int nextHeight, int disconnectedHeight,
                  const CBlockIndex* tip)
 {
     if (!tx.IsYugen()) return false;
+    // The PQREADY coinbase rule (policy): a bundle accepted while its payee table had a valid block, which the
+    // next block can no longer pay (the tip crossed step 2; a reorg left a payee's scheme inactive). It would
+    // hold its nullifiers until it expires and refuse a corrected bundle over the same transfers
+    // (bad-yugen-nullifier-in-mempool); removed here, with its descendants, it frees them.
+    {
+        const std::string payee = PayeePolicyRefusal(tx, nextHeight, params.GetConsensus());
+        if (!payee.empty()) {
+            LogPrintf("yugen: bundle %s has no valid block at height %d (%s): stale in the mempool\n", tx.GetHash().ToString(), nextHeight, payee);
+            return true;
+        }
+    }
     const int act = ActivationHeight(params);
     // `tip`: the block just connected, while chainActive is still at its parent (ConnectTip's sweep): the
     // state after it, which is where the pool state stands; judging against the parent would undo the block
