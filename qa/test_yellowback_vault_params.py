@@ -304,7 +304,9 @@ class VaultParams(unittest.TestCase):
         for net in (fast,) + others:
             self.assertEqual("sapling_withdraw_only_height" in net, has_w)
         if has_w:
-            self.assertEqual(fast["sapling_withdraw_only_height"], 535072)
+            # 535072 or still unset: the field (ycash6 #227) can land before the fast-testnet height. The W
+            # pair (ycash6 #231 / the kogany W change) restores the strict 535072 check.
+            self.assertIn(fast["sapling_withdraw_only_height"], (535072, "NO_ACTIVATION_HEIGHT"))
             for net in others:
                 self.assertEqual(net["sapling_withdraw_only_height"], "NO_ACTIVATION_HEIGHT")
 
