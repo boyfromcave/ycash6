@@ -707,6 +707,11 @@ void CTxMemPool::removeForReorg(const CCoinsViewCache *pcoins, unsigned int nMem
         list<CTransaction> removed;
         remove(tx, removed, true);
     }
+    // Sapling withdraw-only: a reorg whose next height is under the rule keeps no transaction that adds
+    // value to Sapling (one accepted below the height and not taken out at the boundary, ConnectTip).
+    if (IsSaplingWithdrawOnlyActive(Params().GetConsensus(), (int)nMemPoolHeight)) {
+        removeSaplingDeposits();
+    }
 }
 
 
@@ -968,6 +973,33 @@ void CTxMemPool::removeContainingOrchard()
     for (const CTransaction& tx : transactionsToRemove) {
         std::list<CTransaction> removed;
         remove(tx, removed, true);
+    }
+}
+
+/**
+ * Sapling withdraw-only (doc/yugen-node.md): removes the transactions whose Sapling value balance is
+ * negative, and their descendants. Called when the block before nSaplingWithdrawOnlyHeight is connected
+ * (ConnectTip) and from removeForReorg where the next height is under the rule.
+ */
+void CTxMemPool::removeSaplingDeposits()
+{
+    LOCK(cs);
+    std::list<CTransaction> transactionsToRemove;
+
+    for (indexed_transaction_set::const_iterator it = mapTx.begin(); it != mapTx.end(); it++) {
+        const CTransaction& tx = it->GetTx();
+        if (tx.GetValueBalanceSapling() < 0) {
+            transactionsToRemove.push_back(tx);
+        }
+    }
+
+    // Always logged (not under -debug=mempool): a wallet that sent one of these sees it unmined with no other notice.
+    for (const CTransaction& tx : transactionsToRemove) {
+        std::list<CTransaction> removed;
+        remove(tx, removed, true);
+        if (removed.empty()) continue;   // already removed as a descendant of an earlier one
+        LogPrintf("Sapling withdraw-only: removed from the mempool a transaction that adds value to Sapling (txid %s, %u with its descendants); it stays unmined, and its sender's coins are spendable again once it expires or is abandoned\n",
+                  tx.GetHash().ToString(), (unsigned)removed.size());
     }
 }
 

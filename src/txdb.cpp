@@ -811,6 +811,14 @@ bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std
     return true;
 }
 
+bool CBlockTreeDB::WriteSaplingWithdrawOnlyHeight(int height) {
+    return Write(std::make_pair(DB_FLAG, std::string("saplingwithdrawonlyheight")), height, true);
+}
+
+bool CBlockTreeDB::ReadSaplingWithdrawOnlyHeight(int &height) const {
+    return Read(std::make_pair(DB_FLAG, std::string("saplingwithdrawonlyheight")), height);
+}
+
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {
     char ch;
     if (!Read(std::make_pair(DB_FLAG, name), ch))

@@ -1,4 +1,4 @@
-# Yellowback RPC contract (`yed_*`), rpcversion 11
+# Yellowback RPC contract (`yed_*`), rpcversion 14
 
 This file is the interface between the node (`ycash-dd`) and the wallet application
 (`yecwallet-dd`). Nothing else crosses that boundary. It is written *before* the code it
@@ -3151,7 +3151,7 @@ for a bad argument, `RPC_WALLET_ERROR` otherwise.
 
 | Identifier | Raised by | When (provocation) |
 |---|---|---|
-| `bad-address` | `yed_mint` (`from`), `yed_redeem`, `yed_claim` (`to`; a claim's must be transparent) | the address is not an `s1…`/`sm…` or `ys1…` address of this network (a `yb…` YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a `yed_getnewaddress` result as `from` |
+| `bad-address` | `yed_mint` (`from`), `yed_redeem`, `yed_claim`, `yed_withdrawbond` (`to`) | the address is not an `s1…`/`sm…` or `ys1…` address of this network (a `yb…` YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a `yed_getnewaddress` result as `from`; or (ycash6, Sapling withdraw-only, doc/yugen-node.md) `to` is a Sapling address and the next block is at or above the withdraw-only height (`bad-address: to: Sapling withdraw-only …`): give a transparent `to` |
 | `bad-mint-amount` | `yed_mint` | `cents` outside `[MIN_MINT, MAX_MINT]` |
 | `bad-xfer-amount` | `yed_send`, `yed_sendmany` | an amount outside `[MIN_OUTPUT, MAX_OUTPUT]` |
 | `insufficient-yec` | `yed_mint`, `yed_send`, `yed_sendmany`, `yed_claim` | the wallet (or the named `from` address) cannot cover collateral + fees from confirmed, unlocked outputs or notes (YED never pays the network fee): `yed_mint … <an empty s1… address>` |

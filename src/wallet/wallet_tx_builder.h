@@ -257,6 +257,17 @@ public:
     bool InvolvesOrchard() const;
 
     /**
+     * Sapling withdraw-only (doc/yugen-node.md): where nextHeight is under the rule and these effects
+     * would add value to the Sapling pool, the refusal message naming the rule; nothing otherwise. The
+     * amount added is the Sapling payments (a Sapling change output is among them: AddChangePayment)
+     * less the Sapling notes spent, which is exactly -valueBalanceSapling of the transaction built.
+     * From the height GetChangeAddress keeps change out of Sapling where the notes might not cover it,
+     * so change alone does not cause a refusal where transparent change is allowed. ApproveAndBuild
+     * checks it before any proof is made, and the RPCs that prepare synchronously check it before queueing.
+     */
+    std::optional<std::string> SaplingWithdrawOnlyRefusal(const Consensus::Params& consensus, int nextHeight) const;
+
+    /**
      * Builds the transaction. A post-quantum (TX_PQPKH) input is added unsigned and signed after Build() under the
      * vault flags of the next block, with no global lock held (SignPQBuilderInputs; beta2 D-2, D-6): the caller
      * must hold neither cs_main nor the wallet lock when the effects spend one.
@@ -267,6 +278,9 @@ public:
             const CChain& chain,
             const TransactionStrategy& strategy) const;
 };
+
+/** The refusal text of Sapling withdraw-only for a send that would put `added` into Sapling at nextHeight. */
+std::string SaplingWithdrawOnlyMessage(const Consensus::Params& consensus, CAmount added);
 
 enum class AddressResolutionError {
     //! Zcashd no longer supports sending to Sprout.

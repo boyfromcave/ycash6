@@ -261,6 +261,12 @@ void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivation
 void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height);
 
 /**
+ * Allows modifying the Sapling-withdraw-only height on regtest
+ * (Consensus::Params::nSaplingWithdrawOnlyHeight; init.cpp reads -saplingwithdrawonlyheight).
+ */
+void UpdateRegtestSaplingWithdrawOnlyHeight(int height);
+
+/**
  * Yugen's pool cap schedule (Consensus::Params::vYugenPoolCap) from -yugentestvaluecap's form
  * <zat>[,<height>:<zat>...]; false if malformed or not a well-formed schedule (yugen::CapScheduleValid).
  */

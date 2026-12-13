@@ -511,6 +511,7 @@ public:
                         std::list<CTransaction>& conflicts);
     void removeWithoutBranchId(uint32_t nMemPoolBranchId);
     void removeContainingOrchard();
+    void removeSaplingDeposits();
     void clear();
     void _clear(); // unlocked
     bool CompareDepthAndScore(const uint256& hasha, const uint256& hashb);

@@ -25,7 +25,8 @@ Regtest, PQREADY at 5.
   node 4   a datadir from the previous release (no record): only with PREV_YCASHD=<the previous ycashd> set,
            which builds a regtest chain with Vault (so PQREADY, so step 1) at 5; this ycashd refuses it with the
            no-record message, starts it with -reindex, and starts a fresh one of the previous release with no
-           step height and nothing recorded
+           step height and nothing recorded (CI's functional shard that runs this script fetches the
+           previous release's published ycashd for it: PREV_YCASHD_TAG in .github/workflows/yellowback-tests.yml)
 
     ZCASHD=<ycashd> python qa/rpc-tests/pqready_coinbase_heights.py --portseed=<n> --tmpdir=<dir>
 """

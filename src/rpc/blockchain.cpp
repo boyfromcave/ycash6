@@ -1704,6 +1704,10 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
             "        \"info\": \"xxxx\",        (string) additional information about upgrade\n"
             "     }, ...\n"
             "  },\n"
+            "  \"saplingWithdrawOnly\": {     (object, optional) Sapling withdraw-only; present only on a network that has the height\n"
+            "     \"height\": n,               (numeric) from this height no transaction may add value to the Sapling pool\n"
+            "     \"nextblock\": xx            (boolean) true if the next block is under the rule\n"
+            "  },\n"
             "  \"consensus\": {               (object) branch IDs of the current and upcoming consensus rules\n"
             "     \"chaintip\": \"xxxxxxxx\",   (string) branch ID used to validate the current chain tip\n"
             "     \"nextblock\": \"xxxxxxxx\"   (string) branch ID that the next block will be validated under\n"
@@ -1765,6 +1769,15 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
         NetworkUpgradeDescPushBack(upgrades, consensusParams, Consensus::UpgradeIndex(i), tip->nHeight);
     }
     obj.pushKV("upgrades", upgrades);
+
+    // Sapling withdraw-only (doc/yugen-node.md): a height, not an upgrade, so not under "upgrades". Absent on a
+    // network without one, so the object is unchanged there.
+    if (consensusParams.nSaplingWithdrawOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
+        UniValue wo(UniValue::VOBJ);
+        wo.pushKV("height", consensusParams.nSaplingWithdrawOnlyHeight);
+        wo.pushKV("nextblock", IsSaplingWithdrawOnlyActive(consensusParams, tip->nHeight + 1));
+        obj.pushKV("saplingWithdrawOnly", wo);
+    }
 
     UniValue consensus(UniValue::VOBJ);
     consensus.pushKV("chaintip", HexInt(CurrentEpochBranchId(tip->nHeight, consensusParams)));

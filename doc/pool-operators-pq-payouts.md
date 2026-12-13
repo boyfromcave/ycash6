@@ -20,6 +20,14 @@ addresses in two steps:
 - **Step 2** is a later height. From step 2, every coinbase output that carries value must pay a PQ address. Coinbase
   payouts to legacy transparent addresses and to Sapling addresses end.
 
+A third height, the **Sapling withdraw-only height** (`W`, never below step 2), ends deposits into Sapling: from `W`
+no transaction may add value to the Sapling pool (`bad-txns-sapling-withdraw-only`). For a pool this means miner
+payouts from the pool wallet go to transparent, post-quantum or Yugen addresses from `W`, not to Sapling (`ys1…`)
+addresses; the wallet refuses a payout to a Sapling address by name. Sapling notes the pool already holds can still be
+spent. `W` has no branch ID: it ships in a mandatory release well before the height, so upgrade before it (a node
+upgraded after its chain passed `W` asks for `-reindex`). `W` has no height on any network yet (doc/yugen-node.md,
+"Sapling withdraw-only").
+
 PQREADY has no height on mainnet. Step 1 and step 2 have no height on any public network. (The public fast testnet
 has PQREADY at height 510,400; see "Testing".)
 
