@@ -8690,14 +8690,14 @@ void static ProcessOrphanTx(const CChainParams& chainparams, std::set<uint256>& 
 
 /**
  * The minimum protocol version a peer must advertise at nHeight: the current epoch's nProtocolVersion, raised
- * to nPQCoinbaseOnlyProtocolVersion from nPQCoinbaseOnlyHeight on a network that sets one (pqready plan PQ-D26,
+ * to nPQCoinbaseProtocolVersion from nPQCoinbaseHeight (step 1) on a network that sets one (pqready plan PQ-D26,
  * RC-3: the fast testnet only). Every other network gets the epoch's version, exactly as before.
  */
 static int MinPeerProtoVersionAt(int nHeight, const Consensus::Params& params)
 {
     int nMin = params.vUpgrades[CurrentEpoch(nHeight, params)].nProtocolVersion;
-    if (params.nPQCoinbaseOnlyProtocolVersion > 0 && IsPQCoinbaseStep2Active(params, nHeight)) {
-        nMin = std::max(nMin, params.nPQCoinbaseOnlyProtocolVersion);
+    if (params.nPQCoinbaseProtocolVersion > 0 && IsPQCoinbaseStep1Active(params, nHeight)) {
+        nMin = std::max(nMin, params.nPQCoinbaseProtocolVersion);
     }
     return nMin;
 }

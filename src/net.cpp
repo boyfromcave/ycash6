@@ -459,9 +459,9 @@ void CNode::CloseSocketDisconnect()
 void CNode::PushVersion()
 {
     int nBestHeight = g_signals.GetHeight().get_value_or(0);
-    // pqready plan RC-3: a network with a PQ coinbase step 2 protocol version (the fast testnet only) advertises
+    // pqready plan RC-3: a network with a PQ coinbase protocol version (the fast testnet only) advertises
     // it; every other network advertises PROTOCOL_VERSION as before. Serialization still uses PROTOCOL_VERSION.
-    const int nAdvertisedVersion = std::max(PROTOCOL_VERSION, Params().GetConsensus().nPQCoinbaseOnlyProtocolVersion);
+    const int nAdvertisedVersion = std::max(PROTOCOL_VERSION, Params().GetConsensus().nPQCoinbaseProtocolVersion);
 
     int64_t nTime = GetTime();
     CAddress addrYou = (addr.IsRoutable() && !IsProxy(addr) ? addr : CAddress(CService("0.0.0.0",0)));

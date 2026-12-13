@@ -20,11 +20,12 @@
 //! Once Vault is the current epoch, a peer below 270200 is disconnected.
 static const int PROTOCOL_VERSION = 270200;
 
-//! 270300 = the protocol version of PQREADY coinbase step 2 (pqready plan PQ-D26, RC-3). Only a network
-//! that sets Consensus::Params::nPQCoinbaseOnlyProtocolVersion (the fast testnet) advertises it and, from its
-//! step 2 height, disconnects peers below it; every other network advertises PROTOCOL_VERSION as before.
+//! 270300 = the protocol version of the PQREADY coinbase rule (pqready plan PQ-D26, RC-3). Only a network
+//! that sets Consensus::Params::nPQCoinbaseProtocolVersion (the fast testnet) advertises it and, from its
+//! step 1 height, disconnects peers below it (so a node that cannot follow the rule drops off before a PQ
+//! coinbase spend could split it off); every other network advertises PROTOCOL_VERSION as before.
 //! Serialization still negotiates with PROTOCOL_VERSION: nothing above 270200 changes the wire format.
-static const int PQ_COINBASE_STEP2_PROTOCOL_VERSION = 270300;
+static const int PQ_COINBASE_PROTOCOL_VERSION = 270300;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
