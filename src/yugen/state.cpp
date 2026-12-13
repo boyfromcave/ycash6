@@ -597,6 +597,18 @@ std::string PayeePolicyRefusal(const CTransaction& tx, int nextHeight, const Con
     return "";
 }
 
+std::string RecordRunCoinbaseRefusal(const std::vector<std::pair<CAmount, CScript>>& run, int nHeight,
+                                     const Consensus::Params& consensus)
+{
+    if (IsPQCoinbaseStep2Active(consensus, nHeight))
+        for (const auto& r : run)
+            if (r.first != 0 && !IsPQCoinbaseScript(r.second)) return "pq-coinbase-record-run-not-pq";
+    if (IsPQCoinbaseStep1Active(consensus, nHeight))
+        for (const auto& r : run)
+            if (r.first != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, r.second)) return "pq-coinbase-record-run-scheme-inactive";
+    return "";
+}
+
 void TemplateRefuse(const uint256& txid) { g_templateRefused.put(txid, true); }
 bool TemplateRefused(const uint256& txid) { return g_templateRefused.get(txid) != nullptr; }
 
