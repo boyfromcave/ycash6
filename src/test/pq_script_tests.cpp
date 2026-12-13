@@ -1766,6 +1766,43 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
     }
 }
 
+BOOST_AUTO_TEST_CASE(pq_coinbase_record_run_refusal)
+{
+    // getcoinbasetemplatefor's refusal of a record run (yugen::RecordRunCoinbaseRefusal). Since the mempool sweeps a
+    // bundle whose payee table has no valid block at the next height (StaleInPool), no functional test can name one
+    // to the RPC; the reasons are checked here. PQREADY 10, step 1 at 12, step 2 at 20, Falcon from 15.
+    const CScript pqSlh = PQCoinbaseShape(OP_1), pqFalcon = PQCoinbaseShape(OP_2);
+    const CKey key = CKey::TestOnlyRandomKey(true);
+    const CScript p2pkh = GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()));
+    const std::string NOT_PQ = "pq-coinbase-record-run-not-pq", INACTIVE = "pq-coinbase-record-run-scheme-inactive";
+    Consensus::Params params = Params(CBaseChainParams::REGTEST).GetConsensus();
+    params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 10;
+    params.nPQCoinbaseHeight = 12;
+    params.nPQCoinbaseOnlyHeight = 20;
+    params.pqFalconHeight = 15;
+    const CAmount V = COIN;
+    using Run = std::vector<std::pair<CAmount, CScript>>;
+    for (int h : {9, 11, 12, 14, 15, 19, 20, 21}) {
+        // an empty run, and a post-quantum payee of an active scheme, are never refused
+        BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal({}, h, params), "");
+        BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, pqSlh}}, h, params), "");
+        // a P2PKH payee: refused from step 2 only
+        BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, pqSlh}, {V, p2pkh}}, h, params), h >= 20 ? NOT_PQ : "");
+        // an FN-DSA-512 payee below the Falcon height: refused from step 1 only
+        BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, pqFalcon}}, h, params), (h >= 12 && h < 15) ? INACTIVE : "");
+        // an entry of value zero is not examined
+        BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{0, p2pkh}, {0, pqFalcon}}, h, params), "");
+    }
+    // both in one run, in either order: not-pq is checked over the whole run first
+    params.pqFalconHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, pqFalcon}, {V, p2pkh}}, 20, params), NOT_PQ);
+    BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, p2pkh}, {V, pqFalcon}}, 20, params), NOT_PQ);
+    BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, pqFalcon}, {V, p2pkh}}, 19, params), INACTIVE);
+    // neither step height set: nothing is refused
+    params.nPQCoinbaseHeight = params.nPQCoinbaseOnlyHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    BOOST_CHECK_EQUAL(yugen::RecordRunCoinbaseRefusal(Run{{V, p2pkh}, {V, pqFalcon}}, 1000000, params), "");
+}
+
 BOOST_AUTO_TEST_CASE(pq_coinbase_run_scripts_all)
 {
     // yugen::TxRunScriptsAll, the template and mempool policy's walk of a bundle's payee table:
