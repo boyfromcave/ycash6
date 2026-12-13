@@ -1583,7 +1583,7 @@ BOOST_AUTO_TEST_CASE(vault_checksetsig_real_script)
     BOOST_REQUIRE(snap->IsReleased(s, hReleased));
 
     const uint32_t branch = VaultBranchId();
-    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ_FALCON;
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON;
     const unsigned int preVault = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY;
     const CAmount amount = 5 * COIN;
 
@@ -2446,10 +2446,12 @@ BOOST_AUTO_TEST_CASE(prune_floor)
 {
     Consensus::Params p = Params(CBaseChainParams::REGTEST).GetConsensus();
     const int K = MIN_BLOCKS_TO_KEEP;
+    p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
     p.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
     BOOST_CHECK_EQUAL(VaultPruneFloor(p), -1);
     BOOST_CHECK_EQUAL(LastPrunableHeight(100000, p), 100000 - K);
 
+    p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 5000;
     p.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 5000;
     BOOST_CHECK_EQUAL(VaultPruneFloor(p), 5000 - K);
     BOOST_CHECK_EQUAL(LastPrunableHeight(3000, p), 3000 - K);          // tip well below H_V: stock
@@ -2457,6 +2459,7 @@ BOOST_AUTO_TEST_CASE(prune_floor)
     BOOST_CHECK_EQUAL(LastPrunableHeight(5000, p), 5000 - 1 - K);
     BOOST_CHECK_EQUAL(LastPrunableHeight(1000000, p), 5000 - 1 - K);   // after activation: the floor
 
+    p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 200;
     p.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = 200;      // H_V within MIN_BLOCKS_TO_KEEP of genesis
     BOOST_CHECK_EQUAL(VaultPruneFloor(p), 0);
     BOOST_CHECK_EQUAL(LastPrunableHeight(100000, p), -1);               // nothing is prunable

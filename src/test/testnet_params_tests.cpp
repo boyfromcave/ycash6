@@ -639,6 +639,7 @@ BOOST_AUTO_TEST_CASE(shadow_branch_ids)
     Consensus::Params s = slow, l = legacy;
     s.vUpgrades[Consensus::UPGRADE_SHADOW].nActivationHeight = HS + 1;
     l.vUpgrades[Consensus::UPGRADE_SHADOW].nActivationHeight = HS + 1;
+    s.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = HS + 10080;
     s.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight = HS + 10080;
     const uint32_t canopy = NetworkUpgradeInfo[Consensus::UPGRADE_CANOPY].nBranchId;
     BOOST_CHECK_EQUAL(PrevEpochBranchId(SLOW_SHADOW_BRANCH_ID, s), canopy);

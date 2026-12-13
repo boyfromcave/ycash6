@@ -53,7 +53,7 @@ class WalletGetNewAddressTypeTest(BitcoinTestFramework):
         print('before the vault upgrade: a PQ type is refused in either position')
         assert n0.getblockcount() + 1 < ACTIVATION
         for args in (('pq',), ('pqslh',), ('', 'pq')):
-            assert_raises_rpc('vault upgrade', n0.getnewaddress, *args)
+            assert_raises_rpc('PQREADY upgrade', n0.getnewaddress, *args)
         n0.generate(ACTIVATION - n0.getblockcount())
 
         print('the type first, and the old "" + type shape')

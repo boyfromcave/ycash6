@@ -26,12 +26,17 @@ Falcon signatures come from the framework's optional Falcon signer (``pq.falcon_
 checks every signature. Without a C compiler the test prints SKIP and passes locally; CI refuses a
 SKIP (`rpc-tests.py --fail-on-skip`) and probes the signer before the shard (audit 04/F-1).
 
-    ZCASHD=<ycashd> ../.venv/bin/python -u qa/rpc-tests/vault_pq_reorg.py --srcdir=<src> --tmpdir=<dir> --portseed=<n>
+Falcon follows PQREADY, not Vault: ``--pqready-only`` runs the same test with PQREADY alone at the
+activation height and no Vault height (no vault database rule, no vault template run in the miner),
+where the eviction is the mempool recheck's alone.
+
+    ZCASHD=<ycashd> ../.venv/bin/python -u qa/rpc-tests/vault_pq_reorg.py --srcdir=<src> --tmpdir=<dir> --portseed=<n> [--pqready-only]
 """
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
+    PQREADY_BRANCH_ID,
     VAULT_BRANCH_ID,
     assert_equal,
     assert_start_raises_init_error,
@@ -44,7 +49,7 @@ from test_framework import pq
 from test_framework import vault as v
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS, wif_to_secret
 
-ACTIVATION = 115          # UPGRADE_VAULT
+ACTIVATION = 115          # UPGRADE_VAULT (and, implied, UPGRADE_PQREADY); with --pqready-only UPGRADE_PQREADY alone
 FALCON = 130              # -pqfalconheight (below regtest's first halving, 150)
 VALUE = 100000000
 FEE = 30000
@@ -68,11 +73,18 @@ class VaultPQReorgTest(BitcoinTestFramework):
         self.num_nodes = 1
         self.cache_behavior = 'clean'   # 6.20.0 harness: replaces setup_clean_chain
 
+    def add_options(self, parser):
+        parser.add_option('--pqready-only', dest='pqready_only', default=False, action='store_true',
+                          help='PQREADY alone at the activation height, no Vault height')
+
     def setup_network(self, split=False):
+        upgrade = PQREADY_BRANCH_ID if self.options.pqready_only else VAULT_BRANCH_ID
         self.nodes = start_nodes(1, self.options.tmpdir, extra_args=[
-            list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, ACTIVATION),
+            list(YCASH_UPGRADE_ARGS) + [nuparams(upgrade, ACTIVATION),
                                         '-pqfalconheight=%d' % FALCON, '-debug=vault']])
         self.is_network_split = False
+        active = sorted(k for k, u in self.nodes[0].getblockchaininfo()['upgrades'].items() if k in ('50515231', '6d5b7a31') and u['status'] != 'disabled')
+        assert_equal(active, ['50515231'] if self.options.pqready_only else ['50515231', '6d5b7a31'])
 
     def mempool(self):
         return set(self.node.getrawmempool())

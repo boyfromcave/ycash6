@@ -33,7 +33,7 @@ typedef std::vector<unsigned char> valtype;
 namespace {
 
 const uint32_t VAULT_BRANCH_ID = 0x6d5b7a31;
-const unsigned int VAULT_FLAGS = SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+const unsigned int VAULT_FLAGS = SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
 
 /** A set checker whose answers the test sets, recording what the interpreter passes it. */
 class MockSetChecker : public BaseSignatureChecker
@@ -138,7 +138,9 @@ BOOST_AUTO_TEST_CASE(vault_upgrade_info)
     BOOST_CHECK_EQUAL(std::string(NetworkUpgradeInfo[Consensus::UPGRADE_VAULT].strName), "Vault");
     // 6.20.0: after NU6.2 and the testnet shadow fork's upgrade (docs/plans/yellowback-testnet-shadow-fork-plan.md)
     BOOST_CHECK(Consensus::UPGRADE_SHADOW == Consensus::UPGRADE_NU6_2 + 1);
-    BOOST_CHECK(Consensus::UPGRADE_VAULT == Consensus::UPGRADE_SHADOW + 1);
+    // PQREADY, the post-quantum signatures' own upgrade, sits between them.
+    BOOST_CHECK(Consensus::UPGRADE_PQREADY == Consensus::UPGRADE_SHADOW + 1);
+    BOOST_CHECK(Consensus::UPGRADE_VAULT == Consensus::UPGRADE_PQREADY + 1);
     // Yugen clone: UPGRADE_YUGEN sits between Vault and ZFUTURE.
     BOOST_CHECK(Consensus::UPGRADE_YUGEN == Consensus::UPGRADE_VAULT + 1);
     BOOST_CHECK(Consensus::UPGRADE_ZFUTURE == Consensus::UPGRADE_YUGEN + 1);
@@ -176,6 +178,7 @@ BOOST_AUTO_TEST_CASE(vault_upgrade_regtest_activation)
     // them without Ycash, Blossom, Heartwood, Canopy or NU5.
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, 1);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, 1);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, 10);
     const Consensus::Params& params = Params().GetConsensus();
 
@@ -202,7 +205,7 @@ BOOST_AUTO_TEST_CASE(vault_upgrade_regtest_activation)
 
     for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_YCASH,
                      Consensus::UPGRADE_BLOSSOM, Consensus::UPGRADE_HEARTWOOD, Consensus::UPGRADE_CANOPY,
-                     Consensus::UPGRADE_VAULT}) {
+                     Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT}) {
         UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     }
     SelectParams(CBaseChainParams::MAIN);
@@ -406,6 +409,18 @@ BOOST_AUTO_TEST_CASE(vault_opcodes_without_flag)
                                flags, checker, &stack), SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(stack.size(), 1U);
     }
+    // SCRIPT_VERIFY_PQ (UPGRADE_PQREADY) admits OP_CHECKPQSIG only: at a PQREADY-only height both set opcodes
+    // are still bad opcodes, and OP_CHECKSEQUENCEVERIFY is still OP_NOP3.
+    for (unsigned int flags : {(unsigned int)SCRIPT_VERIFY_PQ, (unsigned int)(SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON),
+                               (unsigned int)(STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON)}) {
+        BOOST_CHECK_EQUAL(Eval(CScript() << GoodSig(1) << setId << OP_1 << OP_CHECKSETSIG, flags, checker), SCRIPT_ERR_BAD_OPCODE);
+        BOOST_CHECK_EQUAL(Eval(CScript() << setId << OP_CHECKSETDORMANT, flags, checker), SCRIPT_ERR_BAD_OPCODE);
+    }
+    {
+        std::vector<valtype> stack;
+        BOOST_CHECK_EQUAL(Eval(CScript() << OP_1 << OP_CHECKSEQUENCEVERIFY, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON, checker, &stack), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(stack.size(), 1U);
+    }
     // 0xbb-0xbf stay BAD_OPCODE with the flag.
     for (int op = 0xba; op <= 0xbf; op++) {
         BOOST_CHECK_EQUAL(Eval(CScript() << (opcodetype)op, SCRIPT_VERIFY_VAULT, checker), SCRIPT_ERR_BAD_OPCODE);
@@ -417,7 +432,7 @@ BOOST_AUTO_TEST_CASE(vault_opcodes_without_flag)
     // T-4 (01/T-4): the same parity on the scriptSig side, through VerifyScript(scriptSig, scriptPubKey). The
     // checker accepts everything, so only the opcode gate and the stack decide. No flag set accepts a scriptSig that
     // executes 0xc0 / 0xc1 / 0xc2 by itself: before the upgrade each is BAD_OPCODE where it executes (bare or with
-    // the operands that would satisfy it) and skipped where it does not; with SCRIPT_VERIFY_VAULT the bare opcode
+    // the operands that would satisfy it) and skipped where it does not; with SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ the bare opcode
     // fails on the empty stack. A scriptSig that supplies the operands is refused by the push-only rules, not by the
     // opcode: SCRIPT_VERIFY_SIGPUSHONLY (policy: IsStandardTx's scriptsig-not-pushonly), the P2SH push-only rule
     // (consensus for a P2SH output), and for a template input S-1
@@ -461,14 +476,14 @@ BOOST_AUTO_TEST_CASE(vault_opcodes_without_flag)
             BOOST_CHECK(!VerifyScript(full, spkTrue, flags | SCRIPT_VERIFY_SIGPUSHONLY, accept, VAULT_BRANCH_ID, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_SIG_PUSHONLY);
             // after the upgrade: the bare opcode has nothing to pop
-            BOOST_CHECK(!VerifyScript(bare, spkTrue, flags | SCRIPT_VERIFY_VAULT, accept, VAULT_BRANCH_ID, &err));
+            BOOST_CHECK(!VerifyScript(bare, spkTrue, flags | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ, accept, VAULT_BRANCH_ID, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_INVALID_STACK_OPERATION);
             // after the upgrade with operands: refused as a non-push scriptSig (SIGPUSHONLY) ...
-            BOOST_CHECK(!VerifyScript(full, spkTrue, flags | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_SIGPUSHONLY, accept, VAULT_BRANCH_ID, &err));
+            BOOST_CHECK(!VerifyScript(full, spkTrue, flags | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_SIGPUSHONLY, accept, VAULT_BRANCH_ID, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_SIG_PUSHONLY);
             // ... and, spending a P2SH output, by consensus (the P2SH scriptSig is push-only)
             BOOST_CHECK(!VerifyScript(CScript(full) << valtype(redeem.begin(), redeem.end()), spkP2SH,
-                                      flags | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_VAULT, accept, VAULT_BRANCH_ID, &err));
+                                      flags | SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ, accept, VAULT_BRANCH_ID, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_SIG_PUSHONLY);
         }
     }

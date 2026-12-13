@@ -255,6 +255,7 @@ BOOST_AUTO_TEST_CASE(DoS_pq_sized_orphans)
     const CTransaction slhTx(slh);
 
     for (int activation : {(int)Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT, chainActive.Height() + 1}) {
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, activation);
         UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, activation);
         BOOST_CHECK(AddOrphanTx(slhTx, 1));
         BOOST_CHECK(AddOrphanTx(SizedOrphan(99999), 1));
@@ -265,6 +266,7 @@ BOOST_AUTO_TEST_CASE(DoS_pq_sized_orphans)
         LimitOrphanTxSize(0);
     }
     BOOST_CHECK(mapOrphanTransactionsByPrev.empty());
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     SelectParams(CBaseChainParams::MAIN);
 }

@@ -1170,8 +1170,10 @@ std::optional<Bundle> YellowbackIndex::BuildBundle(int refHeight, const std::vec
 
 int PQFalconHeightOf(const Consensus::Params& consensus)
 {
-    // ::IsPQFalconActive(consensus, h) = UPGRADE_VAULT active at h && h >= pqFalconHeight (review A m-3): the
-    // mirror is the later of the two heights, -1 when either never activates.
+    // ::IsPQFalconActive(consensus, h) = UPGRADE_PQREADY active at h && h >= pqFalconHeight (review A m-3). The
+    // module acts from UPGRADE_VAULT, which requires PQREADY at or below its height, so the mirror is the later
+    // of the Vault and Falcon heights: equal to the consensus test from the Vault height on, the later
+    // (stricter) one below it; -1 when either never activates.
     const int vault = consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight;
     const int falcon = consensus.pqFalconHeight;
     if (vault == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT || vault < 0) return -1;

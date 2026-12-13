@@ -75,6 +75,19 @@ class TomlGeneratorTest(unittest.TestCase):
             del os.environ['KOGANY_LIVE']
         self.assertEqual(cfg['network']['network']['params']['activation_heights']['Vault'], 103)
 
+    def test_pqready_height_is_a_key_below_vault(self):
+        # doc/pqready.md: -nuparams=50515231:<h>; kogany's key is PQReady, ordered before Vault
+        cfg, _ = kg.koganyd_config(START + ['-nuparams=6d5b7a31:103', '-nuparams=50515231:93'], 0, [1], '/tmp/k')
+        h = cfg['network']['network']['params']['activation_heights']
+        self.assertEqual([(k, h[k]) for k in h if k in ('PQReady', 'Vault')], [('PQReady', 93), ('Vault', 103)])
+        self.assertNotIn('miner_address', cfg['mining'])
+        os.environ['KOGANY_MINER_ADDRESS'] = 'smXYZ'
+        try:
+            cfg, _ = kg.koganyd_config(START, 0, [1], '/tmp/k')
+        finally:
+            del os.environ['KOGANY_MINER_ADDRESS']
+        self.assertEqual(cfg['mining'], {'internal_miner': False, 'miner_address': 'smXYZ'})
+
     def test_pending_yellowback_flags_are_notes(self):
         _cfg, notes, t = self.gen(['-yellowbackattestorset=' + SETID, '-yellowbacksigmaref=0',
                                    '-yellowbackpayoutaddress=tmXYZ', '-mocktime=1700000000', '-exportdir=/x'])

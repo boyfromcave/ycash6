@@ -24,7 +24,7 @@ on:
   # Pushes scan the integration lines only; a PR branch is scanned once, by its pull_request run.
   # Docs-only changes carry no code to scan. The schedule is weekly: pushes already scan every change.
   push:
-    branches: ['upgrade/yugen', 'upgrade/vault']
+    branches: ['upgrade/yugen', 'upgrade/vault', 'upgrade/pqready']
     paths-ignore: ['doc/**', '**.md', 'COPYING', 'INSTALL']
   pull_request:
     paths-ignore: ['doc/**', '**.md', 'COPYING', 'INSTALL']

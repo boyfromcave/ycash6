@@ -46,6 +46,15 @@ static const uint32_t SLOW_SHADOW_BRANCH_ID = 0x57a24d5d;     // testnet-yb-slow
 static const uint32_t SLOW_VAULT_BRANCH_ID = 0xe1f1cc08;      // testnet-yb-slow, UPGRADE_VAULT
 static const uint32_t LEGACY_SHADOW_BRANCH_ID = 0x35706728;   // testnet-legacy, UPGRADE_SHADOW
 
+/**
+ * UPGRADE_PQREADY's branch IDs. PROPOSED values, each behind this one constant: ASCII "PQR1" for
+ * mainnet, testnet-yb-fast and regtest, and testnet-yb-slow's own (a random value, as its shadow and
+ * Vault IDs are). Checked against the same list as the IDs above, and against Yugen's and the three
+ * above. librustzcash6's BranchId knows both (PqReady, SlowPqReady).
+ */
+static const uint32_t PQREADY_BRANCH_ID = 0x50515231;
+static const uint32_t SLOW_PQREADY_BRANCH_ID = 0xca64035f;    // testnet-yb-slow, UPGRADE_PQREADY
+
 // Consensus branch id to identify pre-overwinter (Sprout) consensus rules.
 extern const uint32_t SPROUT_BRANCH_ID;
 

@@ -153,7 +153,7 @@ class WalletPQAddressTest(BitcoinTestFramework):
 
         print('before the vault upgrade: no PQ address')
         assert n0.getblockcount() + 1 < ACTIVATION
-        assert_raises_rpc('vault upgrade', n0.getnewaddress, '', 'pq')
+        assert_raises_rpc('PQREADY upgrade', n0.getnewaddress, '', 'pq')
         self.mine(ACTIVATION - n0.getblockcount())
 
         print('help: the address RPCs are supported on Ycash; the unified-account RPCs need NU5 (beta2 item 9)')

@@ -77,6 +77,8 @@ SANITIZER_SCRIPTS=$(wfenv SANITIZER_SCRIPTS)
 NIGHTLY_SCRIPTS=$(wfenv NIGHTLY_SCRIPTS)
 STOCK_BASELINE=$(wfenv STOCK_BASELINE)
 STOCK_BASELINE_MINEBLOCK=$(wfenv STOCK_BASELINE_MINEBLOCK)
+YELLOWBACK_PQREADY_GAP1=$(wfenv YELLOWBACK_PQREADY_GAP1)
+YELLOWBACK_PQREADY_ONLY=$(wfenv YELLOWBACK_PQREADY_ONLY)
 
 rc=0
 leg() {   # leg <name> <function>: runs it unless --only/--skip leave it out; a failure sets rc
@@ -176,6 +178,7 @@ yugen_wallet_encrypted # as yugen_wallet
 yugen_wallet_rescan    # as yugen_wallet
 spend_matrix           # as yugen_wallet; four parts of up to 30 minutes each (qa/yugen/run-spend-matrix.sh)
 kogany_pruned_edge     # by hand only: needs a pruned koganyd (KOGANY_PRUNED=1); kogany pruning assessment KP-2
+pqready_mixed          # by hand only: needs a koganyd with the PQREADY slot (KOGANY_BIN), which the mixed tier's pin (KOGANY_COMMIT) does not have yet; doc/pqready.md "Tests"
 EOF_EXCLUDE
 )
 
@@ -243,6 +246,12 @@ leg_registration() {
     esac
   done
   grep -qF "'$STOCK_BASELINE_MINEBLOCK'" qa/pull-tester/rpc-tests.py || { echo "$STOCK_BASELINE_MINEBLOCK is not in qa/pull-tester/rpc-tests.py"; return 1; }
+  # The PQREADY entries that take a flag: named by the workflow, registered verbatim, and run by a shard.
+  for x in "$YELLOWBACK_PQREADY_GAP1" "$YELLOWBACK_PQREADY_ONLY"; do
+    [ -n "$x" ] || { echo "could not read YELLOWBACK_PQREADY_GAP1 / YELLOWBACK_PQREADY_ONLY from $wf"; return 1; }
+    grep -qF "'$x'" qa/pull-tester/rpc-tests.py || { echo "$x is not in qa/pull-tester/rpc-tests.py"; return 1; }
+  done
+  grep -qF 'sel+=("$YELLOWBACK_PQREADY_GAP1" "$YELLOWBACK_PQREADY_ONLY")' "$wf" || { echo "no functional shard of $wf runs YELLOWBACK_PQREADY_GAP1 and YELLOWBACK_PQREADY_ONLY"; return 1; }
   # Every YELLOWBACK_SCRIPTS entry has its rows in the mixed shard manifest (a group or excluded; the
   # sidecar and pair rows the rig needs): the manifest's own check.
   py qa/kogany_mixed_shards.py check

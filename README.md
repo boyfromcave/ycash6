@@ -148,6 +148,9 @@ walk (section 6) and the post-quantum regimes (section 8).
   `-pqfalconheight=<h>`) activates Falcon, and YED also needs `-yellowbackattestorset=<setid>`,
   the txid of its signer set's `SET_CREATE`. They go on top of the `-nuparams` for Ycash's earlier
   upgrades (`yellowback_node_args` in `qa/rpc-tests/test_framework/yellowback_util.py`).
+- **PQREADY:** on `upgrade/pqready` the post-quantum signatures are an upgrade slot of their own,
+  directly before Vault (`-nuparams=50515231:<height>`; a Vault height alone implies it at the same
+  height on regtest). See [doc/pqready.md](doc/pqready.md).
 - **The fork delta:** `git diff ycash6-legacy...upgrade/vault` (`ycash6-legacy` is
   ycashd 6.20.0 as published).
 

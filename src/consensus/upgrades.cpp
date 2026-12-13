@@ -93,6 +93,12 @@ const struct NUInfo NetworkUpgradeInfo[Consensus::MAX_NETWORK_UPGRADES] = {
         .strInfo = "Ycash testnet shadow fork of mainnet (testnet-yb-slow, testnet-legacy)",
     },
     {
+        // No Equihash override: the epoch inherits (192, 7), as Vault's does.
+        .nBranchId = PQREADY_BRANCH_ID,
+        .strName = "PQReady",
+        .strInfo = "Ycash post-quantum transparent signatures and addresses",
+    },
+    {
         // No Equihash override: the epoch inherits (192, 7) from the Ycash entry,
         // the same parameters as the epoch before it (plan §15.1).
         .nBranchId = 0x6d5b7a31,
@@ -168,9 +174,15 @@ uint32_t PrevEpochBranchId(uint32_t currentBranchId, const Consensus::Params& pa
             // network): its previous epoch is the highest upgrade below it that has an
             // activation height, so a signature under that epoch's branch ID is diagnosed as
             // "old-consensus-branch-id" (plan §15.1). The testnet shadow upgrade sits after
-            // NU6.2 too, and Vault after it, so both walk back the same way.
-            if (idx == Consensus::UPGRADE_VAULT || idx == Consensus::UPGRADE_SHADOW) {
+            // NU6.2 too, and Vault after it, so both walk back the same way. So does PQREADY,
+            // between them. Where PQREADY shares Vault's height it names no epoch (CurrentEpoch
+            // is Vault's from that block), so Vault's walk passes over it.
+            if (idx == Consensus::UPGRADE_VAULT || idx == Consensus::UPGRADE_SHADOW || idx == Consensus::UPGRADE_PQREADY) {
                 for (int prev = idx - 1; prev > Consensus::BASE_SPROUT; prev--) {
+                    if (idx == Consensus::UPGRADE_VAULT && prev == Consensus::UPGRADE_PQREADY &&
+                        params.vUpgrades[prev].nActivationHeight == params.vUpgrades[idx].nActivationHeight) {
+                        continue;
+                    }
                     if (params.vUpgrades[prev].nActivationHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) {
                         return NetworkBranchId(Consensus::UpgradeIndex(prev), params);
                     }

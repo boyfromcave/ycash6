@@ -236,11 +236,11 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
         h_vault = n0.getblockhash(ACTIVATION - 1)
         n0.invalidateblock(h_vault)
         assert n0.getblockcount() + 1 < ACTIVATION
-        assert_raises_rpc('post-quantum addresses can be paid only once the vault upgrade is active',
+        assert_raises_rpc('post-quantum addresses can be paid only once the PQREADY upgrade is active',
                           self.zsend, n0, src[ECC], [(dst[SLH], 1)])
-        assert_raises_rpc('post-quantum addresses can be spent from only once the vault upgrade is active',
+        assert_raises_rpc('post-quantum addresses can be spent from only once the PQREADY upgrade is active',
                           self.zsend, n0, src[SLH], [(dst[ECC], 1)])
-        assert_raises_rpc('can be spent from only once the vault upgrade is active', z_mergetoaddress_call, n0, [src[SLH]], dst[ECC])
+        assert_raises_rpc('can be spent from only once the PQREADY upgrade is active', z_mergetoaddress_call, n0, [src[SLH]], dst[ECC])
         n0.reconsiderblock(h_vault)
         sync_blocks(self.nodes)
 

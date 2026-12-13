@@ -189,8 +189,8 @@ void EnsurePQRecipientPayable(const CTxDestination& dest)
     if (!pq) return;
     AssertLockHeld(cs_main);
     const int next = chainActive.Height() + 1;
-    if (!Params().GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_VAULT))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "post-quantum addresses can be paid only once the vault upgrade is active at the next block");
+    if (!Params().GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_PQREADY))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "post-quantum addresses can be paid only once the PQREADY upgrade is active at the next block");
     if (pq->scheme == pq::SCHEME_FN_DSA_512 && !IsPQFalconActive(Params().GetConsensus(), next))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "an FN-DSA-512 (scheme 2) post-quantum address can be paid only once Falcon is active at the next block");
 }
@@ -202,8 +202,8 @@ void EnsurePQSourceSpendable(const CTxDestination& dest)
     AssertLockHeld(cs_main);
     AssertLockHeld(pwalletMain->cs_wallet);
     const int next = chainActive.Height() + 1;
-    if (!Params().GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_VAULT))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "post-quantum addresses can be spent from only once the vault upgrade is active at the next block");
+    if (!Params().GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_PQREADY))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "post-quantum addresses can be spent from only once the PQREADY upgrade is active at the next block");
     if (pq->scheme == pq::SCHEME_FN_DSA_512 && !IsPQFalconActive(Params().GetConsensus(), next))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "an FN-DSA-512 (scheme 2) post-quantum address can be spent from only once Falcon is active at the next block");
     if (!pwalletMain->HavePQKey(*pq))
@@ -246,7 +246,7 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
             "                  (sqf…/sqs… mainnet, tqf…/tqs… testnet, rqf…/rqs… regtest: f = FN-DSA-512, s = SLH-DSA; 53 characters) from the wallet's seed, FN-DSA-512 once\n"
             "                  Falcon is active at the next block, SLH-DSA-SHA2-128s before (the YED holder policy, as\n"
             "                  yed_getnewaddress \"pq\"); \"pqslh\": always SLH-DSA-SHA2-128s (larger spends, hash-based only).\n"
-            "                  Needs the vault upgrade active at the next block and an unlocked wallet.\n"
+            "                  Needs the PQREADY upgrade active at the next block and an unlocked wallet.\n"
             "                  A post-quantum address receives plain YEC; z_sendmany and z_mergetoaddress spend it (fee by\n"
             "                  size, change back to it); z_shieldcoinbase moves its mature coinbase to Sapling; sendtoaddress\n"
             "                  and sendmany never spend it.\n"
@@ -291,8 +291,8 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
         // A plain-YEC post-quantum address (D-Q-20): the TX_PQPKH key a PQ YED address names, from the PQ key
         // chain (DerivePQSeed). Scheme by the holder policy (quantum spec A-13): Falcon once active, else SLH-DSA.
         const int next = chainActive.Height() + 1;
-        if (!chainparams.GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_VAULT))
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "post-quantum addresses need the vault upgrade active at the next block");
+        if (!chainparams.GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_PQREADY))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "post-quantum addresses need the PQREADY upgrade active at the next block");
         const uint8_t scheme = type == "pq" && IsPQFalconActive(chainparams.GetConsensus(), next) ? pq::SCHEME_FN_DSA_512 : pq::SCHEME_SLH_DSA_SHA2_128S;
         CPQKeyID id;
         if (!pwalletMain->GetNewPQKey(scheme, id))

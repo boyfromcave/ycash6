@@ -694,7 +694,7 @@ CPubKey WalletKeyParam(const UniValue& v, const std::string& name)
 }
 
 /** The script flags a wallet-signed input is checked under: standard, plus the vault flags of the
- *  next block (OP_CHECKPQSIG is a bad opcode without SCRIPT_VERIFY_VAULT; quantum spec §5.2). */
+ *  next block (OP_CHECKPQSIG is a bad opcode without SCRIPT_VERIFY_PQ; quantum spec §5.2). */
 unsigned int SignFlags() { return STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(NextHeight(), Params().GetConsensus()); }
 
 /** A new post-quantum key of scheme from this wallet's HD seed (quantum plan §4.6). Scheme 2

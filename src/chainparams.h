@@ -74,6 +74,7 @@ public:
             consensus.vUpgrades[Consensus::UPGRADE_NU6].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_NU6_1].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_NU6_2].nActivationHeight,
+            consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight,
             consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight);
     }

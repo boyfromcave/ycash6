@@ -155,7 +155,7 @@ BOOST_AUTO_TEST_CASE(owner_pq_messages)
     const uint32_t branch = doc["branchId"].get_int64();
     const UniValue& sp = doc["ownerSpends"];
     BOOST_REQUIRE_EQUAL(sp.size(), 2u);
-    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ;
     for (size_t i = 0; i < sp.size(); i++) {
         const std::string name = sp[i]["name"].get_str();
         CTransaction tx = V5Tx(doc, sp[i]["tx"], name);

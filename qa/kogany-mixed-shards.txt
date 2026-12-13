@@ -233,6 +233,13 @@ sidecar  yellowback_chainviz           report  W9   mirror  # attest
 
 # --- off the mixed shards (test_framework/kogany.py "Recorded limits"; plan KF-32)
 excluded yellowback_framework_smoke    peer-count: asserts an exact getpeerinfo count, and a follower is one more peer
+# The PQREADY slot's scripts: the koganyd the mixed tier pins (KOGANY_COMMIT) has no PQREADY slot, so a
+# follower cannot take their -nuparams=50515231 chains. They join a group, and pqready_mixed (the script
+# written for one ycashd and one koganyd) the node group as a `direct` row, when the pin moves to a
+# kogany commit with the slot; until then pqready_mixed is run by hand (doc/pqready.md "Tests").
+excluded pqready_same_height           no-pqready-slot: the pinned koganyd has no PQREADY upgrade
+excluded pqready_then_vault            no-pqready-slot: the pinned koganyd has no PQREADY upgrade
+excluded pqready_vault_reorg           no-pqready-slot: the pinned koganyd has no PQREADY upgrade
 
 # --- column 3 of the W9 matrix (kogany plan S5, §3b): the same wallet-needing scripts with
 #     every node kogany + yewd (YEWD_BIN, YEWD_KOGANY; no ycashd behind any node; the harness compares

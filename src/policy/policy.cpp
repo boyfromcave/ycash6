@@ -124,6 +124,8 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
     // UPGRADE_VAULT (plan §15.3, §15.5): the V and I templates are standard, and a `YV` act
     // OP_RETURN may carry up to MAX_VAULT_ACT_BYTES, only where the upgrade is active.
     const bool vaultActive = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT);
+    // UPGRADE_PQREADY: TX_PQPKH and TX_PQCHANNEL are standard, and a post-quantum scriptSig may be large.
+    const bool pqActive = chainparams.GetConsensus().NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY);
 
     for (const CTxIn& txin : tx.vin)
     {
@@ -135,10 +137,10 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
         // CHECKMULTISIG scriptPubKey, though such a scriptPubKey is not
         // considered standard)
         //
-        // Once UPGRADE_VAULT is active a post-quantum spend (TX_PQPKH, a V/I owner) may carry up to
+        // Once UPGRADE_PQREADY is active a post-quantum spend (TX_PQPKH, a V/I owner) may carry up to
         // MAX_STANDARD_PQ_SCRIPTSIG; IsStandardTx has no prevouts, so AreInputsStandard re-checks
         // MAX_STANDARD_SCRIPTSIG for every other input (quantum spec §2.3, F-6).
-        if (txin.scriptSig.size() > (vaultActive ? MAX_STANDARD_PQ_SCRIPTSIG : MAX_STANDARD_SCRIPTSIG)) {
+        if (txin.scriptSig.size() > (pqActive ? MAX_STANDARD_PQ_SCRIPTSIG : MAX_STANDARD_SCRIPTSIG)) {
             reason = "scriptsig-size";
             return false;
         }
@@ -162,7 +164,8 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
             reason = "scriptpubkey";
             return false;
         }
-        if ((whichType == TX_VAULT || whichType == TX_VAULT_INTENT || whichType == TX_PQPKH || whichType == TX_PQCHANNEL) && !vaultActive) {
+        if (((whichType == TX_VAULT || whichType == TX_VAULT_INTENT) && !vaultActive) ||
+            ((whichType == TX_PQPKH || whichType == TX_PQCHANNEL) && !pqActive)) {
             reason = "scriptpubkey";
             return false;
         }
