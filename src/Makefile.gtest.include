@@ -116,3 +116,5 @@ ycash-gtest-expected-failures: ycash-gtest FORCE
 
 # The shared Yugen RPC vector (gtest/test_yugen_rpc.cpp) is generated from test/data/ like test_bitcoin's.
 gtest/ycash_gtest-test_yugen_rpc.$(OBJEXT): test/data/yugen_rpc_decode.json.h
+# The shared Sapling withdraw-only vectors (gtest/test_sapling_withdraw_only.cpp), likewise; kogany pins them.
+gtest/ycash_gtest-test_sapling_withdraw_only.$(OBJEXT): test/data/sapling_withdraw_only_vectors.json.h
