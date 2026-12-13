@@ -157,8 +157,9 @@ call, and the one step tells a client that the node has all of them (check `rpcv
 each call). The additions, by beta3 item: `getcoinbasetemplatefor` (3; new call: a coinbase that pays a miner's own
 transparent, Sapling or post-quantum address for a named template, with `fund` and `fundrule`; `doc/yellowback-mining.md`
 §13; a post-quantum payout address must be held in a ycashd or yewd wallet, which moves the reward with `z_sendmany`
-(a YEW app or web address is not suitable: the coinbase must be shielded first, at the exact amount, which those
-wallets cannot do; a miner already paid at one restores the YEW recovery phrase in yewd with `-mnemonicfile`,
+(a YEW app or web address is not suitable: before the PQREADY coinbase rule's step 1, every public network today,
+the coinbase must be shielded first, at the exact amount, which those wallets cannot do; from step 1 it is spent as
+any other coin, `doc/pqready.md`; a miner already paid at one restores the YEW recovery phrase in yewd with `-mnemonicfile`,
 `z_sendmany`s the exact amount to a Sapling address and sends it on from there, as the yewd README describes,
 [`yew/yewd/README.md`](https://github.com/boyfromcave/yew/blob/upgrade/vault/yewd/README.md#recovering-a-mining-reward-paid-to-a-yew-address)):
 "A post-quantum miner shields its coinbase" below); `getblocktemplate.coinbasetxn.foundersreward` derived from the
@@ -333,8 +334,11 @@ YED form): what node operators and clients should know.**
   and `z_mergetoaddress` leaves coinbase out, as it does for an ECC address.
 - **A post-quantum miner shields its coinbase with `z_sendmany` (beta3).** A pool may pay a block reward to an `sq…`
   address (`getcoinbasetemplatefor`); where coinbase must be shielded (mainnet, the testnets, regtest with
-  `-regtestshieldcoinbase`) a transaction that spends it has no transparent output. The wallet's rule, the same on
-  every line, and applied on every network (as the wallet's coinbase rule for an ECC address is):
+  `-regtestshieldcoinbase`) a transaction that spends it has no transparent output, until the PQREADY coinbase
+  rule's step 1 height (`doc/pqready.md`; no public network has one today): from step 1 the coin is spent as any
+  other coin (largest first among the address's coins, transparent recipients, change; the rules below do not apply), and from step 2 the same
+  holds for an ECC coinbase. Before step 1 the wallet's rule, the same on every line, and applied on every network
+  (as the wallet's coinbase rule for an ECC address is):
   1. the address's ordinary coins are used first, exactly as above (change returns to the address);
   2. its *mature* coinbase (101 confirmations, when `listunspent` and `balance_pq` first show it) joins the candidates
      only when every recipient is shielded and the ordinary coins do not cover the amounts and the fee; all candidates

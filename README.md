@@ -193,6 +193,8 @@ script reads the node binary from `ZCASHD` (not `BITCOIND` as on the 4.5 line).
 | [doc/yellowback-spec.md](doc/yellowback-spec.md) | The YED protocol and its trust statement |
 | [doc/yellowback-review.md](doc/yellowback-review.md) | A review guide to the fork's changes |
 | [doc/yellowback-release.md](doc/yellowback-release.md) | How releases are built and tagged, and what their notes must say |
+| [doc/pqready.md](doc/pqready.md) | The PQREADY upgrade and its two-step post-quantum coinbase rule |
+| [doc/pool-operators-pq-payouts.md](doc/pool-operators-pq-payouts.md), [doc/mining-software-pq-addresses.md](doc/mining-software-pq-addresses.md) | Post-quantum payouts: a guide for pool operators and one for mining software developers |
 | [contrib/yellowback/devnet/README.md](contrib/yellowback/devnet/README.md) | The local test network in full |
 
 The design documents (the upgrade plan, the quantum plan and spec, the fees spec) are in the
