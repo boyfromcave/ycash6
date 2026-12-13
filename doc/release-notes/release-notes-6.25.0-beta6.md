@@ -1,8 +1,9 @@
 ycashd v6.25.0-beta6 — PQREADY, beta 6
 ======================================
 
-<!-- DRAFT for the 6.25.0-beta6 cut. Every "TBD" and "<HEIGHT" below is filled at the cut; the release
-     rules (R10, qa/yellowback-vault-params.py notes) refuse a tag while any remains. -->
+<!-- DRAFT for the 6.25.0-beta6 cut. Every "TBD" below is filled at the cut; the release rules (R10,
+     qa/yellowback-vault-params.py notes) refuse a tag while any remains. The fast-testnet heights
+     below are decided; they are compiled in by ycash6 #230 (not yet merged). -->
 
 This is a **beta** for testing, not for production: the first release of the **PQREADY line**
 (6.25.x, `upgrade/pqready`). Network upgrades are now split into three slots, activated in this
@@ -30,8 +31,10 @@ What PQREADY carries
   post-quantum address, and such an output is exempt from forced shielding. Step 2: every value
   output of a coinbase must pay a post-quantum address. From step 2 the wallet makes its own
   post-quantum mining key; `-mineraddress` must then be a post-quantum address.
-- **Sapling withdraw-only** at its own height, never before step 2 (ycash6 #227: TBD, merge commit
-  to be filled at the cut).
+- **Sapling withdraw-only on the fast testnet**, at its own height after step 2 (ycash6 #227, merge
+  commit TBD): from that height Sapling funds can still be withdrawn, but no new value enters the
+  Sapling pool there. Mainnet has no withdraw-only height; Sapling on mainnet is unchanged.
+- **Fast-testnet heights and peer protocol version** (ycash6 #230, merge commit TBD).
 
 Fast testnet (testnet-yb-fast)
 ------------------------------
@@ -40,23 +43,24 @@ PQREADY shares Vault's height, 510,400. The staged heights compiled into this bu
 
 | Rule | Height |
 |---|---|
-| Coinbase step 1 | <HEIGHT step 1> |
-| Coinbase step 2 | <HEIGHT step 2> |
-| Sapling withdraw-only | <HEIGHT withdraw-only> |
+| Coinbase step 1 | 525,856 |
+| Coinbase step 2 | 533,920 |
+| Sapling withdraw-only | 535,072 |
 
-Minimum peer protocol version: TBD (270200 unless this release sets the step 2 height; release
-checklist RC-3).
+Peer protocol version: from step 2 the fast testnet requires peers at protocol version **270300**,
+and this release advertises 270300 on the fast testnet only. Mainnet, the normal testnet and regtest
+keep their protocol version and minimum unchanged.
 
 Who must upgrade
 ----------------
 
-- **Every fast-testnet node**, before the chain reaches step 1. A node first started on this build
-  after step 1 has passed must rebuild its chain state with `-reindex`.
-- **Every fast-testnet miner and pool** before step 2: a node started with a P2PKH, P2SH or Sapling
+- **Every fast-testnet node**, before the chain reaches step 1 (525,856). A node first started on
+  this build after step 1 has passed must rebuild its chain state with `-reindex`.
+- **Every fast-testnet miner and pool** before step 2 (533,920): a node started with a P2PKH, P2SH or Sapling
   `-mineraddress` refuses to start once the next block is at step 2. See
   `doc/mining-software-pq-addresses.md` and `doc/pool-operators-pq-payouts.md`.
-- **Light-wallet servers**: the lightwalletd that accepts `rpcversion` 14 must run before or with
-  this node.
+- **Light-wallet servers**: the lightwalletd that accepts `rpcversion` 14 (lightwalletd-dd #31,
+  `562c5bfc8`) must run before or with this node.
 - **Mainnet and the normal testnet: optional.**
 
 koganyd v1.9.0-ycash.beta6, released beside this one, carries the same rules.
