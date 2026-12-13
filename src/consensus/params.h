@@ -281,7 +281,8 @@ struct Params {
      * that the spends cover. A height of its own in YUGEN's scope, not an upgrade: no branch ID, no
      * epoch. Never below nPQCoinbaseOnlyHeight (step 2) nor UPGRADE_YUGEN's height, and never
      * without step 2 (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every network until a
-     * release sets it. Regtest: -saplingwithdrawonlyheight=<h>.
+     * release sets it. The fast testnet sets 535,072 (chainparams.cpp CTestNetFastParams).
+     * Regtest: -saplingwithdrawonlyheight=<h>.
      */
     int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 

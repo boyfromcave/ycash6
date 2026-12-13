@@ -258,6 +258,13 @@ class VaultParams(unittest.TestCase):
             self.assertEqual(r["test"][p]["ydf_mandate_end_height"], 2275000)
         fast_ydf = r["test"]["fast"]["ydf_mandate_end_height"]
         self.assertTrue(r["test"]["fast"]["vault_activation_height"] < fast_ydf < 900000)
+        # PQ-D29 and the Sapling withdraw-only height W: compiled for the fast testnet only.
+        fast = r["test"]["fast"]
+        self.assertEqual((fast["pq_coinbase_step1_height"], fast["pq_coinbase_step2_height"],
+                          fast["sapling_withdraw_only_height"]), (525856, 533920, 535072))
+        for net in (r["main"], r["regtest"], r["test"]["slow"], r["test"]["legacy"]):
+            for key in ("pq_coinbase_step1_height", "pq_coinbase_step2_height", "sapling_withdraw_only_height"):
+                self.assertEqual(net[key], "NO_ACTIVATION_HEIGHT", key)
 
     def test_shadow_profiles_read_mainnet_then_their_own(self):
         # slow and legacy are CMainParams, then CTestNetShadowParams, then their own body; a later body overrides.

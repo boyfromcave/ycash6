@@ -742,4 +742,49 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
 }
 
+// Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): W is compiled for the fast testnet only, at
+// 535,072. Mainnet, the slow and legacy profiles and regtest's compiled parameters keep it unset (regtest sets
+// it only from -saplingwithdrawonlyheight at init). The init.cpp schedule checks hold on the fast testnet.
+BOOST_AUTO_TEST_CASE(sapling_withdraw_only_height_fast_only)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const Consensus::Params& fast = TestNet("fast").GetConsensus();
+    BOOST_CHECK_EQUAL(fast.nSaplingWithdrawOnlyHeight, 535072);
+    BOOST_CHECK_EQUAL(fast.nSaplingWithdrawOnlyHeight % 16, 0);
+    BOOST_CHECK(fast.nPQCoinbaseOnlyHeight != never);
+    BOOST_CHECK(fast.nSaplingWithdrawOnlyHeight >= fast.nPQCoinbaseOnlyHeight);
+    BOOST_CHECK(fast.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight != never);
+    BOOST_CHECK(fast.nSaplingWithdrawOnlyHeight >= fast.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight);
+    for (const std::string profile : {"slow", "legacy"}) {
+        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nSaplingWithdrawOnlyHeight, never);
+    }
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nSaplingWithdrawOnlyHeight, never);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nSaplingWithdrawOnlyHeight, never);
+}
+
+// Cross-line contract rule 1 (doc/yugen-node.md, "Sapling withdraw-only"): checkpoints skip transaction
+// checks during initial download, so on every network that sets W, the highest checkpoint is below W.
+BOOST_AUTO_TEST_CASE(sapling_withdraw_only_above_every_checkpoint)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    std::vector<std::pair<std::string, const CChainParams*>> nets = {
+        {"main", &Params(CBaseChainParams::MAIN)},
+        {"regtest", &Params(CBaseChainParams::REGTEST)},
+    };
+    for (const Profile& pr : PROFILES) {
+        nets.emplace_back("test " + std::string(pr.name), &TestNet(pr.name));
+    }
+    int withW = 0;
+    for (const auto& net : nets) {
+        const int w = net.second->GetConsensus().nSaplingWithdrawOnlyHeight;
+        if (w == never) continue;
+        ++withW;
+        const auto& cps = net.second->Checkpoints().mapCheckpoints;
+        BOOST_REQUIRE(!cps.empty());
+        BOOST_CHECK_MESSAGE(cps.rbegin()->first < w,
+            net.first << ": highest checkpoint " << cps.rbegin()->first << " is not below W " << w);
+    }
+    BOOST_CHECK_GE(withW, 1);   // the fast testnet
+}
+
 BOOST_AUTO_TEST_SUITE_END()
