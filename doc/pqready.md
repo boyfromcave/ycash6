@@ -338,6 +338,14 @@ refused the same way. **For a release: both heights are set above the tip of eve
 as an upgrade's height is; a node that is past a new height when it first runs the release stops
 with the message above.
 
+The guard counts the tip and the blocks the node holds data for, not blocks it refused. A block
+refused under the old step 2 height is marked failed in the block index and not stored, so moving
+step 2 above it passes the guard (where the tip is below both heights) and the block stays marked
+failed: the node does not follow that chain, now valid, until `reconsiderblock <hash>` or
+`-reindex`. Likewise a datadir whose record is the older two-height form (written only by earlier
+builds of this branch, regtest and development) has no Falcon height to compare, so a Falcon height
+changed at that restart is not detected and is recorded as is.
+
 The record also holds the height from which Falcon (scheme 2) is active, `max(F, PQREADY)`, which
 check 2 reads: a change of it is refused the same way where the node holds a block at or above both
 the smaller of its old and new value and step 1 (the message names `Falcon: <h>, was <h>`). A record
