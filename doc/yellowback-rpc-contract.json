@@ -55,9 +55,10 @@
       "raisedBy": [
         "yed_mint",
         "yed_redeem",
-        "yed_claim"
+        "yed_claim",
+        "yed_withdrawbond"
       ],
-      "when": "the address is not an s1…/sm… or ys1… address of this network (a yb… YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a yed_getnewaddress result as from"
+      "when": "the address is not an s1…/sm… or ys1… address of this network (a yb… YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a yed_getnewaddress result as from; or (ycash6, Sapling withdraw-only, doc/yugen-node.md) to is a Sapling address and the next block is at or above the withdraw-only height (bad-address: to: Sapling withdraw-only …): give a transparent to"
     },
     "bad-mint-amount": {
       "raisedBy": [
