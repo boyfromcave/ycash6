@@ -459,16 +459,19 @@ void CNode::CloseSocketDisconnect()
 void CNode::PushVersion()
 {
     int nBestHeight = g_signals.GetHeight().get_value_or(0);
+    // pqready plan RC-3: a network with a PQ coinbase step 2 protocol version (the fast testnet only) advertises
+    // it; every other network advertises PROTOCOL_VERSION as before. Serialization still uses PROTOCOL_VERSION.
+    const int nAdvertisedVersion = std::max(PROTOCOL_VERSION, Params().GetConsensus().nPQCoinbaseOnlyProtocolVersion);
 
     int64_t nTime = GetTime();
     CAddress addrYou = (addr.IsRoutable() && !IsProxy(addr) ? addr : CAddress(CService("0.0.0.0",0)));
     CAddress addrMe = GetLocalAddress(&addr);
     GetRandBytes((unsigned char*)&nLocalHostNonce, sizeof(nLocalHostNonce));
     if (fLogIPs)
-        LogPrint("net", "send version message: version %d, blocks=%d, us=%s, them=%s, peer=%d\n", PROTOCOL_VERSION, nBestHeight, addrMe.ToString(), addrYou.ToString(), id);
+        LogPrint("net", "send version message: version %d, blocks=%d, us=%s, them=%s, peer=%d\n", nAdvertisedVersion, nBestHeight, addrMe.ToString(), addrYou.ToString(), id);
     else
-        LogPrint("net", "send version message: version %d, blocks=%d, us=%s, peer=%d\n", PROTOCOL_VERSION, nBestHeight, addrMe.ToString(), id);
-    PushMessage("version", PROTOCOL_VERSION, nLocalServices, nTime, addrYou, addrMe,
+        LogPrint("net", "send version message: version %d, blocks=%d, us=%s, peer=%d\n", nAdvertisedVersion, nBestHeight, addrMe.ToString(), id);
+    PushMessage("version", nAdvertisedVersion, nLocalServices, nTime, addrYou, addrMe,
                 nLocalHostNonce, strSubVersion, nBestHeight, !GetBoolArg("-blocksonly", DEFAULT_BLOCKSONLY));
 }
 

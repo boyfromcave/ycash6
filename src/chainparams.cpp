@@ -13,6 +13,7 @@
 #include "primitives/yugen.h"
 
 #include "tinyformat.h"
+#include "version.h"
 #include "util/system.h"
 #include "util/strencodings.h"
 
@@ -689,6 +690,15 @@ public:
         // (513,080) + 400, rounded up to a multiple of 16. Mainnet, the other testnet profiles and regtest
         // keep NO_ACTIVATION_HEIGHT (qa/yugen/release-activation.py).
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight = 513488;
+        // The PQREADY coinbase rule on the fast testnet only (PQ-D29, the lead architect 2026-12-13): deployment
+        // 2026-12-14 16:00 UTC at 75 s blocks, step 1 = that height + one day (1,152 blocks), rounded up to a
+        // multiple of 16; step 2 = step 1 + one week (8,064). Both above the tip at the cut (R-13), so every block
+        // already mined stays valid. Mainnet, the other testnet profiles and regtest keep NO_ACTIVATION_HEIGHT.
+        consensus.nPQCoinbaseHeight = 525856;
+        consensus.nPQCoinbaseOnlyHeight = 533920;
+        // RC-3 (PQ-D26): from step 2 this network disconnects peers below the step 2 protocol version, which a
+        // node of this release advertises here (and only here).
+        consensus.nPQCoinbaseOnlyProtocolVersion = PQ_COINBASE_STEP2_PROTOCOL_VERSION;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;
