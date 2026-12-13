@@ -2510,41 +2510,71 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
 
                 // The PQREADY coinbase rule's two heights are no upgrades (no branch ID), so the rewind
                 // above does not see a change of either. The block tree records the heights the chain
-                // was validated under; where one differs and a block at or above the smaller of the
-                // old and the new height is in the active chain, that block was checked under another
-                // rule: refuse, and name -reindex. A reindex validates every block again and records
-                // the new heights. Not a consensus rule (doc/pqready.md, "Changed heights").
+                // was validated under, with the height from which Falcon is active (check 2 of the rule
+                // reads it; scheme review N-1); where one differs and a block at or above the smaller of
+                // the old and the new height is in the active chain, that block was checked under another
+                // rule: refuse, and name -reindex. A reindex validates every block again and records the
+                // new heights. Not a consensus rule (doc/pqready.md, "Changed heights").
                 {
                     const Consensus::Params& consensus = chainparams.GetConsensus();
                     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+                    // Falcon as check 2 reads it: active from max(pqFalconHeight, PQREADY's height).
+                    const int pqreadyHeight = consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+                    const int falconNow = consensus.pqFalconHeight == never || pqreadyHeight == never
+                                              ? never : std::max(consensus.pqFalconHeight, pqreadyHeight);
                     int stored1 = never, stored2 = never;
-                    pblocktree->ReadPQCoinbaseHeights(stored1, stored2);   // no record: a chain validated with neither height
+                    std::optional<int> storedFalcon;
+                    // No record: a datadir of a build without this guard, read as "neither height".
+                    const bool recorded = pblocktree->ReadPQCoinbaseHeights(stored1, stored2, storedFalcon);
+                    // Falcon matters only from step 1 (check 2), and only when it was recorded.
+                    const int step1Low = stored1 == never ? consensus.nPQCoinbaseHeight
+                                         : consensus.nPQCoinbaseHeight == never ? stored1
+                                         : std::min(stored1, consensus.nPQCoinbaseHeight);
+                    const bool falconChanged = storedFalcon.has_value() && *storedFalcon != falconNow && step1Low != never;
+                    const bool changed = stored1 != consensus.nPQCoinbaseHeight || stored2 != consensus.nPQCoinbaseOnlyHeight || falconChanged;
                     // The highest block this node has accepted: the tip, or a block with data beyond or
                     // beside it (accepted, so tested against the step 2 rule, and not yet connected; all
                     // of them under -reindex-chainstate). None under -reindex.
                     int tipHeight = 0;
-                    if (!fReindex && (stored1 != consensus.nPQCoinbaseHeight || stored2 != consensus.nPQCoinbaseOnlyHeight)) {
+                    if (!fReindex && changed) {
                         LOCK(cs_main);
                         tipHeight = std::max(chainActive.Height(), 0);
                         for (const auto& entry : mapBlockIndex)
                             if (entry.second->nStatus & BLOCK_HAVE_DATA) tipHeight = std::max(tipHeight, entry.second->nHeight);
                     }
+                    const auto lowOf = [&](int was, int now) {
+                        return was == never ? now : now == never ? was : std::min(was, now);
+                    };
                     const auto changedBelowTip = [&](int was, int now) {
                         if (was == now) return false;
-                        const int low = was == never ? now : now == never ? was : std::min(was, now);
-                        return tipHeight >= std::max(low, 1);   // the genesis block is under neither step
+                        return tipHeight >= std::max(lowOf(was, now), 1);   // the genesis block is under neither step
                     };
-                    if (changedBelowTip(stored1, consensus.nPQCoinbaseHeight) || changedBelowTip(stored2, consensus.nPQCoinbaseOnlyHeight)) {
+                    const bool falconBelowTip = falconChanged &&
+                        tipHeight >= std::max({lowOf(*storedFalcon, falconNow), step1Low, 1});
+                    if (changedBelowTip(stored1, consensus.nPQCoinbaseHeight) || changedBelowTip(stored2, consensus.nPQCoinbaseOnlyHeight) ||
+                        falconBelowTip) {
                         const auto name = [&](int h) { return h == never ? std::string("none") : strprintf("%d", h); };
-                        strLoadError = strprintf(_("The heights of the post-quantum coinbase rule have changed (step 1: %s, was %s; step 2: %s, was %s) "
-                                                   "and this node's chain (height %d) has blocks validated under the old ones. "
-                                                   "You need to rebuild the database using -reindex"),
-                                                 name(consensus.nPQCoinbaseHeight), name(stored1),
-                                                 name(consensus.nPQCoinbaseOnlyHeight), name(stored2), tipHeight);
+                        if (!recorded) {
+                            strLoadError = strprintf(_("This node's block database has no record of the heights of the post-quantum coinbase rule "
+                                                       "(it was written by a release without the rule), and its chain (height %d) reaches them "
+                                                       "(step 1: %s; step 2: %s), so its blocks there were not validated under the rule. "
+                                                       "You need to rebuild the database using -reindex"),
+                                                     tipHeight, name(consensus.nPQCoinbaseHeight), name(consensus.nPQCoinbaseOnlyHeight));
+                        } else {
+                            strLoadError = strprintf(_("The heights of the post-quantum coinbase rule have changed (step 1: %s, was %s; step 2: %s, was %s; "
+                                                       "Falcon: %s, was %s) and this node's chain (height %d) has blocks validated under the old ones. "
+                                                       "You need to rebuild the database using -reindex"),
+                                                     name(consensus.nPQCoinbaseHeight), name(stored1),
+                                                     name(consensus.nPQCoinbaseOnlyHeight), name(stored2),
+                                                     name(falconNow), storedFalcon ? name(*storedFalcon) : std::string("not recorded"), tipHeight);
+                        }
                         break;
                     }
-                    if ((stored1 != consensus.nPQCoinbaseHeight || stored2 != consensus.nPQCoinbaseOnlyHeight) &&
-                        !pblocktree->WritePQCoinbaseHeights(consensus.nPQCoinbaseHeight, consensus.nPQCoinbaseOnlyHeight)) {
+                    // Written when it differs, or to add the Falcon height to a record without it. A datadir with no
+                    // record on a network with neither step height (every public network) gets none: nothing to guard.
+                    const bool write = recorded ? (changed || !storedFalcon.has_value())
+                                                : (consensus.nPQCoinbaseHeight != never || consensus.nPQCoinbaseOnlyHeight != never);
+                    if (write && !pblocktree->WritePQCoinbaseHeights(consensus.nPQCoinbaseHeight, consensus.nPQCoinbaseOnlyHeight, falconNow)) {
                         strLoadError = _("Error writing the post-quantum coinbase heights to the block database");
                         break;
                     }
@@ -2785,6 +2815,22 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 LogPrintf("Warning: -mineraddress is not a post-quantum address. From height %d a coinbase pays post-quantum addresses only "
                           "and this node will build no block template; a post-quantum -mineraddress is accepted now (next block %d)\n",
                           chainparams.GetConsensus().nPQCoinbaseOnlyHeight, nNextHeight);
+            }
+            // A post-quantum -mineraddress that the next block cannot pay yet: the node starts, and every template
+            // is refused by name until the height (PQCoinbaseMinerAddressRefusal). Say so once now (scheme review N-3).
+            const CTxDestination minerDest = keyIO.DecodeDestination(mapArgs["-mineraddress"]);
+            if (const CPQKeyID* pqMiner = std::get_if<CPQKeyID>(&minerDest)) {
+                const Consensus::Params& consensus = chainparams.GetConsensus();
+                const int pqreadyHeight = consensus.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+                if (!consensus.NetworkUpgradeActive(nNextHeight, Consensus::UPGRADE_PQREADY)) {
+                    LogPrintf("Warning: -mineraddress is a post-quantum address, which a coinbase pays from height %d (the PQREADY "
+                              "upgrade); until then this node builds no block template (next block %d)\n", pqreadyHeight, nNextHeight);
+                } else if (pqMiner->scheme == pq::SCHEME_FN_DSA_512 && !IsPQFalconActive(consensus, nNextHeight)) {
+                    LogPrintf("Warning: -mineraddress is an FN-DSA-512 address, and that signature scheme is active from height %d; "
+                              "until then this node builds no block template (next block %d). An SLH-DSA-SHA2-128s address "
+                              "(`getnewaddress pqslh`) is paid now\n",
+                              std::max(consensus.pqFalconHeight, pqreadyHeight), nNextHeight);
+                }
             }
         }
 

@@ -13,6 +13,7 @@
 #include "chain.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -139,8 +140,9 @@ public:
     bool ReadFlag(const std::string &name, bool &fValue) const;
     // The PQREADY coinbase rule's two heights as this block tree was validated under them (init.cpp, the
     // changed-height guard). Read answers false and leaves both untouched when there is no record.
-    bool WritePQCoinbaseHeights(int step1Height, int step2Height);
-    bool ReadPQCoinbaseHeights(int &step1Height, int &step2Height) const;
+    bool WritePQCoinbaseHeights(int step1Height, int step2Height, int falconHeight);
+    /** false: no record. `falconHeight` is nullopt for a record of the two step heights only. */
+    bool ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std::optional<int> &falconHeight) const;
     bool LoadBlockIndexGuts(
         std::function<CBlockIndex*(const uint256&)> insertBlockIndex,
         const CChainParams& chainParams);

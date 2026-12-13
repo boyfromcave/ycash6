@@ -787,16 +787,27 @@ bool CBlockTreeDB::WriteFlag(const std::string &name, bool fValue) {
     return Write(std::make_pair(DB_FLAG, name), fValue ? '1' : '0');
 }
 
-bool CBlockTreeDB::WritePQCoinbaseHeights(int step1Height, int step2Height) {
-    return Write(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights")), std::make_pair(step1Height, step2Height), true);
+bool CBlockTreeDB::WritePQCoinbaseHeights(int step1Height, int step2Height, int falconHeight) {
+    // The record with the Falcon height (scheme review N-1); the two-height record of earlier builds of this
+    // rule is left in place and no longer read once this one exists.
+    return Write(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights3")),
+                 std::make_pair(std::make_pair(step1Height, step2Height), falconHeight), true);
 }
 
-bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height) const {
+bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std::optional<int> &falconHeight) const {
+    std::pair<std::pair<int, int>, int> three;
+    if (Read(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights3")), three)) {
+        step1Height = three.first.first;
+        step2Height = three.first.second;
+        falconHeight = three.second;
+        return true;
+    }
     std::pair<int, int> heights;
     if (!Read(std::make_pair(DB_FLAG, std::string("pqcoinbaseheights")), heights))
         return false;
     step1Height = heights.first;
     step2Height = heights.second;
+    falconHeight = std::nullopt;   // not recorded
     return true;
 }
 
