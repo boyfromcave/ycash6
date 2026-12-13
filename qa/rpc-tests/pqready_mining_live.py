@@ -16,7 +16,7 @@ Regtest with -regtestshieldcoinbase, PQREADY at 5, step 1 at 10, step 2 at 20 (B
   node 3   a P2PKH -mineraddress, then a Sapling one: the refusal of getblocktemplate and generate at B, the
            start-up warning below B
   node 4   an encrypted wallet, locked at B: refused by name (unlocking named first); the built-in miner
-           started then waits (one log line) and mines block B once the wallet is unlocked; locked again,
+           started then waits (one log line, no key pool churn) and mines block B once the wallet is unlocked; locked again,
            the node mines on to the same address
   node 5   step 1 at 130, step 2 at 131 (a grace period of one block), a post-quantum -mineraddress set
            long before step 1: paid from PQREADY, its reward shielded with z_shieldcoinbase before step 1
@@ -266,11 +266,15 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         node = self.start(4, flags + ['-gen=1', '-genproclimit=1'])
         waiting = 'ZcashMiner: waiting: pq-coinbase-miner-address: from height %d' % STEP2
         self.wait_for(lambda: len(self.log(4, waiting)) == 1, 'the built-in miner logs the refusal')
+        # the retries do not resolve the address again while the tip and the lock state stay as they are, so the
+        # key pool is not touched either (each resolution reserved and returned a key: two lines a second)
+        keypool = (len(self.log(4, 'keypool reserve')), len(self.log(4, 'keypool return')))
         time.sleep(2.5)                       # two or more retries of the loop (one a second)
         assert_equal(len(self.log(4, waiting)), 1)
+        assert_equal((len(self.log(4, 'keypool reserve')), len(self.log(4, 'keypool return'))), keypool)
         assert_equal(node.getblockcount(), STEP2 - 1)
         assert_equal(self.log(4, 'ZcashMiner runtime error'), [])
-        print('    the built-in miner waits at %d with the wallet locked (one log line)' % (STEP2 - 1))
+        print('    the built-in miner waits at %d with the wallet locked (one log line, no key pool churn)' % (STEP2 - 1))
         node.walletpassphrase('pqready', 600)
         self.wait_height(node, STEP2)
         self.wait_for(lambda: len(self.log(4, 'ZcashMiner: the mining address is accepted again')) == 1, 'the miner resumes')
