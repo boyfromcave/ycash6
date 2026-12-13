@@ -47,15 +47,26 @@ PQREADY shares Vault's height, 510,400. The staged heights compiled into this bu
 | Coinbase step 2 | 533,920 |
 | Sapling withdraw-only | 535,072 |
 
-Peer protocol version: from step 2 the fast testnet requires peers at protocol version **270300**,
-and this release advertises 270300 on the fast testnet only. Mainnet, the normal testnet and regtest
-keep their protocol version and minimum unchanged.
+Peer protocol version: from step 1 (525,856) the fast testnet requires peers at protocol version
+**270300**, and this release advertises 270300 on the fast testnet only. A node older than 6.25 is
+disconnected from the fast testnet at step 1, so every fast-testnet node needs this release before
+then. Mainnet, the normal testnet and regtest keep their protocol version and minimum unchanged.
+
+Sapling at withdraw-only (535,072): Sapling funds stay safe and spendable, and Sapling-to-Sapling
+payments keep working. What the node refuses there is a transaction that moves new value *into*
+Sapling, and it names the rule in its refusal. YecWallet's and YEW's "shield into Sapling" actions
+build exactly that transaction, so from this height the node refuses them with that named message
+until those wallets are updated; yewd already refuses the action by name itself (yew #81).
+
+The v4.5.0 node line (ycash-dd, merge commit TBD) carries the same fast-testnet step heights, without
+Sapling withdraw-only.
 
 Who must upgrade
 ----------------
 
-- **Every fast-testnet node**, before the chain reaches step 1 (525,856). A node first started on
-  this build after step 1 has passed must rebuild its chain state with `-reindex`.
+- **Every fast-testnet node**, before the chain reaches step 1 (525,856): from step 1 the fast
+  testnet only talks to peers at protocol version 270300. A node that ran an older release past
+  step 1 rebuilds its chain state once with `-reindex` after upgrading.
 - **Every fast-testnet miner and pool** before step 2 (533,920): a node started with a P2PKH, P2SH or Sapling
   `-mineraddress` refuses to start once the next block is at step 2. See
   `doc/mining-software-pq-addresses.md` and `doc/pool-operators-pq-payouts.md`.
@@ -85,3 +96,7 @@ Known limits
 
 1. TBD (carried from 6.24.1-beta6 and the PQREADY run; filled at the cut).
 2. **No mainnet or normal-testnet PQREADY, Vault or Yugen height.**
+3. **Fast testnet, from 535,072: YecWallet's and YEW's "shield into Sapling" actions are refused** by
+   the node with a named message until those wallets are updated. Sapling funds stay safe and
+   spendable, and Sapling-to-Sapling payments work.
+4. **The fast-testnet faucet's change for withdraw-only** (ycash-infra #101) is pending.
