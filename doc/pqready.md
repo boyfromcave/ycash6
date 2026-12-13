@@ -1,7 +1,9 @@
 # PQREADY: the upgrade slot before Vault
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
-branch IDs below are proposed values. This note covers the slot and the gating split in this node.
+branch IDs below are proposed values. The fast testnet (testnet-yb-fast) compiles the coinbase rule's step heights, 525,856 and
+533,920, and the Sapling withdraw-only height 535,072; no other public network has any of them.
+This note covers the slot and the gating split in this node.
 The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change in Yugen's
 scope (withdraw-only, at a height of its own) is doc/yugen-node.md, "Sapling withdraw-only".
 
@@ -119,7 +121,9 @@ Mining rewards move to post-quantum addresses in two steps, each at a height of 
 (PQREADY plan PQ-D3..PQ-D6, PQ-D11..PQ-D13, PQ-D22; the decision record
 `docs/plans/pqready/decision-coinbase-to-pq-2026-12-12.md`). The heights are consensus parameters,
 `nPQCoinbaseHeight` and `nPQCoinbaseOnlyHeight` (`src/consensus/params.h`), not upgrades: no branch
-ID, no epoch. **No public network has either height.** A network with no step 2 height never
+ID, no epoch. **Only the fast testnet has them: step 1 at 525,856, step 2 at 533,920**
+(`CTestNetFastParams`, PQ-D29; with the Sapling withdraw-only height 535,072, doc/yugen-node.md).
+Mainnet, testnet-yb-slow, testnet-legacy and regtest's compiled parameters have neither. A network with no step 2 height never
 enforces step 2. The span between the two is the grace period.
 
 **A coinbase-eligible post-quantum script** (`IsPQCoinbaseScript`, `src/main.cpp`) is one of a short
@@ -377,7 +381,7 @@ written by an earlier build of this rule, with the two step heights only, is rea
 recorded" (no comparison) and completed at that start.
 
 A datadir from a release without the guard has no record. On a network with neither step height
-(every public network today) it starts as before and nothing is written. Where a step height is set
+(every public network but the fast testnet) it starts as before and nothing is written. Where a step height is set
 and the node holds a block at or above it, it refuses to start: `This node's block database has no
 record of the heights of the post-quantum coinbase rule (it was written by a release without the
 rule), and its chain (height <n>) reaches them (step 1: <h>; step 2: <h>), so its blocks there were
@@ -389,8 +393,9 @@ PQREADY is refused this way.
 run with such a release past a step height, and started again with this one, finds the record
 unchanged and keeps, with no message, the blocks the older release accepted without the rule. After
 running a release without the rule past step 1 (or past a changed height), start this one with
-`-reindex`. No public network has a step height today, so no deployed node can be in that state;
-before one is set the release notes say so.
+`-reindex`. Only the fast testnet has step heights (525,856 and 533,920), set in a release ahead
+of both, so a fast-testnet node that runs an older release past step 1 is in that state and needs
+`-reindex`. No other public network has a step height.
 
 **A constraint on closing Sapling to deposits.** Until step 2 a legacy coinbase coin can only move
 into a shielded pool, and Yugen refuses coinbase coins as deposit inputs (`src/yugen/state.cpp`),
@@ -499,7 +504,7 @@ developers](mining-software-pq-addresses.md).
 
 | | |
 |---|---|
-| The field | `getblocktemplate.pqcoinbase` and `getcoinbasetemplatefor.pqcoinbase`: `{"step": 0\|1\|2, "step1height": n, "step2height": n}`, integers, `-1` for a height the network does not have. Absent on a network with no step 1 height (every public network today) |
+| The field | `getblocktemplate.pqcoinbase` and `getcoinbasetemplatefor.pqcoinbase`: `{"step": 0\|1\|2, "step1height": n, "step2height": n}`, integers, `-1` for a height the network does not have. Absent on a network with no step 1 height (every public network but the fast testnet) |
 | Step 0 (`height < step1height`) | A coinbase may pay any script. A post-quantum payout, by `getcoinbasetemplatefor` or the node's own miner (`-mineraddress`), is valid from PQREADY, and its coin must be shielded like any coinbase (`z_shieldcoinbase`, or `z_sendmany` to shielded recipients with no change). Below PQREADY: `pq-coinbase-miner-address: the post-quantum -mineraddress is paid from height <h0> (the PQREADY upgrade); the next block is <h>`, so a post-quantum `-mineraddress` is set at or after PQREADY's height (in practice in the grace period); a node started with one below it logs a warning naming the height. Consensus takes a coinbase that pays a scheme that is not active yet; this node's RPCs do not build one (the next row) |
 | A scheme that is not active (FN-DSA-512 below the Falcon height), at any step | `getcoinbasetemplatefor`: code -5, `Address type cannot receive a coinbase at height <h>: pq (the address's signature scheme is not active at that height)`. The node's own miner: `` pq-coinbase-miner-address: the signature scheme of the post-quantum -mineraddress is not active at height <h>, so its reward could not be spent; use an address of an active scheme (`getnewaddress pqslh` makes an SLH-DSA-SHA2-128s one) ``. From step 1 a block that pays one is refused: `bad-cb-pq-scheme-inactive` |
 | Step 1 (the grace period) | Nothing a pool must change, unless it pays a scheme that is not active (the row above). A post-quantum payout is spent to any output once mature, whenever it was mined (the test is the spend's height). Other payouts keep the shielding rule |
