@@ -161,7 +161,7 @@ def table_branch_id(upgrades_cpp, upgrades_h, name):
     return branch_id(tok, upgrades_h, "NetworkUpgradeInfo " + name)
 
 
-def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgrades=None):
+def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgrades=None, version_h=""):
     """One network's Vault parameters. `base`: one extra body, each parameter assigned once across both.
     `chain`: bodies in construction order, each assigning a parameter at most once, the last one wins."""
     where = "%s (%s)" % (cls, name)
@@ -236,6 +236,19 @@ def network_params(chainparams, params_h, cls, name, base=None, chain=None, upgr
     }
     if "sapling_withdraw_only_height" in pq_coinbase:
         out["sapling_withdraw_only_height"] = pq_coinbase["sapling_withdraw_only_height"]
+    # The PQ coinbase peer minimum (pqready plan RC-3, PQ-D26): nPQCoinbaseProtocolVersion, which a network
+    # that sets it advertises and asks of every peer from its step 1 height on. Unset or 0 (or a line without
+    # the field): 0 and no height. A named constant resolves through src/version.h.
+    tok = find(r"\bconsensus\.nPQCoinbaseProtocolVersion\s*=\s*([^;]+?)\s*;", where + " nPQCoinbaseProtocolVersion", False)
+    if tok is None:
+        tok = optional(r"\bint\s+nPQCoinbaseProtocolVersion\s*=\s*([^;]+?)\s*;", params_h,
+                       "src/consensus/params.h nPQCoinbaseProtocolVersion")
+    if tok is not None and not re.fullmatch(r"(0[xX])?[0-9a-fA-F]+", tok):
+        tok = one(r"static const int %s\s*=\s*([^;]+?)\s*;" % re.escape(tok), version_h, "src/version.h " + tok)
+    peer_min = 0 if tok is None else number(tok)
+    out["pq_peer_min_protocol_version"] = peer_min
+    out["pq_peer_min_protocol_version_height"] = (pq_coinbase["pq_coinbase_step1_height"] if peer_min
+                                                  else "NO_ACTIVATION_HEIGHT")
     if upgrades is not None:
         upgrades_h, upgrades_cpp = upgrades
         own = find(vault % "nBranchId", where + " Vault nBranchId", False)
@@ -272,15 +285,15 @@ def extract(read):
         tok = optional(r"static const int %s\s*=\s*([^;]+?)\s*;" % const, version_h, "src/version.h " + const)
         out["version"][const] = None if tok is None else number(tok)
     for name, cls in NETWORKS:
-        out[name] = network_params(chainparams, params_h, cls, name, upgrades=upgrades)
+        out[name] = network_params(chainparams, params_h, cls, name, upgrades=upgrades, version_h=version_h)
     out["test"] = {}
     for profile, cls in TESTNET_PROFILES:
         if profile in SHADOW_PROFILES:
             out["test"][profile] = network_params(chainparams, params_h, cls, "test " + profile,
-                                                  chain=SHADOW_CHAIN, upgrades=upgrades)
+                                                  chain=SHADOW_CHAIN, upgrades=upgrades, version_h=version_h)
         else:
             out["test"][profile] = network_params(chainparams, params_h, cls, "test " + profile, base=TESTNET_BASE,
-                                                  upgrades=upgrades)
+                                                  upgrades=upgrades, version_h=version_h)
     yb = {}
     for fn in YB_COLUMNS:
         body = brace_body(params_cpp, "const Params& %s()" % fn)

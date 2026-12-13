@@ -287,13 +287,15 @@ struct Params {
     int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 
     /**
-     * The minimum peer protocol version from nPQCoinbaseOnlyHeight on (pqready plan PQ-D26, RC-3), and the
+     * The minimum peer protocol version from nPQCoinbaseHeight (step 1) on (pqready plan PQ-D26, RC-3; the lead
+     * architect 2026-12-13: at step 1, so pre-PQREADY nodes drop off before they could split on an unshielded
+     * post-quantum coinbase spend), and the
      * version this node advertises on such a network (net.cpp PushVersion). 0 (this default): none, the
      * node advertises PROTOCOL_VERSION and holds peers to the current epoch's version only. Set on the fast
-     * testnet alone (PQ_COINBASE_STEP2_PROTOCOL_VERSION); mainnet, the other testnets and regtest keep 0.
+     * testnet alone (PQ_COINBASE_PROTOCOL_VERSION); mainnet, the other testnets and regtest keep 0.
      * Not a consensus rule: a peer-selection rule, as the epochs' nProtocolVersion.
      */
-    int nPQCoinbaseOnlyProtocolVersion = 0;
+    int nPQCoinbaseProtocolVersion = 0;
 
     /**
      * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,

@@ -700,9 +700,9 @@ public:
         // step 2 + 1,152 blocks (one day at 75 s), a multiple of 16. Not below step 2 nor Yugen (init.cpp), and
         // above the highest checkpoint (cross-line contract rule 1). The other networks keep NO_ACTIVATION_HEIGHT.
         consensus.nSaplingWithdrawOnlyHeight = 535072;
-        // RC-3 (PQ-D26): from step 2 this network disconnects peers below the step 2 protocol version, which a
-        // node of this release advertises here (and only here).
-        consensus.nPQCoinbaseOnlyProtocolVersion = PQ_COINBASE_STEP2_PROTOCOL_VERSION;
+        // RC-3 (PQ-D26, the lead architect 2026-12-13): from step 1 this network disconnects peers below the PQ
+        // coinbase protocol version, which a node of this release advertises here (and only here).
+        consensus.nPQCoinbaseProtocolVersion = PQ_COINBASE_PROTOCOL_VERSION;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;

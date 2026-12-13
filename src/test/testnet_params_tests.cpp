@@ -731,15 +731,15 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseHeight, never);
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseOnlyHeight, never);
 
-    // RC-3 (PQ-D26): only the fast testnet raises the peer protocol version at step 2 (and advertises it).
-    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyProtocolVersion, PQ_COINBASE_STEP2_PROTOCOL_VERSION);
-    BOOST_CHECK_EQUAL(PQ_COINBASE_STEP2_PROTOCOL_VERSION, 270300);
-    BOOST_CHECK(PQ_COINBASE_STEP2_PROTOCOL_VERSION > fast.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion);
+    // RC-3 (PQ-D26): only the fast testnet raises the peer protocol version, at step 1 (and advertises it).
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseProtocolVersion, PQ_COINBASE_PROTOCOL_VERSION);
+    BOOST_CHECK_EQUAL(PQ_COINBASE_PROTOCOL_VERSION, 270300);
+    BOOST_CHECK(PQ_COINBASE_PROTOCOL_VERSION > fast.vUpgrades[Consensus::UPGRADE_VAULT].nProtocolVersion);
     for (const std::string profile : {"slow", "legacy"}) {
-        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
+        BOOST_CHECK_EQUAL(TestNet(profile).GetConsensus().nPQCoinbaseProtocolVersion, 0);
     }
-    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
-    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseOnlyProtocolVersion, 0);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseProtocolVersion, 0);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseProtocolVersion, 0);
 }
 
 // Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): W is compiled for the fast testnet only, at

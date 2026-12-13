@@ -259,6 +259,14 @@ class VaultParams(unittest.TestCase):
         self.assertEqual(r["main"]["pq_falcon_height"], 0)
         self.assertEqual(r["regtest"]["vault_min_set_maturity"], 2)
         self.assertEqual(r["main"]["vault_min_set_maturity"], 16128)
+        # pqready plan RC-3: the fast testnet asks peers for the PQ coinbase protocol version from step 1; no other
+        # network has a peer minimum of its own.
+        self.assertEqual(r["test"]["fast"]["pq_peer_min_protocol_version_height"],
+                         r["test"]["fast"]["pq_coinbase_step1_height"])
+        self.assertGreater(r["test"]["fast"]["pq_peer_min_protocol_version"], r["version"]["PROTOCOL_VERSION"])
+        for net in (r["main"], r["regtest"], r["test"]["slow"], r["test"]["legacy"]):
+            self.assertEqual(net["pq_peer_min_protocol_version"], 0)
+            self.assertEqual(net["pq_peer_min_protocol_version_height"], "NO_ACTIVATION_HEIGHT")
         # The shadow-fork plan: each network's own branch IDs; mainnet's, fast's and regtest's are global.
         for net in (r["main"], r["regtest"], r["test"]["fast"], r["test"]["legacy"]):
             self.assertEqual(net["vault_branch_id"], "6d5b7a31")
