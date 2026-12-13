@@ -1311,9 +1311,9 @@ bool ContextualCheckTransaction(
     // must not be negative; Sapling outputs the transaction's own Sapling spends cover (change, a
     // Sapling-to-Sapling payment) stay valid. A coinbase has no Sapling output from step 2 already
     // (bad-cb-pq-only-shielded-output), and this height is never below step 2's (init.cpp).
-    // In the mempool the refusal scores no peer (as "only just expired" above does not): the height
-    // has no branch ID and no protocol version, so a peer a block behind it, or a wallet resending a
-    // deposit it made below it, relays such a transaction honestly. In a block it is DoS 100.
+    // In the mempool the refusal scores no peer (as an only-just-expired transaction above scores 0):
+    // the height has no branch ID and no protocol version, so a peer a block behind it, or a wallet
+    // resending a deposit it made below it, relays such a transaction honestly. In a block it is DoS 100.
     if (IsSaplingWithdrawOnlyActive(consensus, nHeight) && tx.GetValueBalanceSapling() < 0) {
         if (!isMined)
             return state.DoS(0, error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"), REJECT_INVALID, "bad-txns-sapling-withdraw-only");
