@@ -98,6 +98,16 @@ class WalletPQFeeCapTest(BitcoinTestFramework):
         self.nodes[1].generate(n)
         self.sync_all()
 
+    def wait_executing(self, node, opid):
+        import time
+        for _ in range(600):
+            [st] = node.z_getoperationstatus([opid])
+            if st['status'] != 'queued':
+                assert_equal(st['status'], 'executing')
+                return
+            time.sleep(0.05)
+        raise AssertionError('operation still queued')
+
     def op_result(self, node, opid):
         import time
         for _ in range(300):
@@ -218,7 +228,10 @@ class WalletPQFeeCapTest(BitcoinTestFramework):
         c = n1.getnewaddress()
         amount = Decimal('0.1') * (ncoins - 1)                      # needs every coin: ~8 s of SLH-DSA signing
         opid = z_sendmany_opid(n0, slh, [(c, amount)])
-        # the expiry height is fixed by the call; two blocks now make it "expiring soon" by the time it is committed
+        # The expiry height is fixed when the operation starts building (ycash6 reads the tip in the
+        # operation's worker, not at the call); two blocks after that make it "expiring soon" by the
+        # time it is committed. Mining before the worker has started would give it a fresh expiry.
+        self.wait_executing(n0, opid)
         n0.generate(2)
         res = self.op_result(n0, opid)
         assert_equal(res['status'], 'failed')
