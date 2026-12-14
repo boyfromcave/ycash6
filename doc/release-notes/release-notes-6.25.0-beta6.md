@@ -104,7 +104,10 @@ Known issue
 Known limits
 ------------
 
-1. **The known limits of 6.24.1-beta6 still apply** (its release notes, items 1 to 7).
+1. **The known limits of 6.24.1-beta6 still apply** (its release notes, items 1 to 7), checked against
+   every change since: no change in this release fixes them. Item 7 narrows on the fast testnet from
+   step 1 (527,008): prover pay paid to a post-quantum address is exempt from forced shielding there,
+   though it still matures after 100 blocks.
 2. **No mainnet or normal-testnet PQREADY, Vault or Yugen height.**
 3. **Fast testnet, from 536,224: YecWallet's and YEW's "shield into Sapling" actions are refused** by
    the node with a named message until those wallets are updated. Sapling funds stay safe and
