@@ -217,21 +217,21 @@ class VaultParams(unittest.TestCase):
         self.assertNotIn("sapling_withdraw_only_height", without["main"])
         self.assertNotIn("sapling_withdraw_only_height", without["test"]["fast"])
         w_h = PARAMS_H + "int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;\n"
-        fast_w = "        consensus.nSaplingWithdrawOnlyHeight = 535072;\n"
+        fast_w = "        consensus.nSaplingWithdrawOnlyHeight = 536224;\n"
         with_w = vp.extract(reader(klass("CMainParams", NO) + testnet(fast_extra=fast_w) + klass("CRegTestParams", NO),
                                    params_h=w_h))
-        self.assertEqual(with_w["test"]["fast"]["sapling_withdraw_only_height"], 535072)
+        self.assertEqual(with_w["test"]["fast"]["sapling_withdraw_only_height"], 536224)
         self.assertEqual(with_w["main"]["sapling_withdraw_only_height"], "NO_ACTIVATION_HEIGHT")
         self.assertEqual(vp.compare(with_w, without), [])
         self.assertEqual(vp.compare(without, with_w), [])
         unset = vp.extract(reader(base, params_h=w_h))
         self.assertEqual(vp.compare(with_w, unset),
-                         ["test.fast.sapling_withdraw_only_height: 535072 != 'NO_ACTIVATION_HEIGHT'"])
+                         ["test.fast.sapling_withdraw_only_height: 536224 != 'NO_ACTIVATION_HEIGHT'"])
         # The skip is W's alone: a coinbase step height still differs when one side sets it.
-        step = "        consensus.nPQCoinbaseHeight = 525856;\n"
+        step = "        consensus.nPQCoinbaseHeight = 527008;\n"
         stepped = vp.extract(reader(klass("CMainParams", NO) + testnet(fast_extra=step) + klass("CRegTestParams", NO)))
         self.assertEqual(vp.compare(stepped, without),
-                         ["test.fast.pq_coinbase_step1_height: 525856 != 'NO_ACTIVATION_HEIGHT'"])
+                         ["test.fast.pq_coinbase_step1_height: 527008 != 'NO_ACTIVATION_HEIGHT'"])
 
     def test_real_tree(self):
         root = os.path.join(HERE, "..")
@@ -293,7 +293,7 @@ class VaultParams(unittest.TestCase):
         # PQ-D29: the coinbase step heights are compiled for the fast testnet only, on both lines.
         fast = r["test"]["fast"]
         others = (r["main"], r["regtest"], r["test"]["slow"], r["test"]["legacy"])
-        self.assertEqual((fast["pq_coinbase_step1_height"], fast["pq_coinbase_step2_height"]), (525856, 533920))
+        self.assertEqual((fast["pq_coinbase_step1_height"], fast["pq_coinbase_step2_height"]), (527008, 535072))
         for net in others:
             for key in ("pq_coinbase_step1_height", "pq_coinbase_step2_height"):
                 self.assertEqual(net[key], "NO_ACTIVATION_HEIGHT", key)
@@ -304,9 +304,9 @@ class VaultParams(unittest.TestCase):
         for net in (fast,) + others:
             self.assertEqual("sapling_withdraw_only_height" in net, has_w)
         if has_w:
-            # A line that carries W (ycash6) sets it on the fast testnet, 535072; a line without the field
+            # A line that carries W (ycash6) sets it on the fast testnet, 536224; a line without the field
             # (ycash-dd) has has_w false and skips this.
-            self.assertEqual(fast["sapling_withdraw_only_height"], 535072)
+            self.assertEqual(fast["sapling_withdraw_only_height"], 536224)
             for net in others:
                 self.assertEqual(net["sapling_withdraw_only_height"], "NO_ACTIVATION_HEIGHT")
 
