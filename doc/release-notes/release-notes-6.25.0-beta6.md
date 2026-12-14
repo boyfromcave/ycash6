@@ -1,10 +1,6 @@
 ycashd v6.25.0-beta6 — PQREADY, beta 6
 ======================================
 
-<!-- DRAFT for the 6.25.0-beta6 cut. Every "TBD" below is filled at the cut; the release rules (R10,
-     qa/yellowback-vault-params.py notes) refuse a tag while any remains. The fast-testnet heights
-     below are decided; they are compiled in by ycash6 #230 (not yet merged). -->
-
 This is a **beta** for testing, not for production: the first release of the **PQREADY line**
 (6.25.x, `upgrade/pqready`). Network upgrades are now split into three slots, activated in this
 order: **PQREADY**, then **Vault**, then **Yugen**. PQREADY carries the post-quantum signature
@@ -32,9 +28,12 @@ What PQREADY carries
   output of a coinbase must pay a post-quantum address. From step 2 the wallet makes its own
   post-quantum mining key; `-mineraddress` must then be a post-quantum address.
 - **Sapling withdraw-only on the fast testnet**, at its own height after step 2 (ycash6 #227, merge
-  commit TBD): from that height Sapling funds can still be withdrawn, but no new value enters the
+  commit `fcf9fea1f`; the fast-testnet height in ycash6 #231, `469c0f1dc`): from that height Sapling funds can still be withdrawn, but no new value enters the
   Sapling pool there. Mainnet has no withdraw-only height; Sapling on mainnet is unchanged.
-- **Fast-testnet heights and peer protocol version** (ycash6 #230, merge commit TBD).
+- **Fast-testnet heights and peer protocol version** (ycash6 #230, merge commit `0517468916`;
+  re-cut for the 2026-12-15 deployment in ycash6 #235, `9339eeed5`).
+- **Test fixes from the full tier** (no change to the node's behaviour): ycash6 #236 (`0dbe45f03`),
+  #238 (`48a8698bd`) and #239 (`71695e3bd`).
 
 Fast testnet (testnet-yb-fast)
 ------------------------------
@@ -58,7 +57,8 @@ Sapling, and it names the rule in its refusal. YecWallet's and YEW's "shield int
 build exactly that transaction, so from this height the node refuses them with that named message
 until those wallets are updated; yewd already refuses the action by name itself (yew #81).
 
-The v4.5.0 node line (ycash-dd, merge commit TBD) carries the same fast-testnet step heights, without
+The v4.5.0 node line (ycash-dd #243, merge commit `fd5b78135`, re-cut in
+ycash-dd #247, `120f61b2c`) carries the same fast-testnet step heights, without
 Sapling withdraw-only.
 
 Who must upgrade
@@ -104,7 +104,7 @@ Known issue
 Known limits
 ------------
 
-1. TBD (carried from 6.24.1-beta6 and the PQREADY run; filled at the cut).
+1. **The known limits of 6.24.1-beta6 still apply** (its release notes, items 1 to 7).
 2. **No mainnet or normal-testnet PQREADY, Vault or Yugen height.**
 3. **Fast testnet, from 536,224: YecWallet's and YEW's "shield into Sapling" actions are refused** by
    the node with a named message until those wallets are updated. Sapling funds stay safe and
