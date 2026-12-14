@@ -346,15 +346,17 @@ class YugenBundleTest(BitcoinTestFramework):
         assert not [c for c in n1.getchaintips() if c['hash'] == tip and c['status'] == 'invalid'], n1.getchaintips()
         stop_node(n1, 1)
         # A bundle's fee is the sum of its transfers' fees: submitbundle is not held to -maxtxfee (the
-        # fast testnet's 256: absurdly-high-fee on merged bundles). Node 1 restarts with a 1,000 zat cap.
-        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, ARGS + ['-maxtxfee=0.00001'])
+        # fast testnet's 256: absurdly-high-fee on merged bundles). Node 1 restarts with a 10,000 zat cap:
+        # below the bundle's fee, and not so low that the node warns on stderr at start (the wallet's
+        # "-maxtxfee is set to a very low fee", under 0.00005), which the test runner counts as a failure.
+        self.nodes[1] = n1 = start_node(1, self.options.tmpdir, ARGS + ['-maxtxfee=0.0001'])
         connect_nodes_bi(self.nodes, 0, 1)
         sync_blocks([n0, n1])
         b, pa, pb = self.make(n1, 3, 9)
         try:
             capped = n1.submitbundle({'tx': bundle_tx(b), 'proofs': [pa, pb]})['txid']
             fee = n1.getrawmempool(True)[capped]['fee'] if capped in n1.getrawmempool() else 0
-            self.check('a bundle above -maxtxfee is accepted by submitbundle', fee > Decimal('0.00001'),
+            self.check('a bundle above -maxtxfee is accepted by submitbundle', fee > Decimal('0.0001'),
                        'fee %s' % fee)
         except JSONRPCException as e:
             self.check('a bundle above -maxtxfee is accepted by submitbundle', False, e.error['message'])
