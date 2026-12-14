@@ -1248,8 +1248,8 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
 From a height of its own, `nSaplingWithdrawOnlyHeight`, value may leave the Sapling pool and may not
 enter it. The rule belongs to YUGEN's scope (PQ-D8) but is no upgrade: a height, with no branch ID and
 no epoch, like the two steps of the PQREADY coinbase rule (doc/pqready.md). It is unset on every
-network until a release sets it (no mainnet height; on the fast testnet about a day of blocks after
-step 2, PQ-D29). Pages that describe Yugen say "from the withdraw-only height", not "from Yugen"
+network but the fast testnet, which compiles 535,072: step 2 plus 1,152 blocks, about a day at 75 s
+(PQ-D29). No mainnet height. Pages that describe Yugen say "from the withdraw-only height", not "from Yugen"
 (PQREADY plan §4.3): between the Yugen height and this one Sapling still takes deposits.
 
 The form is ZIP 219's, as upstream Zakura carries it from NU8 (`disabled_add_to_sapling_pool`, zakura-core
