@@ -1,8 +1,8 @@
 # PQREADY: the upgrade slot before Vault
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
-branch IDs below are proposed values. The fast testnet (testnet-yb-fast) compiles the coinbase rule's step heights, 525,856 and
-533,920, and the Sapling withdraw-only height 535,072; no other public network has any of them.
+branch IDs below are proposed values. The fast testnet (testnet-yb-fast) compiles the coinbase rule's step heights, 527,008 and
+535,072, and the Sapling withdraw-only height 536,224; no other public network has any of them.
 This note covers the slot and the gating split in this node.
 The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change in Yugen's
 scope (withdraw-only, at a height of its own) is doc/yugen-node.md, "Sapling withdraw-only".
@@ -121,8 +121,8 @@ Mining rewards move to post-quantum addresses in two steps, each at a height of 
 (PQREADY plan PQ-D3..PQ-D6, PQ-D11..PQ-D13, PQ-D22; the decision record
 `docs/plans/pqready/decision-coinbase-to-pq-2026-12-12.md`). The heights are consensus parameters,
 `nPQCoinbaseHeight` and `nPQCoinbaseOnlyHeight` (`src/consensus/params.h`), not upgrades: no branch
-ID, no epoch. **Only the fast testnet has them: step 1 at 525,856, step 2 at 533,920**
-(`CTestNetFastParams`, PQ-D29; with the Sapling withdraw-only height 535,072, doc/yugen-node.md).
+ID, no epoch. **Only the fast testnet has them: step 1 at 527,008, step 2 at 535,072**
+(`CTestNetFastParams`, PQ-D29; with the Sapling withdraw-only height 536,224, doc/yugen-node.md).
 Mainnet, testnet-yb-slow, testnet-legacy and regtest's compiled parameters have neither. A network with no step 2 height never
 enforces step 2. The span between the two is the grace period.
 
@@ -393,7 +393,7 @@ PQREADY is refused this way.
 run with such a release past a step height, and started again with this one, finds the record
 unchanged and keeps, with no message, the blocks the older release accepted without the rule. After
 running a release without the rule past step 1 (or past a changed height), start this one with
-`-reindex`. Only the fast testnet has step heights (525,856 and 533,920), set in a release ahead
+`-reindex`. Only the fast testnet has step heights (527,008 and 535,072), set in a release ahead
 of both, so a fast-testnet node that runs an older release past step 1 is in that state and needs
 `-reindex`. No other public network has a step height.
 

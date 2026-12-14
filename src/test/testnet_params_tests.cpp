@@ -715,8 +715,8 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
 {
     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
     const Consensus::Params& fast = TestNet("fast").GetConsensus();
-    BOOST_CHECK_EQUAL(fast.nPQCoinbaseHeight, 525856);
-    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyHeight, 533920);
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseHeight, 527008);
+    BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyHeight, 535072);
     BOOST_CHECK_EQUAL(fast.nPQCoinbaseHeight % 16, 0);
     BOOST_CHECK_EQUAL(fast.nPQCoinbaseOnlyHeight - fast.nPQCoinbaseHeight, 8064);
     // The init.cpp schedule checks hold: PQREADY at or below step 1, step 2 above it and above the YDF mandate end.

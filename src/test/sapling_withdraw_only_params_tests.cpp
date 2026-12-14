@@ -32,13 +32,13 @@ const CChainParams& TestNet(const std::string& profile)
 } // namespace
 
 // Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): W is compiled for the fast testnet only, at
-// 535,072. Mainnet, the slow and legacy profiles and regtest's compiled parameters keep it unset (regtest sets
+// 536,224. Mainnet, the slow and legacy profiles and regtest's compiled parameters keep it unset (regtest sets
 // it only from -saplingwithdrawonlyheight at init). The init.cpp schedule checks hold on the fast testnet.
 BOOST_AUTO_TEST_CASE(sapling_withdraw_only_height_fast_only)
 {
     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
     const Consensus::Params& fast = TestNet("fast").GetConsensus();
-    BOOST_CHECK_EQUAL(fast.nSaplingWithdrawOnlyHeight, 535072);
+    BOOST_CHECK_EQUAL(fast.nSaplingWithdrawOnlyHeight, 536224);
     BOOST_CHECK_EQUAL(fast.nSaplingWithdrawOnlyHeight % 16, 0);
     BOOST_CHECK(fast.nPQCoinbaseOnlyHeight != never);
     BOOST_CHECK(fast.nSaplingWithdrawOnlyHeight >= fast.nPQCoinbaseOnlyHeight);

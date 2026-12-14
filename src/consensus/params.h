@@ -257,7 +257,7 @@ struct Params {
      * carries value may not pay such a script whose scheme is not active at the block's height
      * (IsPQCoinbaseSchemeInactive, bad-cb-pq-scheme-inactive). Never below UPGRADE_PQREADY's height
      * (init.cpp). NO_ACTIVATION_HEIGHT (this default) on mainnet and the slow and legacy testnets;
-     * the fast testnet sets 525,856 (chainparams.cpp CTestNetFastParams).
+     * the fast testnet sets 527,008 (chainparams.cpp CTestNetFastParams).
      * Regtest: UPGRADE_PQREADY's height unless -pqcoinbaseheight=<h>.
      */
     int nPQCoinbaseHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -268,7 +268,7 @@ struct Params {
      * a coinbase-eligible post-quantum script and a coinbase has no shielded output, and from which
      * fCoinbaseMustBeShielded binds no coinbase coin. Strictly above nPQCoinbaseHeight and never
      * without it (init.cpp). NO_ACTIVATION_HEIGHT (this default): the network never enforces step 2.
-     * The fast testnet sets 533,920 (chainparams.cpp CTestNetFastParams).
+     * The fast testnet sets 535,072 (chainparams.cpp CTestNetFastParams).
      * Regtest: -pqcoinbaseonlyheight=<h>.
      */
     int nPQCoinbaseOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -281,7 +281,7 @@ struct Params {
      * that the spends cover. A height of its own in YUGEN's scope, not an upgrade: no branch ID, no
      * epoch. Never below nPQCoinbaseOnlyHeight (step 2) nor UPGRADE_YUGEN's height, and never
      * without step 2 (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every network until a
-     * release sets it. The fast testnet sets 535,072 (chainparams.cpp CTestNetFastParams).
+     * release sets it. The fast testnet sets 536,224 (chainparams.cpp CTestNetFastParams).
      * Regtest: -saplingwithdrawonlyheight=<h>.
      */
     int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
