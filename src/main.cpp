@@ -890,6 +890,12 @@ bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight
     return IsPQCoinbaseStep1Active(params, nSpendHeight) && IsPQCoinbaseScript(script);
 }
 
+bool IsSaplingWithdrawOnlyActive(const Consensus::Params& params, int nHeight)
+{
+    return params.nSaplingWithdrawOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.nSaplingWithdrawOnlyHeight;
+}
+
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
     // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
@@ -1298,6 +1304,23 @@ bool ContextualCheckTransaction(
         // Rules that apply generally before Canopy. These were
         // previously noncontextual checks that became contextual
         // after Canopy activation.
+    }
+
+    // Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): from params.nSaplingWithdrawOnlyHeight
+    // no transaction adds value to the Sapling pool. The Sapling value balance (spends minus outputs)
+    // must not be negative; Sapling outputs the transaction's own Sapling spends cover (change, a
+    // Sapling-to-Sapling payment) stay valid. A coinbase has no Sapling output from step 2 already
+    // (bad-cb-pq-only-shielded-output), and this height is never below step 2's (init.cpp).
+    // In the mempool the refusal scores no peer (as an only-just-expired transaction above scores 0):
+    // the height has no branch ID and no protocol version, so a peer a block behind it, or a wallet
+    // resending a deposit it made below it, relays such a transaction honestly. In a block it is DoS 100.
+    if (IsSaplingWithdrawOnlyActive(consensus, nHeight) && tx.GetValueBalanceSapling() < 0) {
+        if (!isMined)
+            return state.DoS(0, error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"), REJECT_INVALID, "bad-txns-sapling-withdraw-only");
+        return state.DoS(
+            dosLevelConstricting,
+            error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"),
+            REJECT_INVALID, "bad-txns-sapling-withdraw-only");
     }
 
     // Rules that apply to NU5 or later:
@@ -5199,6 +5222,11 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     if (chainparams.GetConsensus().nTemporaryOrchardDisablingSoftForkHeight == pindexNew->nHeight + 1) {
         mempool.removeContainingOrchard();
     }
+    // Sapling withdraw-only, likewise at its boundary: AcceptToMemoryPool refuses such transactions
+    // from the height on (ContextualCheckTransaction), and the template is not re-checked per transaction.
+    if (chainparams.GetConsensus().nSaplingWithdrawOnlyHeight == pindexNew->nHeight + 1) {
+        mempool.removeSaplingDeposits();
+    }
 
     // Update chainActive & related variables.
     UpdateTip(pindexNew, chainparams);
@@ -8687,6 +8715,21 @@ void static ProcessOrphanTx(const CChainParams& chainparams, std::set<uint256>& 
     }
 }
 
+
+/**
+ * The minimum protocol version a peer must advertise at nHeight: the current epoch's nProtocolVersion, raised
+ * to nPQCoinbaseProtocolVersion from nPQCoinbaseHeight (step 1) on a network that sets one (pqready plan PQ-D26,
+ * RC-3: the fast testnet only). Every other network gets the epoch's version, exactly as before.
+ */
+static int MinPeerProtoVersionAt(int nHeight, const Consensus::Params& params)
+{
+    int nMin = params.vUpgrades[CurrentEpoch(nHeight, params)].nProtocolVersion;
+    if (params.nPQCoinbaseProtocolVersion > 0 && IsPQCoinbaseStep1Active(params, nHeight)) {
+        nMin = std::max(nMin, params.nPQCoinbaseProtocolVersion);
+    }
+    return nMin;
+}
+
 bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string strCommand, CDataStream& vRecv, int64_t nTimeReceived)
 {
     LogPrint("net", "received: %s (%u bytes) peer=%d\n", SanitizeString(strCommand), vRecv.size(), pfrom->id);
@@ -8744,8 +8787,8 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
 
             // Reject incoming connections from nodes that don't know about the current epoch
             const Consensus::Params& consensusParams = chainparams.GetConsensus();
-            auto currentEpoch = CurrentEpoch(GetHeight(), consensusParams);
-            if (nVersion < consensusParams.vUpgrades[currentEpoch].nProtocolVersion &&
+            const int nMinPeerVersion = MinPeerProtoVersionAt(GetHeight(), consensusParams);
+            if (nVersion < nMinPeerVersion &&
                 !(
                     chainparams.NetworkIDString() == "regtest" &&
                     !GetBoolArg("-nurejectoldversions", DEFAULT_NU_REJECT_OLD_VERSIONS)
@@ -8753,8 +8796,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
             ) {
                 LogPrintf("peer=%d using obsolete version %i; disconnecting\n", pfrom->id, nVersion);
                 pfrom->PushMessage("reject", strCommand, REJECT_OBSOLETE,
-                                   strprintf("Version must be %d or greater",
-                                   consensusParams.vUpgrades[currentEpoch].nProtocolVersion));
+                                   strprintf("Version must be %d or greater", nMinPeerVersion));
                 pfrom->fDisconnect = true;
                 return false;
             }
@@ -8908,8 +8950,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
     // Disconnect existing peer connection when:
     // 1. The version message has been received
     // 2. Peer version is below the minimum version for the current epoch
-    else if (pfrom->nVersion < chainparams.GetConsensus().vUpgrades[
-        CurrentEpoch(GetHeight(), chainparams.GetConsensus())].nProtocolVersion &&
+    else if (pfrom->nVersion < MinPeerProtoVersionAt(GetHeight(), chainparams.GetConsensus()) &&
         !(
             chainparams.NetworkIDString() == "regtest" &&
             !GetBoolArg("-nurejectoldversions", DEFAULT_NU_REJECT_OLD_VERSIONS)
@@ -8918,8 +8959,7 @@ bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string
         LogPrintf("peer=%d using obsolete version %i; disconnecting\n", pfrom->id, pfrom->nVersion);
         pfrom->PushMessage("reject", strCommand, REJECT_OBSOLETE,
                             strprintf("Version must be %d or greater",
-                            chainparams.GetConsensus().vUpgrades[
-                                CurrentEpoch(GetHeight(), chainparams.GetConsensus())].nProtocolVersion));
+                            MinPeerProtoVersionAt(GetHeight(), chainparams.GetConsensus())));
         pfrom->fDisconnect = true;
         return false;
     }

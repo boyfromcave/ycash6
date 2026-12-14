@@ -13,6 +13,7 @@
 #include "primitives/yugen.h"
 
 #include "tinyformat.h"
+#include "version.h"
 #include "util/system.h"
 #include "util/strencodings.h"
 
@@ -165,7 +166,7 @@ public:
         // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
-        // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
+        // Yugen (doc/yugen-node.md, activation): no mainnet height. The fast testnet sets its own (CTestNetFastParams).
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nProtocolVersion = 270200;   // as Vault; no peer cut-off of its own on devnets
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -490,7 +491,8 @@ protected:
         // 2026-10-10): height 0, so IsPQFalconActive follows UPGRADE_PQREADY exactly and TOK-PQ binds
         // from the vault upgrade's first block.
         consensus.pqFalconHeight = 0;
-        // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
+        // Yugen (doc/yugen-node.md, activation): no height on this profile. The fast testnet sets its own below
+        // (CTestNetFastParams, 513488); regtest by -nuparams only.
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nProtocolVersion = 270200;   // as Vault; no peer cut-off of its own on devnets
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -689,6 +691,19 @@ public:
         // (513,080) + 400, rounded up to a multiple of 16. Mainnet, the other testnet profiles and regtest
         // keep NO_ACTIVATION_HEIGHT (qa/yugen/release-activation.py).
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight = 513488;
+        // The PQREADY coinbase rule on the fast testnet only (PQ-D29, the lead architect 2026-12-13): deployment
+        // 2026-12-15 16:00 UTC at 75 s blocks, step 1 = that height + one day (1,152 blocks), rounded up to a
+        // multiple of 16; step 2 = step 1 + one week (8,064). Both above the tip at the cut (R-13), so every block
+        // already mined stays valid. Mainnet, the other testnet profiles and regtest keep NO_ACTIVATION_HEIGHT.
+        consensus.nPQCoinbaseHeight = 527008;
+        consensus.nPQCoinbaseOnlyHeight = 535072;
+        // Sapling withdraw-only on the fast testnet only (PQ-D8, PQ-D13; doc/yugen-node.md, "Sapling withdraw-only"):
+        // step 2 + 1,152 blocks (one day at 75 s), a multiple of 16. Not below step 2 nor Yugen (init.cpp), and
+        // above the highest checkpoint (cross-line contract rule 1). The other networks keep NO_ACTIVATION_HEIGHT.
+        consensus.nSaplingWithdrawOnlyHeight = 536224;
+        // RC-3 (PQ-D26, the lead architect 2026-12-13): from step 1 this network disconnects peers below the PQ
+        // coinbase protocol version, which a node of this release advertises here (and only here).
+        consensus.nPQCoinbaseProtocolVersion = PQ_COINBASE_PROTOCOL_VERSION;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;
@@ -924,7 +939,7 @@ public:
         consensus.vUpgrades[Consensus::UPGRADE_VAULT].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
         consensus.nVaultMinSetMaturity = 2;   // D-Q-31 scaled for the suites (bridge-shaped regtest sets use 2-3) (mainnet and testnet-yb-slow 16,128, testnet-yb-fast 48)
-        // Yugen (doc/yugen-node.md, activation): no mainnet or testnet height; regtest by -nuparams only.
+        // Yugen (doc/yugen-node.md, activation): regtest by -nuparams only (the fast testnet's height: CTestNetFastParams).
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nProtocolVersion = 270200;   // as Vault; no peer cut-off of its own on devnets
         consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight =
             Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -1086,6 +1101,10 @@ public:
     void SetRegTestPQCoinbaseHeights(int step1Height, int step2Height) {
         consensus.nPQCoinbaseHeight = step1Height;
         consensus.nPQCoinbaseOnlyHeight = step2Height;
+    }
+
+    void SetRegTestSaplingWithdrawOnlyHeight(int height) {
+        consensus.nSaplingWithdrawOnlyHeight = height;
     }
 
     void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
@@ -1304,6 +1323,11 @@ void UpdateNetworkUpgradeParameters(Consensus::UpgradeIndex idx, int nActivation
 void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height)
 {
     regTestParams.SetRegTestPQCoinbaseHeights(step1Height, step2Height);
+}
+
+void UpdateRegtestSaplingWithdrawOnlyHeight(int height)
+{
+    regTestParams.SetRegTestSaplingWithdrawOnlyHeight(height);
 }
 
 bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)

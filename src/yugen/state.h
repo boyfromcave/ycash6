@@ -335,6 +335,12 @@ bool TxRunScriptsAll(const CTransaction& tx, const std::function<bool(const CScr
 // nextHeight ("yugen-bundle-payee-not-pq" from step 2, "yugen-bundle-payee-scheme-inactive" from step 1),
 // or "" when it has. Asked when a bundle enters the mempool and, through StaleInPool, after every tip change.
 std::string PayeePolicyRefusal(const CTransaction& tx, int nextHeight, const Consensus::Params& consensus);
+// getcoinbasetemplatefor (the PQREADY coinbase rule): why a coinbase at nHeight cannot carry this record run (a
+// payee with value at a script that is not post-quantum from step 2, "pq-coinbase-record-run-not-pq", checked
+// over the whole run first; at a post-quantum script whose scheme is not active from step 1,
+// "pq-coinbase-record-run-scheme-inactive"), or "" when it can.
+std::string RecordRunCoinbaseRefusal(const std::vector<std::pair<CAmount, CScript>>& run, int nHeight,
+                                     const Consensus::Params& consensus);
 // Template policy: a Yugen transaction a template left out as the likely cause of a failed trial or
 // validity test is not selected again until the tip moves (TipChanged, DisconnectBlock). cs_main.
 void TemplateRefuse(const uint256& txid);

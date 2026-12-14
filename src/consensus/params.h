@@ -256,7 +256,8 @@ struct Params {
      * its own, not an upgrade: no branch ID, no epoch. From the same height a coinbase output that
      * carries value may not pay such a script whose scheme is not active at the block's height
      * (IsPQCoinbaseSchemeInactive, bad-cb-pq-scheme-inactive). Never below UPGRADE_PQREADY's height
-     * (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every public network: none is set.
+     * (init.cpp). NO_ACTIVATION_HEIGHT (this default) on mainnet and the slow and legacy testnets;
+     * the fast testnet sets 527,008 (chainparams.cpp CTestNetFastParams).
      * Regtest: UPGRADE_PQREADY's height unless -pqcoinbaseheight=<h>.
      */
     int nPQCoinbaseHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
@@ -267,9 +268,34 @@ struct Params {
      * a coinbase-eligible post-quantum script and a coinbase has no shielded output, and from which
      * fCoinbaseMustBeShielded binds no coinbase coin. Strictly above nPQCoinbaseHeight and never
      * without it (init.cpp). NO_ACTIVATION_HEIGHT (this default): the network never enforces step 2.
+     * The fast testnet sets 535,072 (chainparams.cpp CTestNetFastParams).
      * Regtest: -pqcoinbaseonlyheight=<h>.
      */
     int nPQCoinbaseOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
+     * Sapling withdraw-only (PQREADY plan PQ-D8, PQ-D13; IsSaplingWithdrawOnlyActive;
+     * doc/yugen-node.md, "Sapling withdraw-only"): the height from which a transaction's Sapling
+     * value balance (valueBalanceSapling) must not be negative, so no transaction adds value to the
+     * Sapling pool; it may still spend Sapling notes and make Sapling outputs (change, transfers)
+     * that the spends cover. A height of its own in YUGEN's scope, not an upgrade: no branch ID, no
+     * epoch. Never below nPQCoinbaseOnlyHeight (step 2) nor UPGRADE_YUGEN's height, and never
+     * without step 2 (init.cpp). NO_ACTIVATION_HEIGHT (this default) on every network until a
+     * release sets it. The fast testnet sets 536,224 (chainparams.cpp CTestNetFastParams).
+     * Regtest: -saplingwithdrawonlyheight=<h>.
+     */
+    int nSaplingWithdrawOnlyHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
+     * The minimum peer protocol version from nPQCoinbaseHeight (step 1) on (pqready plan PQ-D26, RC-3; the lead
+     * architect 2026-12-13: at step 1, so pre-PQREADY nodes drop off before they could split on an unshielded
+     * post-quantum coinbase spend), and the
+     * version this node advertises on such a network (net.cpp PushVersion). 0 (this default): none, the
+     * node advertises PROTOCOL_VERSION and holds peers to the current epoch's version only. Set on the fast
+     * testnet alone (PQ_COINBASE_PROTOCOL_VERSION); mainnet, the other testnets and regtest keep 0.
+     * Not a consensus rule: a peer-selection rule, as the epochs' nProtocolVersion.
+     */
+    int nPQCoinbaseProtocolVersion = 0;
 
     /**
      * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,

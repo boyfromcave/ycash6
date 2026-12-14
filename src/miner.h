@@ -80,6 +80,24 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
  *  `minerAddr` is left as it is. */
 void RefreshMinerAddress(MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus);
 
+/** The wallet was locked, unlocked or encrypted (CCryptoKeyStore::NotifyStatusChanged; init connects the wallet). */
+void NotifyMinerWalletStatusChanged();
+
+/** What the built-in miner last resolved its address against: the tip and the wallet's lock state. */
+struct MinerAddressRefreshGate {
+    uint256 tip;
+    uint64_t walletStatus = 0;
+    bool resolved = false;
+};
+
+/** RefreshMinerAddress for the built-in miner's loop: the address is resolved again only when the tip or the
+ *  wallet's lock state has changed since the last call. A template the PQREADY coinbase rule refuses (a locked
+ *  wallet at step 2) is retried every second; without the gate each retry reserved and returned a keypool key.
+ *  A wallet fixed live without a restart (a seed or key added) is resolved again only on the next tip or lock-state
+ *  change, not at once: restart the node, as the refusal message says. */
+void RefreshMinerAddress(MinerAddress& minerAddr, const CBlockIndex* tip, const Consensus::Params& consensus,
+                         MinerAddressRefreshGate& gate);
+
 class IsValidMinerAddress
 {
 public:

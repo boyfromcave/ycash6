@@ -1167,7 +1167,10 @@ then a spend; locked refusal; dump refusal).
 Yugen -> Yugen and Yugen -> transparent are the engine's `send`/`withdraw`. Yugen -> Sapling is two
 transactions (a Yugen transaction has no Sapling part, W-TX): withdrawal to a fresh keypool address,
 then the stock Sapling send of that whole coin; the same shape as yewd's Y-W9 and the reverse of N-S3,
-and as visible (the hop links the two; decision Y-10's turnstile crossing). One operation id.
+and as visible (the hop links the two; decision Y-10's turnstile crossing). One operation id. Yugen ->
+Sapling ends at the Sapling withdraw-only height (the second transaction is a deposit into Sapling): refused
+at the call from then on, and an operation whose Sapling leg meets the boundary fails with the withdrawal's
+txid and the transparent address that holds the coins ("Sapling withdraw-only" below).
 
 ### Decision N-A4: backup by the seed line; counters on restore
 The mnemonic alone restores the account (N-A2); the `yugenseed=` line also restores an account whose
@@ -1239,6 +1242,181 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
   when its signer socket would be 97 to 100 bytes (`test_framework/kogany.py` `yewd_datadir`):
   yewd-signer binds a temporary name a few bytes longer than the socket, which overflows macOS's
   sun_path ("the signer did not start").
+
+## Sapling withdraw-only (PQREADY plan PQ-D8, PQ-D13, N-6)
+
+From a height of its own, `nSaplingWithdrawOnlyHeight`, value may leave the Sapling pool and may not
+enter it. The rule belongs to YUGEN's scope (PQ-D8) but is no upgrade: a height, with no branch ID and
+no epoch, like the two steps of the PQREADY coinbase rule (doc/pqready.md). It is unset on every
+network but the fast testnet, which compiles 536,224: step 2 plus 1,152 blocks, about a day at 75 s
+(PQ-D29). No mainnet height. Pages that describe Yugen say "from the withdraw-only height", not "from Yugen"
+(PQREADY plan §4.3): between the Yugen height and this one Sapling still takes deposits.
+
+The form is ZIP 219's, as upstream Zakura carries it from NU8 (`disabled_add_to_sapling_pool`, zakura-core
+commit `e9ef67982`, "stop new value entering the Sapling pool from NU8"; it is not in kogany's pin `b44ec121d`,
+which has only the Orchard counterpart `disabled_add_to_orchard_pool`): the Sapling value balance must not be
+negative. Ycash keys it on its own height `W`, never on NU8 (which Ycash does not activate), and takes only that
+check: upstream's companion `coinbase_has_no_sapling_outputs` is not ported, because from `B` the PQREADY
+coinbase rule already refuses any Sapling output in a coinbase (rule 4). Sapling outputs stay allowed where the
+transaction's own Sapling spends cover them, so a send from Sapling keeps its Sapling change and
+Sapling-to-Sapling payments continue; a wallet never has to sweep whole notes.
+
+### Cross-line contract
+
+The consensus rule as every node line implements it (ycash6 and koganyd; ycash-dd has no Yugen and no
+part in it), word for word. `W` is the withdraw-only height, `B` the step 2 height of the PQREADY
+coinbase rule, `Y` the Yugen height. A height that is not set is never reached (ycashd's
+`NO_ACTIVATION_HEIGHT` sentinel is not a height; kogany's is an absent `Option<Height>`). `h` is the height the
+rule is evaluated at: **in a block, that block's height; in the mempool (and for a block template), the
+height of the next block, tip + 1.** *vb(tx)* is the signed `valueBalanceSapling` field exactly as serialized
+(zatoshi: the v4 `valueBalance` field, `valueBalanceSapling` in a v5 transaction; ycashd
+`CTransaction::GetValueBalanceSapling()`, kogany `tx.sapling_value_balance().sapling_amount()`, the
+`sapling_shielded_data` value balance), which is the value of the transaction's Sapling spends less the value of
+its Sapling outputs. It is **not** the change of the chain's Sapling value pool, which has the opposite sign.
+A transaction with no Sapling spends and no Sapling outputs has vb(tx) = 0, because
+`bad-txns-valuebalance-nonzero` refuses anything else first.
+
+1. **A transaction at height `h >= W` with vb(tx) < 0 is invalid: `bad-txns-sapling-withdraw-only`.**
+   vb(tx) == 0 is valid under this rule, with or without Sapling outputs; vb(tx) > 0 is valid. The test is
+   keyed on `W` alone: no network upgrade, branch ID or epoch enters it. **Every transaction in the block is
+   examined, whatever its version group** (coinbase, vault/YED, Yugen leaf and bundle, any other); a Yugen
+   transaction has no Sapling part (`bad-yugen-tx-shielded-parts`), so its vb is 0. A contextual transaction
+   check: it is not repeated when the block connects. ycashd skips it, like every transaction check, only
+   with `-ibdskiptxverification` (off by default) and only for blocks at or below the last checkpoint during
+   initial download; kogany's checkpoint verifier skips every transaction rule up to its checkpoint. So each
+   line's checkpoints must stay below `W`: neither line may add a checkpoint at or above `W` unless the
+   other adds the same one. A consensus failure of the block (DoS 100). A mempool refusal scores
+   no peer (ycashd DoS 0, kogany a cooldown, never a ban): `W` has no branch ID and no protocol version, so a
+   peer whose tip is a block behind `W`, or a wallet resending a deposit it made below `W`, relays such a
+   transaction honestly. Peer scoring is not a consensus rule; the block verdict is the same on both lines. With
+   `-whitelistforcerelay` (on by default) ycashd relays such a deposit from a whitelisted peer onwards,
+   since it relays every refusal scored 0 from one (`src/main.cpp`, "Force relaying tx"); the exposure is
+   that of every DoS-0 refusal, and each receiver refuses the deposit in turn.
+2. **Nothing else changes.** No new test on Sapling spends, Sprout (closed to deposits since Canopy,
+   `bad-txns-vpub_old-nonzero`), Orchard (no NU5 on Ycash), transparent or post-quantum outputs, or Yugen
+   transactions. Sapling to Yugen moves through a transparent or post-quantum hop, which is a withdrawal
+   from Sapling (vb > 0).
+3. **Below `W`**, or on a network without `W`, nothing changes: a Sapling deposit is valid as before,
+   also between `Y` and `W`.
+4. **Coinbase.** This rule adds no coinbase-specific test. From `B` the PQREADY coinbase rule
+   (`bad-cb-pq-only-shielded-output`, checked first) refuses any Sapling output in a coinbase, a zero-valued
+   one included, and `W >= B` (rule 5), so at `h >= W` a coinbase that pays Sapling is refused with that
+   reason. From `B` no coinbase coin needs to be shielded before it is spent, so closing Sapling strands no
+   coinbase coin, old or new (PQ-D13).
+5. **Schedules a node refuses to start with**, binding on both lines identically (a schedule one line
+   refuses and the other accepts fails the release train's parameter comparison): `W` set and `B` not;
+   `W < B`; `W` set and `Y` not; `W < Y`. `W = Y` and `W = B` are allowed. (`W >= Y` is decided by the
+   Yellowback lead architect, 2026-12-13: Sapling is not closed while there is no other shielded pool to
+   move to. Node-local schedule validation, not consensus: a later release can relax it without a fork.)
+6. **Policy that follows the rule** (not consensus; each line words its own messages). The mempool
+   applies rule 1 at the next block's height. **When the block at `W - 1` connects** (the next block is
+   `W`), the mempool removes every transaction with vb < 0 and its descendants; **after a reorg** whose
+   next height is `>= W` it does the same. A reorg to a next height below `W` removes nothing for this
+   rule (it refuses less there); nothing removed is kept aside, it is accepted again only when sent
+   again below `W`. The node's block template never holds such a transaction from `W` (it is taken from
+   the mempool).
+7. **Known differences in reject reason** (both nodes refuse): where a transaction or block breaks this
+   rule and one a line checks earlier, each names its earlier rule. ycashd checks this rule in
+   `ContextualCheckTransaction` after the expired-transaction test, the version and size tests, the
+   PQREADY coinbase checks and the Canopy `vpub_old` rule; the pre-NU5 `bad-tx-expiry-height-too-high`
+   test, the NU5 rules and the Sapling proof and signature checks come later (so a transaction with
+   `nExpiryHeight` at or above 500,000,000 and vb < 0 at `h >= W` gets `bad-txns-sapling-withdraw-only`
+   from ycashd).
+
+**Shared vectors.** `src/test/data/sapling_withdraw_only_vectors.json` (format
+`ycash-sapling-withdraw-only-vectors-1`): raw v4 Sapling transactions on regtest with their vb, Sapling spend
+and output counts, and rule 1's verdict at `W - 1`, `W` and `W + 1` (`W` = 20; the same in a block and in the
+mempool; every case valid with no `W`). The cases are the sign's boundary (vb = -1 invalid from `W`; vb = 0
+with Sapling outputs valid; vb = +1 valid), a transparent-to-Sapling deposit, a withdrawal with Sapling
+change, a Sapling-to-Sapling payment and a transaction with no Sapling part. The inputs are not real coins:
+the verdict is this rule's alone, as a contextual transaction check gives it. kogany pins the file
+byte-identical (`testdata/yellowback/PIN`, audit leg (c); to be added on kogany) and replays it, calling
+the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at start-up); the file changes only with the rule
+(`src/gtest/test_sapling_withdraw_only.cpp` writes it, and checks it in `SaplingWithdrawOnly.SharedVectors`).
+
+### This node
+
+- Consensus: `Consensus::Params::nSaplingWithdrawOnlyHeight` (`src/consensus/params.h`),
+  `IsSaplingWithdrawOnlyActive` (`src/main.h`), the check in `ContextualCheckTransaction`
+  (`src/main.cpp`).
+- Start-up (`src/init.cpp`): rule 5; regtest sets the height with `-saplingwithdrawonlyheight=<h>`
+  (refused on other networks). The block tree records the height the chain was validated under
+  (`saplingwithdrawonlyheight`, beside the coinbase heights' record): where it differs and the chain
+  holds a block at or above the smaller of the old and new heights, or there is no record and the chain
+  reaches the height, the node refuses to start and names `-reindex`. Not a consensus rule.
+- Mempool: `CTxMemPool::removeSaplingDeposits` (`src/txmempool.cpp`), called from `ConnectTip` at the
+  block before `W` (as the Orchard soft fork's removal) and from `removeForReorg` where the next height
+  is `>= W`.
+- RPC: `getblockchaininfo` carries `"saplingWithdrawOnly": {"height": n, "nextblock": bool}` only on a
+  network that has the height (no change where it is unset; rpcversion stays 14, PQ-D16).
+- Mempool log: each transaction removed at the boundary or after a reorg is logged always (not only under
+  `-debug=mempool`), with its txid and the number removed with it. It stays unmined: the sender's wallet keeps
+  its inputs marked spent until it expires or is abandoned (`abandontransaction`), and the payment is then sent
+  again to a transparent, post-quantum or Yugen address. Its descendants may belong to other wallets.
+- Wallet: refused by name (`Sapling withdraw-only: ... (bad-txns-sapling-withdraw-only)`) where the next
+  block is at or above `W`, before any proof is made: `z_sendmany` from a transparent, post-quantum or
+  `ANY_TADDR` source to a Sapling address (at the call), or to a unified address whose receiver the wallet
+  picks is Sapling (in the operation, `TransactionEffects::ApproveAndBuild`); a `z_sendmany` from a Sapling
+  or unified source whose Sapling outputs, change included, exceed the Sapling notes it spends (in the
+  operation; for a Sapling address source this cannot happen: its notes cover its payments and change);
+  `z_shieldcoinbase` into Sapling, from a transparent or a post-quantum address, and `z_mergetoaddress` into
+  Sapling (at the call; a merge of Sapling notes alone into Sapling is allowed); `z_sendmany` from the Yugen
+  account to a Sapling address (at the call: its Sapling leg is a deposit); `yed_redeem` (and its VOID
+  release), `yed_claim` and `yed_withdrawbond` with a Sapling `to` (`bad-address: to: Sapling withdraw-only
+  ...`, at the call, before any carrier or coin selection; `src/rpc/yellowbackwallet.cpp`, since
+  `src/yellowback` is shared byte for byte with ycash-dd). `yed_sweepcarriers` never pays Sapling. Sapling to transparent, post-quantum or Yugen sends, with
+  Sapling change, are unchanged.
+- Change from `W`: a source that can hold transparent coins and Sapling notes together (a unified address or
+  viewing key) sends its change to its transparent receiver instead of Sapling where the Sapling notes it
+  spends might not cover the change (the bound leaves out the fee, so it errs towards transparent). Where
+  the privacy policy allows transparent change and the key has a transparent part, the wallet therefore
+  never refuses on change alone a send the node would accept; otherwise the change stays Sapling and such a
+  send is refused by name. The change address is chosen once, at the first coin selection (unreachable on
+  Ycash today: no unified address or viewing key can be a source). A Sapling address's change stays at that address, a transparent address's is
+  transparent, and unified accounts need NU5, which Ycash does not activate.
+- Yugen to Sapling across `W`: the Sapling leg is a second transaction made after the withdrawal (for a
+  bundled withdrawal, after its bundle is mined). If the boundary passes meanwhile, the Sapling leg is
+  refused and the operation fails with the withdrawal's txid and the wallet's own transparent address that
+  holds the coins (spendable there, with no manual key steps); a Sapling leg accepted just before `W` and
+  dropped at the boundary leaves them at that address too.
+- `-migration` (Sprout to Sapling): makes and sends no batch whose block is at or above `W`, logged once;
+  Sprout funds leave with `z_sendmany` to a transparent or post-quantum address.
+- Tests: `src/gtest/test_sapling_withdraw_only.cpp` (rules 1 to 3, the sign's boundary, the mempool removal
+  with a descendant, and the shared vectors), `qa/rpc-tests/sapling_withdraw_only.py` (before, at and after
+  `W`, the boundary in both mempools, the wallet refusals including a unified address, the Yugen account and
+  a post-quantum coinbase, a real Sapling change note, the stranding test with step 2, a reorg across `W`,
+  and three bundled deposits into Yugen after `W`: from the Sapling withdrawal's transparent coin, from a
+  legacy coinbase coin taken to transparent, and from a post-quantum coin),
+  `qa/rpc-tests/sapling_withdraw_only_heights.py` (rule 5 and the changed-height guard). Both scripts
+  need the Yugen verifier helper (the first also the account engine and TEST-ONLY bundle proofs) and run in
+  the Yugen job.
+
+### Operators and releases
+
+`W` has no branch ID, so it ships in a mandatory release well before the height, together with `B`: a node on
+an older release would accept a block at or above `W` that holds a Sapling deposit and keep relaying deposits
+(an upgraded peer scores each one DoS 10). A node that reaches `W` on an older release and is then upgraded
+validates the chain again with `-reindex` (the start-up guard says so; `-reindex-chainstate` is not enough,
+because it does not run the contextual checks again). Pools and wallets pay transparent, post-quantum or
+Yugen addresses from `W` (doc/pool-operators-pq-payouts.md, doc/yellowback-mining.md).
+
+### The four-part check and the in-tier answer
+
+DigiByte has no shielded pool and so no rule on a pool's inflow; nothing is ported. The reference is
+Zcash's own form as Ycash carries it: Canopy closed Sprout to deposits with one contextual test of each
+JoinSplit's `vpub_old` (`ContextualCheckTransaction`, `src/main.cpp`), keyed on an upgrade; and upstream
+Zakura closes Sapling from NU8 with a test that the Sapling value balance is not negative (ZIP 219,
+`disabled_add_to_sapling_pool`, zakura-core `e9ef67982`; kogany map §3d). The
+Ycash equivalent is `ContextualCheckTransaction` with the block's height, which lacks an upgrade for this
+rule (W is a height without a branch ID, PQ-D13). So the adaptation is one height-gated test of
+`valueBalanceSapling` beside the Sprout one, a start-up order of the heights, and the mempool's removal at
+the boundary.
+
+In-tier: a height-gated check of a field every Sapling transaction already commits to; no opcode, no
+transaction field, no state. Nothing cheaper expresses it: no script sees the Sapling value balance, and
+a policy rule would not bind miners. Given up for the smaller footprint: a uniform "from Yugen"
+statement (one more height per network), and any carve-out for coinbase coins (option B of §4.3, refused:
+it would leave Sapling open for as long as legacy coinbase exists).
 
 ## Design decisions referenced in the code (Y-n)
 

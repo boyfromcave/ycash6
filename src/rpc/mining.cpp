@@ -1243,15 +1243,13 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         if (!yugenTail.ok)
             throw JSONRPCError(RPC_MISC_ERROR, "yugen-template-trial-failed: " + yugenTail.reason);
         // The PQREADY coinbase rule, step 2: the record run is coinbase outputs, so no coinbase over a bundle that
-        // pays a prover at another kind of script is valid (getblocktemplate leaves such a bundle out).
-        if (IsPQCoinbaseStep2Active(consensus, nHeight))
-            for (const auto& r : yugenTail.run)
-                if (r.first != 0 && !IsPQCoinbaseScript(r.second))
-                    throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-not-pq: a named Yugen bundle pays a prover at a script that is not post-quantum");
-        if (IsPQCoinbaseStep1Active(consensus, nHeight))
-            for (const auto& r : yugenTail.run)
-                if (r.first != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, r.second))
-                    throw JSONRPCError(RPC_MISC_ERROR, "pq-coinbase-record-run-scheme-inactive: a named Yugen bundle pays a prover at a post-quantum script whose scheme is not active");
+        // pays a prover at another kind of script is valid (getblocktemplate leaves such a bundle out). From step 1
+        // the same for a prover's script whose scheme is not active (yugen::RecordRunCoinbaseRefusal).
+        const std::string runRefusal = yugen::RecordRunCoinbaseRefusal(yugenTail.run, nHeight, consensus);
+        if (runRefusal == "pq-coinbase-record-run-not-pq")
+            throw JSONRPCError(RPC_MISC_ERROR, runRefusal + ": a named Yugen bundle pays a prover at a script that is not post-quantum");
+        if (!runRefusal.empty())
+            throw JSONRPCError(RPC_MISC_ERROR, runRefusal + ": a named Yugen bundle pays a prover at a post-quantum script whose scheme is not active");
 
         // The tag a coinbase built now carries: what CreateNewBlock would write, read into a local.
         if (yellowback::g_yellowback)
