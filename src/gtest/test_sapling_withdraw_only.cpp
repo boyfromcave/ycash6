@@ -123,7 +123,8 @@ bool Check(const CTransaction& tx, int height, bool isMined, CValidationState& s
 } // namespace
 
 // Rule 1 and 2: from W a transaction with a negative Sapling value balance is invalid, with
-// bad-txns-sapling-withdraw-only; DoS 100 in a block, 10 in the mempool (a constricting rule).
+// bad-txns-sapling-withdraw-only; DoS 100 in a block. In the mempool the refusal scores no peer
+// (DoS 0) at any height from W: a peer a block behind W relays a deposit honestly.
 TEST_F(SaplingWithdrawOnly, DepositRefusedFromTheHeight)
 {
     auto txs = BuildTxs();
@@ -139,8 +140,9 @@ TEST_F(SaplingWithdrawOnly, DepositRefusedFromTheHeight)
         EXPECT_EQ(dos, 100);
         EXPECT_FALSE(Check(txs.deposit, h, false, pool)) << h;
         EXPECT_EQ(pool.GetRejectReason(), "bad-txns-sapling-withdraw-only");
+        dos = -1;
         EXPECT_TRUE(pool.IsInvalid(dos));
-        EXPECT_EQ(dos, 10);
+        EXPECT_EQ(dos, 0);
     }
 }
 
