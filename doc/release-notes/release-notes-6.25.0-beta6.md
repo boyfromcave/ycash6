@@ -91,6 +91,16 @@ Reviews
 
 Every change in this release was reviewed before merge. Two independent reviews performed.
 
+Known issue
+-----------
+
+- **A Sapling send right after a block can be refused** with
+  `bad-txns-sapling-duplicate-nullifier`. For a second or two after a block connects, the
+  wallet has not yet seen that block and can offer a note it just spent. The node refuses the
+  transaction, so nothing is lost and nothing reaches the network; the same send retried a second
+  or two later succeeds. The behaviour is inherited from upstream zcashd and is present in earlier
+  releases; a fix is planned for a later release.
+
 Known limits
 ------------
 
