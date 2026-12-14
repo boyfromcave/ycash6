@@ -143,7 +143,9 @@ class YellowbackTagV2FalconTest(YellowbackTestFramework):
         fn_tags = [x for x in range(FALCON, user.getblockcount() + 1) if user.yed_gettag(str(x)).get('payoutScheme') == 'fn-dsa-512']
         assert fn_tags, 'no FN-DSA tag after Falcon'
         ref = user.getblockcount() - REF_LAG
-        picks = self.defaults(user, ref)
+        # the draw is weighted by tag over the payee window, seeded by blockHash(R): the FN-DSA pool holds about one
+        # tag in five there, so 40 selectors miss it about once in a hundred runs; 400 make a miss negligible
+        picks = self.defaults(user, ref, n=400)
         assert fn_addr in picks, picks
 
         print('the Python model agrees (state hash)')
