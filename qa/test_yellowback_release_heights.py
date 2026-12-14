@@ -366,8 +366,13 @@ class ReleaseHeights(unittest.TestCase):
     def test_off_line_version_is_refused_even_when_warning(self):
         code, out = run(["--warn", "--release-version", "6.21.4-rc1"])
         self.assertEqual(code, 1, out)
-        # REPO's own line: 6.24.x on the Yugen line (src/yugen/), else 6.22.x.
-        self.assertIn("not 6.24.x" if os.path.isdir(os.path.join(REPO, "src", "yugen")) else "not 6.22.x", out)
+        # REPO's own line: 6.25.x on the PQREADY line (src/yugen/ and UPGRADE_PQREADY), 6.24.x on the Yugen
+        # line (src/yugen/), else 6.22.x.
+        want = "not 6.22.x"
+        if os.path.isdir(os.path.join(REPO, "src", "yugen")):
+            with open(os.path.join(REPO, "src", "consensus", "params.h"), encoding="utf-8") as fh:
+                want = "not 6.25.x" if "UPGRADE_PQREADY," in fh.read() else "not 6.24.x"
+        self.assertIn(want, out)
 
     def test_yugen_tree_releases_6_24(self):
         root = os.path.join(self.tmp, "yugen")
@@ -377,6 +382,16 @@ class ReleaseHeights(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("not 6.24.x (the Yugen release line)", out)
         code, out = run(["--warn", "--root", root, "--release-version", "6.24.0-beta6"])
+        self.assertEqual(code, 0, out)
+
+    def test_pqready_tree_releases_6_25(self):
+        root = os.path.join(self.tmp, "pqready")
+        write_tree(root, params_h=PARAMS_H + "enum UpgradeIndex : uint32_t {\n    UPGRADE_PQREADY,\n};\n")
+        os.makedirs(os.path.join(root, "src", "yugen"))
+        code, out = run(["--warn", "--root", root, "--release-version", "6.24.1-beta6"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("not 6.25.x (the PQREADY release line)", out)
+        code, out = run(["--warn", "--root", root, "--release-version", "6.25.0-beta6"])
         self.assertEqual(code, 0, out)
 
     def rc_tree(self, name, **kw):

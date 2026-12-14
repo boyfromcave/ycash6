@@ -33,6 +33,7 @@
 #   --other-json FILE    extract JSON of the other node line
 #   --release-version    when set, VER must be a 6.22.x release version (the vault release line;
 #                        6.24.x when ROOT has src/yugen/, the Yugen line (6.23.x until beta5);
+#                        6.25.x when ROOT also has UPGRADE_PQREADY in src/consensus/params.h, the PQREADY line;
 #                        ycash-dd pairing tags), and its suffix names the stage
 #   --stage              the stage, when no version names it (default: final, the strictest)
 #   exit 0 when the parameters may ship; exit 1 when they may not; exit 2 when the extractor
@@ -70,7 +71,10 @@ if [ -n "$relver" ]; then
     exit 1
   fi
   # The Yugen line (src/yugen/ in the tree read) releases 6.24.x (6.23.x until beta5) and carries the same Vault rules.
-  if [ -d "$root/src/yugen" ]; then want=6.24; wline="the Yugen release line"; else want=6.22; wline="the vault release line"; fi
+  # The PQREADY line (upgrade/pqready: src/yugen/ and UPGRADE_PQREADY in src/consensus/params.h) releases 6.25.x.
+  if [ -d "$root/src/yugen" ] && grep -q 'UPGRADE_PQREADY,' "$root/src/consensus/params.h" 2>/dev/null; then
+    want=6.25; wline="the PQREADY release line"
+  elif [ -d "$root/src/yugen" ]; then want=6.24; wline="the Yugen release line"; else want=6.22; wline="the vault release line"; fi
   case "$found" in
     "$want "*) ;;
     *)

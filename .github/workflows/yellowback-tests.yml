@@ -1343,6 +1343,9 @@ jobs:
           fi
           if [ -n "$release" ]; then
             other=upgrade/vault
+            # A PQREADY-line release (6.25.x: UPGRADE_PQREADY in the tree) falls back to ycash-dd's upgrade/pqready,
+            # which carries the slot, as yellowback-release.yml does.
+            if grep -q 'UPGRADE_PQREADY,' src/consensus/params.h && git ls-remote --exit-code --heads "$url" upgrade/pqready >/dev/null; then other=upgrade/pqready; fi
             if git ls-remote --exit-code --tags "$url" "refs/tags/vault-params/$release" >/dev/null; then other=vault-params/$release src=refs/tags; fi
           elif [ "$REF" = upgrade/yugen ]; then
             # decision Y-18: ycash-dd never carries Yugen; the Yugen line compares with its upgrade/vault

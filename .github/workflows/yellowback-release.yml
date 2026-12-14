@@ -26,7 +26,7 @@
 #   push of a tag v*            build, smoke-test, sign, create a draft release (a prerelease when
 #                               the version has -rc/-beta).
 #                               The tag must equal configure.ac's version, the version must be the
-#                               line's (6.21.x harden, 6.22.x upgrade, 6.24.x Yugen since beta6, 6.23.x before; O-7), and the release rules of
+#                               line's (6.21.x harden, 6.22.x upgrade, 6.24.x Yugen since beta6, 6.23.x before; 6.25.x PQREADY; O-7), and the release rules of
 #                               the stage the version names must hold (qa/yellowback-release-heights.sh
 #                               --release-version; testnet plan §5.1: a beta needs no release
 #                               parameters but, from 6.22.0-beta3 on, the fast testnet's YDF mandate
@@ -74,7 +74,7 @@
 #   ubuntu_18.04_x86_64   tier 2  contrib/legacy-glibc-build (Ubuntu 18.04 image, LEGACY_GLIBC=1)
 #   macos_x86_64          tier 2  macos-15-intel native; native_clang.mk notes x86_64-apple-darwin
 #                                 "is being abandoned" upstream
-# The Yugen line (src/yugen/, 6.24.x) builds the native four only (linux_x86_64, linux_aarch64,
+# The Yugen line (src/yugen/, 6.24.x; 6.25.x with PQREADY) builds the native four only (linux_x86_64, linux_aarch64,
 # macos_aarch64, macos_x86_64): each package also holds yugen-leafverify, yugen-sendbuild,
 # yewd-yugen and System B's root verifier b2verify, built from the public repositories at the commits in contrib/yugen-*/PINS, and the
 # helpers are not cross-built (doc/yugen-release.md). The version job renders the matrix.
@@ -112,6 +112,7 @@ jobs:
       prerelease: ${{ steps.v.outputs.prerelease }}
       stage: ${{ steps.v.outputs.stage }}
       line: ${{ steps.v.outputs.line }}
+      pqready: ${{ steps.v.outputs.pqready }}
       matrix: ${{ steps.v.outputs.matrix }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -145,9 +146,12 @@ jobs:
           fi
           # One release line per node line (upgrade plan O-7): the harden line (no src/vault/)
           # releases 6.21.x, the network-upgrade line (src/vault/ present) 6.22.x, the Yugen line
-          # (src/yugen/ present, upgrade/yugen) 6.24.x (6.23.x until beta5). A tag on the wrong line's version is refused,
+          # (src/yugen/ present, upgrade/yugen) 6.24.x (6.23.x until beta5), and the PQREADY line (upgrade/pqready:
+          # src/yugen/ and UPGRADE_PQREADY in src/consensus/params.h) 6.25.x; it packages as the Yugen line
+          # (line=yugen) and records pqready=true. A tag on the wrong line's version is refused,
           # and so is a strict proving run's; a proving run with strict=false only warns.
-          if [ -d src/yugen ]; then line=yugen; want=6.24
+          pqready=false; grep -q 'UPGRADE_PQREADY,' src/consensus/params.h && pqready=true
+          if [ -d src/yugen ]; then line=yugen; want=6.24; [ "$pqready" = true ] && want=6.25
           elif [ -d src/vault ]; then line=upgrade; want=6.22; else line=harden; want=6.21; fi
           if [ "$maj.$min" != "$want" ]; then
             msg="the $line line releases $want.x, but configure.ac says $maj.$min.$rev"
@@ -159,6 +163,7 @@ jobs:
           echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
           echo "stage=$stage" >> "$GITHUB_OUTPUT"
           echo "line=$line" >> "$GITHUB_OUTPUT"
+          echo "pqready=$pqready" >> "$GITHUB_OUTPUT"
           # The platforms. The Yugen line packages native builds only: its three helpers
           # (yugen-leafverify, yugen-sendbuild, yewd-yugen) are built with the runner's own rustup
           # toolchain and are not cross-built, so it has no windows (cross) and no ubuntu_18.04
@@ -187,10 +192,11 @@ jobs:
         # --release-version: beta, rc or final, testnet plan §5.1) and every compared Vault field
         # matches ycash-dd at vault-params/v<version>. A strict workflow_dispatch proving run applies
         # the same rules to the version configure.ac renders, against the pairing tag when it
-        # already exists, else against ycash-dd upgrade/vault (the commit that will be tagged); with
-        # strict=false it only warns.
+        # already exists, else against ycash-dd upgrade/vault (the commit that will be tagged; on the
+        # PQREADY line ycash-dd's upgrade/pqready, which carries the slot); with strict=false it only warns.
         env:
           VERSION: ${{ steps.v.outputs.version }}
+          OTHER_BRANCH: ${{ steps.v.outputs.pqready == 'true' && 'upgrade/pqready' || 'upgrade/vault' }}
           STRICT: ${{ github.ref_type == 'tag' || inputs.strict != false }}
         run: |
           set -euo pipefail
@@ -223,8 +229,8 @@ jobs:
               echo "comparing with the existing pairing tag vault-params/v${VERSION}"
               git fetch --depth 1 "$url" "+${ref}:refs/remotes/ycash-dd/pairing"
             elif [ "$lrc" -eq 2 ]; then
-              echo "::notice::pairing tag vault-params/v${VERSION} does not exist yet: comparing with ycash-dd upgrade/vault, and a tag push would be refused until it exists"
-              git fetch --depth 1 "$url" "+refs/heads/upgrade/vault:refs/remotes/ycash-dd/pairing"
+              echo "::notice::pairing tag vault-params/v${VERSION} does not exist yet: comparing with ycash-dd ${OTHER_BRANCH}, and a tag push would be refused until it exists"
+              git fetch --depth 1 "$url" "+refs/heads/${OTHER_BRANCH}:refs/remotes/ycash-dd/pairing"
             else
               echo "could not look up the ycash-dd pairing tag (ls-remote exit $lrc)"
               exit 1
@@ -233,13 +239,13 @@ jobs:
             qa/yellowback-release-heights.sh --release-version "$VERSION" --other-json "$RUNNER_TEMP/vault-params-other.json"
           else
             # A proving run with strict=false: the version's own stage when it renders as a 6.22
-            # (or, on the Yugen line, 6.24) release, else final; warnings only.
-            relver=(); python3 qa/yellowback-vault-params.py stage "$VERSION" | grep -q '^6\.2[24] ' && relver=(--release-version "$VERSION")
-            if git fetch --depth 1 "$url" "+refs/heads/upgrade/vault:refs/remotes/ycash-dd/upgrade-vault"; then
+            # (or, on the Yugen line, 6.24; on the PQREADY line, 6.25) release, else final; warnings only.
+            relver=(); python3 qa/yellowback-vault-params.py stage "$VERSION" | grep -q '^6\.2[245] ' && relver=(--release-version "$VERSION")
+            if git fetch --depth 1 "$url" "+refs/heads/${OTHER_BRANCH}:refs/remotes/ycash-dd/upgrade-vault"; then
               python3 qa/yellowback-vault-params.py extract --git-ref refs/remotes/ycash-dd/upgrade-vault > "$RUNNER_TEMP/vault-params-other.json"
               qa/yellowback-release-heights.sh --warn "${relver[@]}" --other-json "$RUNNER_TEMP/vault-params-other.json"
             else
-              echo "::warning::could not fetch ycash-dd upgrade/vault; skipping the divergence check"
+              echo "::warning::could not fetch ycash-dd ${OTHER_BRANCH}; skipping the divergence check"
               qa/yellowback-release-heights.sh --warn "${relver[@]}"
             fi
           fi
