@@ -2,7 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-// Sapling withdraw-only (W) chain parameters. ycash6 only: ycash-dd has no nSaplingWithdrawOnlyHeight, so
+// Sapling withdraw-only (W) chain parameters. This line only: the v4.5.0 line has no nSaplingWithdrawOnlyHeight, so
 // these cases live outside the byte-identical testnet_params_tests.cpp (qa/yellowback-cross-line.manifest).
 
 #include "chainparams.h"
