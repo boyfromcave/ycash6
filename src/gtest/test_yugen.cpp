@@ -3195,6 +3195,7 @@ TEST(Yugen, CheckTransferRefusalCodes) {
         {"bad-yugen-transfer-fee-class", "fee-too-low"},
         {"bad-yugen-anchor", "anchor-window"},
         {"tx-expiring-soon", "anchor-window"},
+        {"tx-overwinter-expired", "anchor-window"},
         {"bad-yugen-nullifier-spent", "spent"},
         {"bad-yugen-bundle-deposit-missing", "spent"},
         {"bad-yugen-nullifier-in-mempool", "conflict"},
