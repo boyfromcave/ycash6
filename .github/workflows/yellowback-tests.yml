@@ -46,9 +46,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #   schedule: ONLY the `schedule-fanout` job. GitHub runs a scheduled workflow from the DEFAULT
 #     branch's copy of this file and checks out the default branch (feature/yellowback here), so
 #     a nightly defined on harden/yellowback or upgrade/vault never ran on those branches. The
-#     dispatcher instead starts this workflow by workflow_dispatch on upgrade/vault only (owner,
-#     2026-10-09; tier nightly at 03:00, weekly on Sunday 04:00); other branches' nightlies are
-#     dispatched by hand when needed. It
+#     dispatcher instead starts this workflow by workflow_dispatch on upgrade/pqready only (lead
+#     architect, 2026-12-20; tier nightly at 03:00, weekly on Sunday 04:00); other branches' nightlies
+#     are dispatched by hand when needed. It
 #     takes effect once the default branch carries this file (or the default branch is switched
 #     to harden/yellowback for the duration of the hardening plan).
 #   workflow_dispatch, input `tier`: all (push + nightly; the default, as a dispatch ran before),
@@ -336,15 +336,16 @@ jobs:
       actions: write
     steps:
       - name: Dispatch the scheduled tiers, skipping a tip that already had a green run of the tier
-        # 03:00 daily: nightly on upgrade/yugen (the active line). Sunday 04:00: weekly (fuzz) on
-        # upgrade/yugen and nightly on upgrade/vault (lead architect, 2026-12-02: upgrade/vault weekly).
+        # 03:00 daily: nightly on upgrade/pqready (the line being built). Sunday 04:00: weekly (fuzz) on
+        # upgrade/pqready. No other branch has a scheduled tier (lead architect, 2026-12-20): upgrade/yugen
+        # and upgrade/vault are records; dispatch a tier there by hand when needed.
         # A tip whose commit already has a successful run of that tier (or tier all) is not run again;
         # the check is one API read at job start, nothing waits.
         env:
           GH_TOKEN: ${{ github.token }}
           CRON: ${{ github.event.schedule }}
         run: |
-          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/yugen:weekly upgrade/vault:nightly'; else plan='upgrade/yugen:nightly'; fi
+          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/pqready:weekly'; else plan='upgrade/pqready:nightly'; fi
           for entry in $plan; do
             branch=${entry%%:*}; tier=${entry##*:}
             sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha) || { echo "::warning::no branch $branch"; continue; }
@@ -389,8 +390,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # vaults/kogany-compat retired 2026-11-05 (its tip no longer moves); upgrade/yugen is the active line.
-        branch: [upgrade/yugen, upgrade/vault]
+        # upgrade/pqready is the line being built (2026-12-20). upgrade/vault stays while kogany's
+        # client legs take their ycashd from its node-bin (kogany-client-legs.yml, YCASH6_BRANCH);
+        # upgrade/yugen is a record and no longer refreshed.
+        branch: [upgrade/pqready, upgrade/vault]
     steps:
       - name: Dispatch tier bin when the tip's node-bin is missing or expires within 7 days
         env:
