@@ -260,17 +260,18 @@ void RecheckMempool(CTxMemPool& pool, int nextHeight, const Consensus::Params& p
     AssertLockHeld(cs_main);
     LOCK(pool.cs);
     const bool active = params.NetworkUpgradeActive(nextHeight, Consensus::UPGRADE_VAULT);
-    // A reorg has just dropped `nextHeight` below Falcon's height: evict every transaction whose
-    // inputs fail at `nextHeight`'s flags (a scheme-0x02 OP_CHECKPQSIG now SCRIPT_ERR_PQ_SCHEME),
+    // A reorg has just dropped `nextHeight` below Falcon's or Bonsai's height: evict every transaction whose
+    // inputs fail at `nextHeight`'s flags (an OP_CHECKPQSIG of that scheme now SCRIPT_ERR_PQ_SCHEME),
     // with its descendants, so neither the mempool nor a block template keeps it (review F-1).
-    if (!IsPQFalconActive(params, nextHeight) && IsPQFalconActive(params, nextHeight + 1)) {
+    if ((!IsPQFalconActive(params, nextHeight) && IsPQFalconActive(params, nextHeight + 1)) ||
+        (!IsPQBonsaiActive(params, nextHeight) && IsPQBonsaiActive(params, nextHeight + 1))) {
         CCoinsViewMemPool viewMemPool(pcoinsTip, pool);
         CCoinsViewCache view(&viewMemPool);
         std::shared_ptr<const SetSnapshot> snapshot = active && g_vaultdb ? TipSnapshot() : nullptr;
         std::vector<CTransaction> failing;
         for (CTxMemPool::indexed_transaction_set::const_iterator it = pool.mapTx.begin(); it != pool.mapTx.end(); ++it) {
             if (std::optional<std::string> why = RecheckPQScripts(it->GetTx(), view, nextHeight, snapshot, params)) {
-                LogPrint("vault", "vault: dropping %s from the mempool: Falcon is not active at %d (%s)\n", it->GetTx().GetHash().ToString(), nextHeight, *why);
+                LogPrint("vault", "vault: dropping %s from the mempool: a post-quantum scheme is not active at %d (%s)\n", it->GetTx().GetHash().ToString(), nextHeight, *why);
                 failing.push_back(it->GetTx());
             }
         }

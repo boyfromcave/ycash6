@@ -594,15 +594,19 @@ std::optional<std::string> PQFeatureParamsError(const Consensus::Params& params)
  *
  * IsPQCoinbaseScript: `script` is a coinbase-eligible post-quantum script. The eligible shapes are
  * a short explicit list with one entry, TX_PQPKH: exactly 0x20 <keyHash:32> OP_n OP_CHECKPQSIG
- * (35 bytes) where n is a scheme the registry knows (pq::IsKnownScheme, crypto/pq/scheme.h), so a
- * scheme registered later qualifies with no change here; a new shape is added to the list by the
- * upgrade that brings it (the scheme byte is OP_1..OP_16, so a scheme number above 16 would need a
- * new shape too). Whether the scheme is active yet is not asked here.
+ * (35 bytes) where n is a scheme the registry knows (pq::IsKnownScheme, crypto/pq/scheme.h), or
+ * Bonsai where it is active at nHeight: below its height, and on a network without one, its script is
+ * an ordinary output. A new shape is added to the list by the upgrade that brings it (the scheme byte is
+ * OP_1..OP_16, so a scheme number above 16 would need a new shape too). Whether scheme 0x01 or 0x02 is active yet
+ * is not asked here.
  *
  * IsPQCoinbaseSchemeInactive: `script` is a coinbase-eligible post-quantum script whose scheme is
  * not active at nHeight (scheme 0x01 from UPGRADE_PQREADY, scheme 0x02 from pqFalconHeight; a scheme
  * registered later is inactive until this function names its height). From step 1 a coinbase output
  * that carries value may not pay one: bad-cb-pq-scheme-inactive (ContextualCheckTransaction).
+ *
+ * IsPQCoinbaseSchemeUnusable: policy, never consensus: what templates and relay refuse for the block at nNextHeight,
+ * the above and a Bonsai script below the first-use height (IsPQFeatureUsable).
  *
  * IsPQCoinbaseStep1Active: nHeight is at or above params.nPQCoinbaseHeight (and UPGRADE_PQREADY is
  * active). IsPQCoinbaseStep2Active: nHeight is at or above params.nPQCoinbaseOnlyHeight.
@@ -611,8 +615,9 @@ std::optional<std::string> PQFeatureParamsError(const Consensus::Params& params)
  * with this script is not under params.fCoinbaseMustBeShielded: from step 2 every coinbase output,
  * from step 1 one that IsPQCoinbaseScript. By the spend's height alone, whenever the coin was made.
  */
-bool IsPQCoinbaseScript(const CScript& script);
+bool IsPQCoinbaseScript(const Consensus::Params& params, int nHeight, const CScript& script);
 bool IsPQCoinbaseSchemeInactive(const Consensus::Params& params, int nHeight, const CScript& script);
+bool IsPQCoinbaseSchemeUnusable(const Consensus::Params& params, int nNextHeight, const CScript& script);
 bool IsPQCoinbaseStep1Active(const Consensus::Params& params, int nHeight);
 bool IsPQCoinbaseStep2Active(const Consensus::Params& params, int nHeight);
 bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight, const CScript& script);

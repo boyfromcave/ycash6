@@ -1028,7 +1028,7 @@ UniValue getblocksubsidy(const UniValue& params, bool fHelp)
             GetArg("-ydf", DEFAULT_YDF_FEE_PERCENTAGE);
         nFoundersReward = nBlockSubsidy * nYdfFeePercentage / 100;
         // From step 2 of the PQREADY coinbase rule the node's coinbase leaves the output out (miner.cpp).
-        if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(Params().GetFoundersRewardScriptAtHeight(nHeight)))
+        if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(consensus, nHeight, Params().GetFoundersRewardScriptAtHeight(nHeight)))
             nFoundersReward = 0;
     }
     CAmount nMinerReward = nBlockSubsidy - nFoundersReward;
@@ -1208,7 +1208,7 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
         // A post-quantum address of a scheme that is not active at nHeight: from step 1 consensus refuses the
         // output (bad-cb-pq-scheme-inactive); before it the coin could not be spent until the scheme is admitted.
         if (strAddressType == "pq" &&
-            IsPQCoinbaseSchemeInactive(consensus, nHeight, std::get<boost::shared_ptr<CReserveScript>>(minerAddress.value())->reserveScript))
+            IsPQCoinbaseSchemeUnusable(consensus, nHeight, std::get<boost::shared_ptr<CReserveScript>>(minerAddress.value())->reserveScript))
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Address type cannot receive a coinbase at height %d: pq (the address's signature scheme is not active at that height)", nHeight));
 
         // From NU5 the header commits to the coinbase (hashBlockCommitments), so a coinbase cannot be paired

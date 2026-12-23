@@ -1428,6 +1428,9 @@ BOOST_AUTO_TEST_CASE(pq_rechecks_refuse_v5)
 
 // ---- The PQREADY coinbase rule (PQREADY plan PQ-D4..PQ-D6, PQ-D11..PQ-D13, PQ-D22; doc/pqready.md) ----
 
+/** IsPQCoinbaseScript where no Bonsai height is set, so at any height. */
+static bool Eligible(const CScript& script) { return IsPQCoinbaseScript(Params(CBaseChainParams::MAIN).GetConsensus(), 4000000, script); }
+
 static CScript PQCoinbaseShape(opcodetype schemeOp, size_t hashLen = 32, opcodetype last = OP_CHECKPQSIG)
 {
     CScript s;
@@ -1445,56 +1448,56 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_script_predicate)
         id.hash = uint256S("0x4242424242424242424242424242424242424242424242424242424242424242");
         const CScript spk = GetScriptForDestination(CTxDestination(id));
         BOOST_CHECK_EQUAL(spk.size(), 35U);
-        BOOST_CHECK(IsPQCoinbaseScript(spk));
+        BOOST_CHECK(Eligible(spk));
     }
     // The predicate asks the registry, not two opcode literals: for every scheme number a script can
     // name as OP_n it agrees with pq::IsKnownScheme, so registering a scheme is all a later one needs.
     for (int n = 1; n <= 16; n++) {
         const CScript spk = PQCoinbaseShape(CScript::EncodeOP_N(n));
         BOOST_CHECK_EQUAL(spk.size(), 35U);
-        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == pq::IsKnownScheme((uint8_t)n), "scheme " << n);
+        BOOST_CHECK_MESSAGE(Eligible(spk) == pq::IsKnownScheme((uint8_t)n), "scheme " << n);
     }
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_3)));            // an unknown scheme byte
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_16)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_0)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1NEGATE)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_NOP)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_3)));            // an unknown scheme byte
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_16)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_0)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1NEGATE)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_NOP)));
     {
         // the scheme as a one-byte push (01 01), not OP_1: 36 bytes
         CScript s;
         s << std::vector<unsigned char>(32, 0x42);
         s << std::vector<unsigned char>{0x01} << OP_CHECKPQSIG;
-        BOOST_CHECK(!IsPQCoinbaseScript(s));
+        BOOST_CHECK(!Eligible(s));
     }
     // Wrong lengths: a 31- and a 33-byte key hash, a trailing byte, a missing opcode, the empty script.
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 31)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 33)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1) << OP_NOP));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1, 31)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1, 33)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1) << OP_NOP));
     {
         const CScript good = PQCoinbaseShape(OP_1);
-        BOOST_CHECK(!IsPQCoinbaseScript(CScript(good.begin(), good.end() - 1)));
+        BOOST_CHECK(!Eligible(CScript(good.begin(), good.end() - 1)));
         // 35 bytes whose first byte is not the 32-byte push
         std::vector<unsigned char> raw(good.begin(), good.end());
         raw[0] = 0x21;
-        BOOST_CHECK(!IsPQCoinbaseScript(CScript(raw.begin(), raw.end())));
+        BOOST_CHECK(!Eligible(CScript(raw.begin(), raw.end())));
     }
-    BOOST_CHECK(!IsPQCoinbaseScript(CScript()));
+    BOOST_CHECK(!Eligible(CScript()));
     // The right bytes with another last opcode.
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 32, OP_CHECKSIG)));
-    BOOST_CHECK(!IsPQCoinbaseScript(PQCoinbaseShape(OP_1, 32, OP_CHECKSETSIG)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1, 32, OP_CHECKSIG)));
+    BOOST_CHECK(!Eligible(PQCoinbaseShape(OP_1, 32, OP_CHECKSETSIG)));
     // Every other kind of output script: P2PKH, P2SH, P2PK, a data output, TX_PQCHANNEL.
     const CKey key = CKey::TestOnlyRandomKey(true);
-    BOOST_CHECK(!IsPQCoinbaseScript(GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()))));
-    BOOST_CHECK(!IsPQCoinbaseScript(GetScriptForDestination(CTxDestination(CScriptID(CScript() << OP_TRUE)))));
-    BOOST_CHECK(!IsPQCoinbaseScript(CScript() << ToByteVector(key.GetPubKey()) << OP_CHECKSIG));
-    BOOST_CHECK(!IsPQCoinbaseScript(CScript() << OP_RETURN << std::vector<unsigned char>(32, 0x42)));
+    BOOST_CHECK(!Eligible(GetScriptForDestination(CTxDestination(key.GetPubKey().GetID()))));
+    BOOST_CHECK(!Eligible(GetScriptForDestination(CTxDestination(CScriptID(CScript() << OP_TRUE)))));
+    BOOST_CHECK(!Eligible(CScript() << ToByteVector(key.GetPubKey()) << OP_CHECKSIG));
+    BOOST_CHECK(!Eligible(CScript() << OP_RETURN << std::vector<unsigned char>(32, 0x42)));
     {
         CPQKeyID client;
         client.scheme = pq::SCHEME_SLH_DSA_SHA2_128S;
         client.hash = uint256S("0x42");
         const CScript channel = GetScriptForPQChannel(client, key.GetPubKey(), 100);
         BOOST_CHECK(!channel.empty());
-        BOOST_CHECK(!IsPQCoinbaseScript(channel));
+        BOOST_CHECK(!Eligible(channel));
     }
 }
 
@@ -1754,8 +1757,8 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
         std::vector<std::vector<unsigned char>> solutions;
         const bool solver = Solver(spk, type, solutions) && type == TX_PQPKH;
         const bool pools = valuepools::ClassifyTransparentScript(spk).cls == valuepools::PoolClass::TRANSPARENT_PQ;
-        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == solver, "Solver, scheme " << n);
-        BOOST_CHECK_MESSAGE(IsPQCoinbaseScript(spk) == pools, "value pools, scheme " << n);
+        BOOST_CHECK_MESSAGE(Eligible(spk) == solver, "Solver, scheme " << n);
+        BOOST_CHECK_MESSAGE(Eligible(spk) == pools, "value pools, scheme " << n);
     }
     for (const CScript& s : {PQCoinbaseShape(OP_1, 31), PQCoinbaseShape(OP_1, 33), PQCoinbaseShape(OP_1) << OP_NOP,
                              PQCoinbaseShape(OP_1, 32, OP_CHECKSIG), CScript()}) {
@@ -1763,7 +1766,7 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
         std::vector<std::vector<unsigned char>> solutions;
         BOOST_CHECK(!(Solver(s, type, solutions) && type == TX_PQPKH));
         BOOST_CHECK(valuepools::ClassifyTransparentScript(s).cls != valuepools::PoolClass::TRANSPARENT_PQ);
-        BOOST_CHECK(!IsPQCoinbaseScript(s));
+        BOOST_CHECK(!Eligible(s));
     }
 }
 
@@ -1831,10 +1834,10 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_run_scripts_all)
     const auto count = [&](const CScript&) { seen++; return true; };
     BOOST_CHECK(bundle(table({pqSlh})).IsYugenBundle());
     // every payee post-quantum; a mixed table in either order; zero payees
-    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), IsPQCoinbaseScript));
-    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh})), IsPQCoinbaseScript));
-    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({p2pkh, pqSlh})), IsPQCoinbaseScript));
-    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), IsPQCoinbaseScript));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, pqFalcon})), Eligible));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh})), Eligible));
+    BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(table({p2pkh, pqSlh})), Eligible));
+    BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), Eligible));
     BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({})), [](const CScript&) { return false; }));
     BOOST_CHECK(yugen::TxRunScriptsAll(bundle(table({pqSlh, p2pkh, pqFalcon})), count));
     BOOST_CHECK_EQUAL(seen, 3);
@@ -1862,7 +1865,7 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_run_scripts_all)
         CScript got;
         BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
         BOOST_CHECK(got == pqSlh);
-        BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(std::vector<unsigned char>(b.begin(), b.end() - 5)), IsPQCoinbaseScript));
+        BOOST_CHECK(!yugen::TxRunScriptsAll(bundle(std::vector<unsigned char>(b.begin(), b.end() - 5)), Eligible));
         b.resize(134);   // the length byte is the last byte: an empty script
         BOOST_CHECK(yugen::TxRunScriptsAll(bundle(b), [&](const CScript& s) { got = s; return true; }));
         BOOST_CHECK(got.empty());
