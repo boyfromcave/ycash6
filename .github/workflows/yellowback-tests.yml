@@ -215,7 +215,7 @@ env:
   # Text and pictures only: the functional scripts read doc/*.json (the RPC contracts).
   DOCS_ONLY_PATHS: '^(doc/.*\.(md|png|gif|1)|.*\.md|COPYING|INSTALL|contrib/debian/copyright)$'
   OVERLAY_PATHS: '^(src/(vault/|yellowback/|wallet/|rpc/vault\.cpp|rpc/yellowback[^/]*\.cpp|main\.cpp|miner\.cpp|txmempool\.cpp|sync\.(cpp|h))|qa/yellowback-lockorder-(check\.py|logonly\.sh))'
-  LOCKORDER_PR_SCRIPTS: vault_primitive vault_rpc_contract vault_slashing vault_upgrade yellowback_index yellowback_void_mint yellowback_attest_live wallet_pq_fee_cap wallet_pq_sendmany_lock vault_lock_from wallet_address_matrix wallet_yed_ecc_token wallet_balance_by_type
+  LOCKORDER_PR_SCRIPTS: vault_primitive vault_rpc_contract vault_slashing vault_upgrade yellowback_index yellowback_void_mint yellowback_attest_live wallet_pq_fee_cap wallet_pq_sendmany_lock vault_lock_from wallet_address_matrix wallet_yed_ecc_token wallet_balance_by_type wallet_spent_notify_lag
   # yellowback_stratum drives the real pool software: boyfromcave/yolo (Rust), checked out at this
   # commit and built in the main job, exported as YOLO_BIN. Without the binary the script SKIPs.
   YOLO_REPO: boyfromcave/yolo

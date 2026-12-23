@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
 // Copyright (c) 2016-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -14,6 +15,7 @@
 
 #include <boost/thread.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -24,6 +26,12 @@ using namespace boost::placeholders;
 static CMainSignals g_signals;
 
 static constexpr const char* METRIC_WALLET_SYNCED_HEIGHT = "ycashd.wallet.synced.block.height";
+
+/**
+ * The last block ThreadNotifyWallets finished notifying; nullptr until it runs. An atomic, because the
+ * notifier must not take cs_main after collecting its state. nullptr again when it ends.
+ */
+static std::atomic<const CBlockIndex*> g_pindexWalletsNotified{nullptr};
 
 CMainSignals& GetMainSignals()
 {
@@ -112,6 +120,8 @@ struct CachedBlockData {
 
 void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
 {
+    struct ClearNotified { ~ClearNotified() { g_pindexWalletsNotified = nullptr; } } clearNotified;
+
     // If pindexLastTip == nullptr, the wallet is at genesis.
     // However, the genesis block is not loaded synchronously.
     // We need to wait for ThreadImport to finish.
@@ -122,6 +132,7 @@ void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
         }
         MilliSleep(50);
     }
+    g_pindexWalletsNotified = pindexLastTip;
 
     while (true) {
         // Run the notifier on an integer second in the steady clock.
@@ -151,6 +162,7 @@ void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
             GetMainSignals().UpdatedTransaction.empty()) {
             LOCK(cs_main);
             pindexLastTip = chainActive.Tip();
+            g_pindexWalletsNotified = pindexLastTip;
             continue;
         }
 
@@ -474,6 +486,7 @@ void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
 
             // On to the next block!
             pindexLastTip = pindexLastTip->pprev;
+            g_pindexWalletsNotified = pindexLastTip;
             MetricsGauge(METRIC_WALLET_SYNCED_HEIGHT, pindexLastTip->nHeight);
         }
 
@@ -541,6 +554,7 @@ void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
 
                 // This block is done!
                 pindexLastTip = blockData.pindex;
+                g_pindexWalletsNotified = pindexLastTip;
                 MetricsGauge(METRIC_WALLET_SYNCED_HEIGHT, pindexLastTip->nHeight);
                 assert(blockStack.rbegin() != blockStackScanned);
                 blockStack.pop_back();
@@ -570,5 +584,47 @@ void ThreadNotifyWallets(CBlockIndex *pindexLastTip)
                 mempool.SetNotifiedSequence(recentlyAdded.second);
             }
         }
+    }
+}
+
+bool WaitForWalletNotified(int64_t timeoutMillis)
+{
+    if (g_pindexWalletsNotified.load() == nullptr || IsInitialBlockDownload(Params().GetConsensus())) {
+        return false;
+    }
+
+    // Waiting with cs_main held would stop the notifier. A caller holding only cs_wallet would take
+    // cs_main below in the wrong order, which DEBUG_LOCKORDER reports.
+    AssertLockNotHeld(cs_main);
+
+    const CBlockIndex* pindexTip;
+    {
+        LOCK(cs_main);
+        pindexTip = chainActive.Tip();
+    }
+    if (pindexTip == nullptr) {
+        return false;
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMillis);
+    while (true) {
+        // GetAncestor reads only fields that do not change once a block is in the chain.
+        const CBlockIndex* pindexNotified = g_pindexWalletsNotified.load();
+        if (pindexNotified == nullptr) {
+            return false;
+        }
+        if (pindexNotified->GetAncestor(pindexTip->nHeight) == pindexTip) {
+            return true;
+        }
+        if (ShutdownRequested() || std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        {
+            LOCK(cs_main);
+            if (!chainActive.Contains(pindexTip)) {
+                return false;
+            }
+        }
+        MilliSleep(50);
     }
 }

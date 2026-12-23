@@ -29,6 +29,8 @@
 #include "rpc/register.h"
 #include "script/sigcache.h"
 
+#include <atomic>
+
 #include <boost/test/unit_test.hpp>
 #include <boost/thread.hpp>
 #include <sodium.h>
@@ -249,7 +251,9 @@ void StartShutdown()
   exit(0);
 }
 
+std::atomic<bool> fTestShutdownRequested(false);   // set by a test of code that ends at shutdown
+
 bool ShutdownRequested()
 {
-  return false;
+  return fTestShutdownRequested;
 }

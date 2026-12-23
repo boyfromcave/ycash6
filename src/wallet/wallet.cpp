@@ -3483,6 +3483,10 @@ bool CWallet::IsSproutSpent(const uint256& nullifier, const std::optional<int>& 
             return true; // Spent
         }
     }
+    // As in IsSpent: a known spender mined in a block the wallet is not yet notified of.
+    if (range.first != range.second && !asOfHeight.has_value() && pcoinsTip != nullptr && pcoinsTip->GetNullifier(nullifier, SPROUT)) {
+        return true;
+    }
     return false;
 }
 
@@ -3497,6 +3501,10 @@ bool CWallet::IsSaplingSpent(const uint256& nullifier, const std::optional<int>&
         if (mit != mapWallet.end() && mit->second.GetDepthInMainChain(asOfHeight) >= 0) {
             return true; // Spent
         }
+    }
+    // As in IsSpent: a known spender mined in a block the wallet is not yet notified of.
+    if (range.first != range.second && !asOfHeight.has_value() && pcoinsTip != nullptr && pcoinsTip->GetNullifier(nullifier, SAPLING)) {
+        return true;
     }
     return false;
 }

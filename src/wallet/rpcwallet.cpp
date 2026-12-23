@@ -134,6 +134,24 @@ void EnsureWalletIsUnlocked()
         throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
 }
 
+/** The help sentence of every call that waits for the wallet (WaitForWalletNotified). */
+static const std::string HELP_WAITS_FOR_WALLET =
+    "\nRight after a block the call waits until the wallet has processed that block, about a second and at most 3. It\n"
+    "occupies an RPC thread (-rpcthreads) meanwhile: several such calls at once delay other calls.\n";
+
+/**
+ * Call it before a call selects coins or notes, holding no lock (see WaitForWalletNotified). The wallet can lock
+ * during the wait, so that is checked after it. A wallet that is locked already does not wait: it cannot send.
+ */
+static void WaitForWalletBeforeSpend()
+{
+    if (pwalletMain->IsLocked()) {
+        return;
+    }
+    WaitForWalletNotified();
+    EnsureWalletIsUnlocked();
+}
+
 void ThrowIfInitialBlockDownload()
 {
     if (IsInitialBlockDownload(Params().GetConsensus())) {
@@ -508,6 +526,8 @@ ResolveTransactionStrategy(
     return maybeStrategy.value_or(TransactionStrategy(defaultPolicy));
 }
 
+UniValue SendToAddressNoWait(const UniValue& params);
+
 UniValue sendtoaddress(const UniValue& params, bool fHelp)
 {
     if (!EnsureWalletIsAvailable(fHelp))
@@ -523,7 +543,8 @@ UniValue sendtoaddress(const UniValue& params, bool fHelp)
             "used when interoperability with legacy Bitcoin infrastructure is required.\n"
             "\nOrdinary (ECC) coins only: a post-quantum coin is spent with z_sendmany from its address, which returns the\n"
             "change to it; with too few ECC coins the call is refused, naming the post-quantum value.\n"
-            + HelpRequiringPassphrase() +
+            + HelpRequiringPassphrase()
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"zcashaddress\"  (string, required) The transparent Ycash address to send to.\n"
             "2. \"amount\"      (numeric, required) The amount in " + CURRENCY_UNIT + " to send. eg 0.1\n"
@@ -543,6 +564,13 @@ UniValue sendtoaddress(const UniValue& params, bool fHelp)
             + HelpExampleRpc("sendtoaddress", "\"s1kTb43xroRcuscGeiajocxn3PkRhZ9eRNw\", 0.1, \"donation\", \"seans outpost\"")
         );
 
+    WaitForWalletBeforeSpend();
+    return SendToAddressNoWait(params);
+}
+
+/** sendtoaddress without the wait, for zcbenchmark, which holds cs_main. */
+UniValue SendToAddressNoWait(const UniValue& params)
+{
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     KeyIO keyIO(Params());
@@ -1894,6 +1922,7 @@ UniValue sendfrom(const UniValue& params, bool fHelp)
             "\nSent an amount from the default account to a transparent address. Ycash\n"
             "emulates a single default account, so the first argument must be \"\".\n"
             "Any non-empty account is rejected.\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"fromaccount\"      (string, required) Must be \"\".\n"
             "2. \"toycashaddress\"   (string, required) The transparent Ycash address to send to.\n"
@@ -1976,6 +2005,7 @@ UniValue sendmany(const UniValue& params, bool fHelp)
             "\nOrdinary (ECC) coins only: a post-quantum coin is spent with z_sendmany from its address, which returns the\n"
             "change to it; with too few ECC coins the call is refused, naming the post-quantum value.\n"
             + HelpRequiringPassphrase() + "\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"dummy\"               (string, required) Must be set to \"\" for backwards compatibility.\n"
             "2. \"amounts\"             (string, required) A json object with addresses and amounts\n"
@@ -2006,6 +2036,8 @@ UniValue sendmany(const UniValue& params, bool fHelp)
             "\nAs a JSON RPC call\n"
             + HelpExampleRpc("sendmany", "\"\", \"{\\\"s1bHiHvZu5x8yprHJbAYZtEYgfHKCdUTmkP\\\":0.01,\\\"s1j145WNXgjEkVRGKiYJHbLXwUYWUWw9rCH\\\":0.02}\", 6, \"testing\"")
         );
+
+    WaitForWalletBeforeSpend();
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
@@ -3946,6 +3978,7 @@ UniValue fundrawtransaction(const UniValue& params, bool fHelp)
             "Note that all inputs selected must be of standard form and P2SH scripts must be"
             "in the wallet using importaddress or addmultisigaddress (to calculate fees).\n"
             "Only pay-to-pubkey, multisig, and P2SH versions thereof are currently supported for watch-only\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"hexstring\"     (string, required) The hex string of the raw transaction\n"
             "2. includeWatching (boolean, optional, default false) Also select inputs which are watch only\n"
@@ -3980,6 +4013,8 @@ UniValue fundrawtransaction(const UniValue& params, bool fHelp)
     bool includeWatching = false;
     if (params.size() > 1)
         includeWatching = true;
+
+    WaitForWalletNotified();   // no lock held; the wallet may be locked, as nothing is signed
 
     CMutableTransaction tx(origTx);
     CAmount nFee = -1;
@@ -7580,6 +7615,7 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
             "\nwhen every recipient is shielded and the address's other coins do not cover the send; the amounts must then add"
             "\nup to the selected coins less the fee, and a send that would leave change is refused with that amount in the message."
             + HelpRequiringPassphrase() + "\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"fromaddress\"         (string, required) The transparent (ECC or post-quantum) or shielded address to send the funds from.\n"
             "                           The following special strings are also accepted:\n"
@@ -7632,6 +7668,8 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
     // From the wallet's Yugen account (N-A3): before the locks, the engine calls back into this node.
     if (params[0].isStr() && yugenwallet::LooksLikeYugenAddress(params[0].get_str()))
         return YugenAccountSendMany(params);
+
+    WaitForWalletBeforeSpend();
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
@@ -8165,6 +8203,7 @@ UniValue z_shieldcoinbase(const UniValue& params, bool fHelp)
             "\ntransaction size of "
             + strprintf("%d bytes before Sapling, and %d bytes once Sapling activates.", MAX_TX_SIZE_BEFORE_SAPLING, MAX_TX_SIZE_AFTER_SAPLING)
             + HelpRequiringPassphrase() + "\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. \"fromaddress\"         (string, required) The address is a taddr or \"*\" for all ECC taddrs belonging to the wallet.\n"
             "                         A post-quantum address shields its own mature coinbase (mining rewards) to one Sapling\n"
@@ -8194,6 +8233,8 @@ UniValue z_shieldcoinbase(const UniValue& params, bool fHelp)
             + HelpExampleCli("z_shieldcoinbase", "\"s1kTb43xroRcuscGeiajocxn3PkRhZ9eRNw\" \"ys1z7rejlpsa98s2rrrfkwmaxu53e4ue0ulcrw0h4x5g8jl04tak0d3mm47vdtahatqrlknghgfflq\"")
             + HelpExampleRpc("z_shieldcoinbase", "\"s1kTb43xroRcuscGeiajocxn3PkRhZ9eRNw\", \"ys1z7rejlpsa98s2rrrfkwmaxu53e4ue0ulcrw0h4x5g8jl04tak0d3mm47vdtahatqrlknghgfflq\"")
         );
+
+    WaitForWalletBeforeSpend();
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
@@ -8389,6 +8430,7 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
             + "\nstandard signature-operation limit); the fee of such a merge is priced on its size (the default is raised to it,"
             + "\nan explicit fee below it is refused)."
             + HelpRequiringPassphrase() + "\n"
+            + HELP_WAITS_FOR_WALLET +
             "\nArguments:\n"
             "1. fromaddresses         (array, required) A JSON array with addresses.\n"
             "                         The following special strings are accepted inside the array:\n"
@@ -8447,6 +8489,8 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
             + HelpExampleCli("z_mergetoaddress", "'[\"ANY_SAPLING\", \"s1kTb43xroRcuscGeiajocxn3PkRhZ9eRNw\"]' ytestsapling19rnyu293v44f0kvtmszhx35lpdug574twc0lwyf4s7w0umtkrdq5nfcauxrxcyfmh3m7s4t7xhr")
             + HelpExampleRpc("z_mergetoaddress", "[\"ANY_SAPLING\", \"s1kTb43xroRcuscGeiajocxn3PkRhZ9eRNw\"], \"ytestsapling19rnyu293v44f0kvtmszhx35lpdug574twc0lwyf4s7w0umtkrdq5nfcauxrxcyfmh3m7s4t7xhr\"")
         );
+
+    WaitForWalletBeforeSpend();
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
 

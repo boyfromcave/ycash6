@@ -142,6 +142,10 @@ main_impl(
         bool testmode)
 {
     try {
+        // A block may have connected since the call: read the witnesses of a wallet that knows it. No lock is held here.
+        WaitForWalletNotified();
+        EnsureWalletIsUnlocked();   // it can lock during the wait, and the keys are read below
+
         const auto& spendable = effects.GetSpendable();
         const auto& payments = effects.GetPayments();
         spendable.LogInputs(id);

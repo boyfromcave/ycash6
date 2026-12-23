@@ -1,6 +1,7 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2014 The Bitcoin Core developers
 // Copyright (c) 2016-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -167,5 +168,20 @@ struct CMainSignals {
 CMainSignals& GetMainSignals();
 
 void ThreadNotifyWallets(CBlockIndex *pindexLastTip);
+
+/** The longest a send waits for the wallet to be notified of the chain tip. */
+static const int64_t WALLET_NOTIFIED_TIMEOUT_MILLIS = 3000;
+
+/**
+ * Wait until ThreadNotifyWallets has told the wallets of the block that is the chain tip now, at most
+ * timeoutMillis. Call it before selecting coins or notes, holding neither cs_main nor any cs_wallet:
+ * the notifier needs both to finish a block.
+ *
+ * The tip is taken once, so new blocks do not prolong the wait. Returns true if the wallets know that
+ * tip. Returns false on a timeout, if the tip has left the chain, and at once if there is nothing to wait
+ * for (the notifier does not run, initial block download, shutdown). A caller goes on either way: the
+ * wallet reads a coin or note the chain has spent as spent also before it is notified (CWallet::IsSpent).
+ */
+bool WaitForWalletNotified(int64_t timeoutMillis = WALLET_NOTIFIED_TIMEOUT_MILLIS);
 
 #endif // BITCOIN_VALIDATIONINTERFACE_H
