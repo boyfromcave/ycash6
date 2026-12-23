@@ -1517,11 +1517,12 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_step_heights)
         BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, pqSlh));
         BOOST_CHECK(!IsCoinbaseShieldingWaived(params, h, p2pkh));
     }
-    // No public network has either height.
-    for (const std::string& net : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET}) {
-        BOOST_CHECK_EQUAL(Params(net).GetConsensus().nPQCoinbaseHeight, NONE);
-        BOOST_CHECK_EQUAL(Params(net).GetConsensus().nPQCoinbaseOnlyHeight, NONE);
-    }
+    // Mainnet has neither height; the default testnet profile (fast) has both (PQ-D29;
+    // testnet_params_tests/pq_coinbase_heights_fast_only checks every profile).
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseHeight, NONE);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseOnlyHeight, NONE);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nPQCoinbaseHeight, 527008);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().nPQCoinbaseOnlyHeight, 535072);
     // Step 1 at 120, no step 2: never enforced, at any height.
     params.nPQCoinbaseHeight = 120;
     for (int h : {119, 120, 121, 1000000}) {

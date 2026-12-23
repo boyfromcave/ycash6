@@ -65,6 +65,10 @@ GETINFO_VOLATILE = {'connections', 'timeoffset', 'errors', 'errorstimestamp', 'b
 # getblock keys the fork adds on purpose and a stock 6.20.0 node lacks: compared fork-vs-stock as
 # "the fork has them, the stock node has not", never left out silently.
 FORK_ONLY_GETBLOCK = {'transparentPools'}
+# The same for getblocktemplate: pqcoinbase is PQREADY's (src/rpc/mining.cpp, doc/pqready.md), present
+# wherever the network has a post-quantum coinbase step 1 height, which on regtest defaults to
+# PQREADY's height (implied here by the vault -nuparams). A stock 6.20.0 node has no such key.
+FORK_ONLY_GBT = {'pqcoinbase'}
 
 LEGACY, FORK = 0, 1
 
@@ -131,6 +135,10 @@ class YellowbackStockParityTest(BitcoinTestFramework):
             assert_equal((label, k, ia[k]), (label, k, ib[k]))
         if template:
             ta, tb = a.getblocktemplate(), b.getblocktemplate()
+            if self.legacy_running:
+                assert_equal((label, 'fork-only getblocktemplate keys', FORK_ONLY_GBT & set(ta)), (label, 'fork-only getblocktemplate keys', set()))
+                assert_equal((label, 'fork-only getblocktemplate keys', FORK_ONLY_GBT & set(tb)), (label, 'fork-only getblocktemplate keys', FORK_ONLY_GBT))
+                tb = {k: v for k, v in tb.items() if k not in FORK_ONLY_GBT}
             assert_equal((label, sorted(ta.keys())), (label, sorted(tb.keys())))
             assert_equal((label, ta['mutable']), (label, tb['mutable']))
             for k in sorted(set(ta) - GBT_VOLATILE):

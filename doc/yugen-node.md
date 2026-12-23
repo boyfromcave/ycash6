@@ -1248,8 +1248,8 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
 From a height of its own, `nSaplingWithdrawOnlyHeight`, value may leave the Sapling pool and may not
 enter it. The rule belongs to YUGEN's scope (PQ-D8) but is no upgrade: a height, with no branch ID and
 no epoch, like the two steps of the PQREADY coinbase rule (doc/pqready.md). It is unset on every
-network until a release sets it (no mainnet height; on the fast testnet about a day of blocks after
-step 2, PQ-D29). Pages that describe Yugen say "from the withdraw-only height", not "from Yugen"
+network but the fast testnet, which compiles 536,224: step 2 plus 1,152 blocks, about a day at 75 s
+(PQ-D29). No mainnet height. Pages that describe Yugen say "from the withdraw-only height", not "from Yugen"
 (PQREADY plan §4.3): between the Yugen height and this one Sapling still takes deposits.
 
 The form is ZIP 219's, as upstream Zakura carries it from NU8 (`disabled_add_to_sapling_pool`, zakura-core
@@ -1285,8 +1285,13 @@ A transaction with no Sapling spends and no Sapling outputs has vb(tx) = 0, beca
    with `-ibdskiptxverification` (off by default) and only for blocks at or below the last checkpoint during
    initial download; kogany's checkpoint verifier skips every transaction rule up to its checkpoint. So each
    line's checkpoints must stay below `W`: neither line may add a checkpoint at or above `W` unless the
-   other adds the same one. A consensus failure of the block (DoS 100); a mempool refusal is DoS 10
-   (a constricting rule).
+   other adds the same one. A consensus failure of the block (DoS 100). A mempool refusal scores
+   no peer (ycashd DoS 0, kogany a cooldown, never a ban): `W` has no branch ID and no protocol version, so a
+   peer whose tip is a block behind `W`, or a wallet resending a deposit it made below `W`, relays such a
+   transaction honestly. Peer scoring is not a consensus rule; the block verdict is the same on both lines. With
+   `-whitelistforcerelay` (on by default) ycashd relays such a deposit from a whitelisted peer onwards,
+   since it relays every refusal scored 0 from one (`src/main.cpp`, "Force relaying tx"); the exposure is
+   that of every DoS-0 refusal, and each receiver refuses the deposit in turn.
 2. **Nothing else changes.** No new test on Sapling spends, Sprout (closed to deposits since Canopy,
    `bad-txns-vpub_old-nonzero`), Orchard (no NU5 on Ycash), transparent or post-quantum outputs, or Yugen
    transactions. Sapling to Yugen moves through a transparent or post-quantum hop, which is a withdrawal
@@ -1328,20 +1333,6 @@ the verdict is this rule's alone, as a contextual transaction check gives it. ko
 byte-identical (`testdata/yellowback/PIN`, audit leg (c); to be added on kogany) and replays it, calling
 the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at start-up); the file changes only with the rule
 (`src/gtest/test_sapling_withdraw_only.cpp` writes it, and checks it in `SaplingWithdrawOnly.SharedVectors`).
-
-A second file, `src/test/data/sapling_withdraw_only_vectors_2.json` (format
-`ycash-sapling-withdraw-only-vectors-2`), adds the cases the first cannot hold, under a schedule rule 5 accepts
-(PQREADY and Vault at 10, Yugen at 16, step 1 at 12, step 2 and `W` at 20; the first file stays as it is): a
-coinbase with a Sapling output (refused from `W` with `bad-cb-pq-only-shielded-output` first, rule 4; kogany
-`CoinbaseHasShieldedOutputPqStep2`), a Yugen-group v4 transaction carrying a Sapling deposit
-(`bad-yugen-tx-shielded-parts` below `W`, this rule from `W` on both lines), a vault/YED transaction that also
-deposits into Sapling and one funded from Sapling with Sapling change, a value balance of -10000 with no Sapling
-spend or output (both parsers refuse it, so `bad-txns-valuebalance-nonzero` is not reached from the wire), and a
-value balance of exactly 0 with a Sapling output and no spend. Each check records the verdict with and without
-`W` and, where invalid, each line's first reason. ycashd replays it through `CheckTransactionWithoutProofVerification`
-and `ContextualCheckTransaction` (`SaplingWithdrawOnlyV2.SharedVectors`); kogany through its parse, the block
-verifier's coinbase rules, the transaction verifier's quick checks and the Yugen check, and through the
-transaction verifier service.
 
 ### This node
 

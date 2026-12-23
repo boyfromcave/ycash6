@@ -1,14 +1,19 @@
 diff --git a/qa/test_yellowback_release_heights.py b/qa/test_yellowback_release_heights.py
-index dbddcd4bb..1712af906 100644
+index fd558e320..74d2685f8 100644
 --- a/qa/test_yellowback_release_heights.py
 +++ b/qa/test_yellowback_release_heights.py
-@@ -341,7 +341,18 @@ class ReleaseHeights(unittest.TestCase):
+@@ -366,7 +366,33 @@ class ReleaseHeights(unittest.TestCase):
      def test_off_line_version_is_refused_even_when_warning(self):
          code, out = run(["--warn", "--release-version", "6.21.4-rc1"])
          self.assertEqual(code, 1, out)
 -        self.assertIn("not 6.22.x", out)
-+        # REPO's own line: 6.24.x on the Yugen line (src/yugen/), else 6.22.x.
-+        self.assertIn("not 6.24.x" if os.path.isdir(os.path.join(REPO, "src", "yugen")) else "not 6.22.x", out)
++        # REPO's own line: 6.25.x on the PQREADY line (src/yugen/ and UPGRADE_PQREADY), 6.24.x on the Yugen
++        # line (src/yugen/), else 6.22.x.
++        want = "not 6.22.x"
++        if os.path.isdir(os.path.join(REPO, "src", "yugen")):
++            with open(os.path.join(REPO, "src", "consensus", "params.h"), encoding="utf-8") as fh:
++                want = "not 6.25.x" if "UPGRADE_PQREADY," in fh.read() else "not 6.24.x"
++        self.assertIn(want, out)
 +
 +    def test_yugen_tree_releases_6_24(self):
 +        root = os.path.join(self.tmp, "yugen")
@@ -18,6 +23,16 @@ index dbddcd4bb..1712af906 100644
 +        self.assertEqual(code, 1, out)
 +        self.assertIn("not 6.24.x (the Yugen release line)", out)
 +        code, out = run(["--warn", "--root", root, "--release-version", "6.24.0-beta6"])
++        self.assertEqual(code, 0, out)
++
++    def test_pqready_tree_releases_6_25(self):
++        root = os.path.join(self.tmp, "pqready")
++        write_tree(root, params_h=PARAMS_H + "enum UpgradeIndex : uint32_t {\n    UPGRADE_PQREADY,\n};\n")
++        os.makedirs(os.path.join(root, "src", "yugen"))
++        code, out = run(["--warn", "--root", root, "--release-version", "6.24.1-beta6"])
++        self.assertEqual(code, 1, out)
++        self.assertIn("not 6.25.x (the PQREADY release line)", out)
++        code, out = run(["--warn", "--root", root, "--release-version", "6.25.0-beta6"])
 +        self.assertEqual(code, 0, out)
  
      def rc_tree(self, name, **kw):
@@ -45,7 +60,7 @@ index ed9caf976..e551d11f5 100644
              // placeholder, inert because only a v4 (ZIP-243) sighash is computed here.
              std::vector<CTxOut> allPrevOutputs;
 diff --git a/src/yellowback/index.cpp b/src/yellowback/index.cpp
-index 7f7b0daa8..417cb56e7 100644
+index 421b84912..4b403fa71 100644
 --- a/src/yellowback/index.cpp
 +++ b/src/yellowback/index.cpp
 @@ -727,6 +727,29 @@ std::optional<std::string> YellowbackIndex::MempoolCheckInner(const CTransaction
@@ -79,7 +94,7 @@ index 7f7b0daa8..417cb56e7 100644
  {
      LOCK(cs_yellowback);
 diff --git a/src/yellowback/index.h b/src/yellowback/index.h
-index 08f30d3ce..41c1dcff5 100644
+index e0511b108..5a5219faf 100644
 --- a/src/yellowback/index.h
 +++ b/src/yellowback/index.h
 @@ -376,6 +376,16 @@ public:

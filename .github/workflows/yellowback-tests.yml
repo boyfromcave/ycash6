@@ -46,9 +46,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #   schedule: ONLY the `schedule-fanout` job. GitHub runs a scheduled workflow from the DEFAULT
 #     branch's copy of this file and checks out the default branch (feature/yellowback here), so
 #     a nightly defined on harden/yellowback or upgrade/vault never ran on those branches. The
-#     dispatcher instead starts this workflow by workflow_dispatch on upgrade/vault only (owner,
-#     2026-10-09; tier nightly at 03:00, weekly on Sunday 04:00); other branches' nightlies are
-#     dispatched by hand when needed. It
+#     dispatcher instead starts this workflow by workflow_dispatch on upgrade/pqready only (lead
+#     architect, 2026-12-20; tier nightly at 03:00, weekly on Sunday 04:00); other branches' nightlies
+#     are dispatched by hand when needed. It
 #     takes effect once the default branch carries this file (or the default branch is switched
 #     to harden/yellowback for the duration of the hardening plan).
 #   workflow_dispatch, input `tier`: all (push + nightly; the default, as a dispatch ran before),
@@ -210,7 +210,7 @@ env:
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
-  NIGHTLY_SCRIPTS: yellowback_attest_agent yellowback_cancel_agent yellowback_devnet_roles yellowback_devnet_upgrade yellowback_stockparity yellowback_demo_v6 vault_prune_floor yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_deposit_async yugen_transfer_bundler yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_pq_coinbase sapling_withdraw_only sapling_withdraw_only_heights yugen_template_trial yugen_free_movement yugen_bundle_once yugen_strip yugen_bundle_relay yugen_proof_store_reindex yugen_state_bundle yugen_bundle_mempool_relay yugen_bundle_supersede yugen_leaf_wait yugen_leaf_pool_cap yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
+  NIGHTLY_SCRIPTS: yellowback_attest_agent yellowback_cancel_agent yellowback_devnet_roles yellowback_devnet_upgrade yellowback_stockparity yellowback_demo_v6 vault_prune_floor yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_deposit_async yugen_transfer_bundler yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_pq_coinbase sapling_withdraw_only sapling_withdraw_only_heights sapling_withdraw_only_p2p yugen_template_trial yugen_free_movement yugen_bundle_once yugen_strip yugen_bundle_relay yugen_proof_store_reindex yugen_state_bundle yugen_bundle_mempool_relay yugen_bundle_supersede yugen_leaf_wait yugen_leaf_pool_cap yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
   # Audit 07/F-11: the files whose change runs the PR legs lockorder-pr and sanitizers-pr (an extended
   # regex over `git diff --name-only` of the PR), and the functional subset lockorder-pr runs (each also
   # in YELLOWBACK_SCRIPTS; the full suite stays in the nightly lockorder job).
@@ -336,15 +336,16 @@ jobs:
       actions: write
     steps:
       - name: Dispatch the scheduled tiers, skipping a tip that already had a green run of the tier
-        # 03:00 daily: nightly on upgrade/yugen (the active line). Sunday 04:00: weekly (fuzz) on
-        # upgrade/yugen and nightly on upgrade/vault (lead architect, 2026-12-02: upgrade/vault weekly).
+        # 03:00 daily: nightly on upgrade/pqready (the line being built). Sunday 04:00: weekly (fuzz) on
+        # upgrade/pqready. No other branch has a scheduled tier (lead architect, 2026-12-20): upgrade/yugen
+        # and upgrade/vault are records; dispatch a tier there by hand when needed.
         # A tip whose commit already has a successful run of that tier (or tier all) is not run again;
         # the check is one API read at job start, nothing waits.
         env:
           GH_TOKEN: ${{ github.token }}
           CRON: ${{ github.event.schedule }}
         run: |
-          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/yugen:weekly upgrade/vault:nightly'; else plan='upgrade/yugen:nightly'; fi
+          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/pqready:weekly'; else plan='upgrade/pqready:nightly'; fi
           for entry in $plan; do
             branch=${entry%%:*}; tier=${entry##*:}
             sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha) || { echo "::warning::no branch $branch"; continue; }
@@ -389,8 +390,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # vaults/kogany-compat retired 2026-11-05 (its tip no longer moves); upgrade/yugen is the active line.
-        branch: [upgrade/yugen, upgrade/vault]
+        # upgrade/pqready is the line being built (2026-12-20). upgrade/vault stays while kogany's
+        # client legs take their ycashd from its node-bin (kogany-client-legs.yml, YCASH6_BRANCH);
+        # upgrade/yugen is a record and no longer refreshed.
+        branch: [upgrade/pqready, upgrade/vault]
     steps:
       - name: Dispatch tier bin when the tip's node-bin is missing or expires within 7 days
         env:
@@ -1343,6 +1346,9 @@ jobs:
           fi
           if [ -n "$release" ]; then
             other=upgrade/vault
+            # A PQREADY-line release (6.25.x: UPGRADE_PQREADY in the tree) falls back to ycash-dd's upgrade/pqready,
+            # which carries the slot, as yellowback-release.yml does.
+            if grep -q 'UPGRADE_PQREADY,' src/consensus/params.h && git ls-remote --exit-code --heads "$url" upgrade/pqready >/dev/null; then other=upgrade/pqready; fi
             if git ls-remote --exit-code --tags "$url" "refs/tags/vault-params/$release" >/dev/null; then other=vault-params/$release src=refs/tags; fi
           elif [ "$REF" = upgrade/yugen ]; then
             # decision Y-18: ycash-dd never carries Yugen; the Yugen line compares with its upgrade/vault
@@ -1362,8 +1368,10 @@ jobs:
           # change together). A missing branch keeps the upgrade/vault comparison above, and so does a
           # stale one (beta2 list item 63: the head of an already merged pull request, or a branch that adds
           # nothing to upgrade/vault); qa/yellowback-other-line-branch.py decides and prints why.
-          if [ "$other" = upgrade/vault ] && [ -n "$HEAD_REF" ]; then
-            other=$(python3 qa/yellowback-other-line-branch.py --repo "$OTHER_LINE_REPO" --branch "$HEAD_REF")
+          # The same for a pull request into upgrade/pqready (ycash-dd's workflow does likewise): a live same-named
+          # branch on ycash-dd is compared, else its upgrade/pqready.
+          if { [ "$other" = upgrade/vault ] || [ "$other" = upgrade/pqready ]; } && [ -n "$HEAD_REF" ]; then
+            other=$(python3 qa/yellowback-other-line-branch.py --repo "$OTHER_LINE_REPO" --branch "$HEAD_REF" --base "$other")
           fi
           git fetch --no-tags --depth 1 "$url" "+$src/$other:refs/remotes/other-line/head"
           echo "comparing with $OTHER_LINE_REPO $other @ $(git rev-parse --short 'other-line/head^{commit}')"
@@ -2134,7 +2142,7 @@ jobs:
           done
           python3 qa/yugen/test_leafverify.py   # the verifier helper's result contract (exit 0 / 10 / failure)
           qa/pull-tester/rpc-tests.py --fail-on-skip -j1 --nozmq --nocleanup \
-            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_deposit_async yugen_transfer_bundler yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_pq_coinbase sapling_withdraw_only sapling_withdraw_only_heights yugen_template_trial yugen_free_movement yugen_bundle_once yugen_bundle_relay yugen_proof_store_reindex yugen_state_bundle yugen_bundle_mempool_relay yugen_bundle_supersede yugen_leaf_wait yugen_leaf_pool_cap \
+            yugen_activation yugen_leaf yugen_turnstile yugen_bundle yugen_bundle_vb yugen_deposit_async yugen_transfer_bundler yugen_bundle_vb_module yugen_bundle_vb_coinbase yugen_bundle_pools yugen_coinbase yugen_pq_coinbase sapling_withdraw_only sapling_withdraw_only_heights sapling_withdraw_only_p2p yugen_template_trial yugen_free_movement yugen_bundle_once yugen_bundle_relay yugen_proof_store_reindex yugen_state_bundle yugen_bundle_mempool_relay yugen_bundle_supersede yugen_leaf_wait yugen_leaf_pool_cap \
             yugen_strip yugen_stale_relay yugen_wallet_stock wallet_spent_notify_lag relay_parent_first
       - name: The plan section 4 demonstration (extended)
         # ycash6 plan section 4 / Phase 6: the checklist walked on one eight-node chain with a transcript

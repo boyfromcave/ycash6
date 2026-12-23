@@ -13,7 +13,7 @@ Next release (PQREADY), changes since 6.24.1-beta6
   Yugen or other Sapling addresses, with Sapling change. What ends at `W`: sends from transparent or
   post-quantum coins to a Sapling address, `z_shieldcoinbase` into Sapling, the Yugen to Sapling route, and
   Yellowback vault and bond spends paid to a Sapling address; the wallet refuses each by name before it makes
-  a proof. The Sprout to Sapling migration (`-migration`) stops at `W` and says so once in the log. `W` is not set on any network yet; regtest takes
+  a proof. The Sprout to Sapling migration (`-migration`) stops at `W` and says so once in the log. On the fast testnet `W` is 536,224 (step 2 plus 1,152 blocks); no other network sets it, and regtest takes
   `-saplingwithdrawonlyheight`. It never comes before the post-quantum-only coinbase height or the Yugen
   height. `W` has no branch ID, so it ships in a mandatory release well before the height: upgrade before
   `W`. A node upgraded after its chain passed `W` asks for `-reindex` at start-up. Pools pay miners at

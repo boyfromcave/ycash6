@@ -37,6 +37,7 @@ Vault (and so PQREADY and step 1) at 16, Yugen at 32, step 2 at 200 (-pqcoinbase
 
 import os
 import struct
+import time
 from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
@@ -192,6 +193,13 @@ class YugenPQCoinbaseTest(YugenBundleTest):
         # node 1 alone takes it (next block 199); node 0 mines 199 without it
         for peer in n0.getpeerinfo():
             n0.disconnectnode(peer['addr'])
+        # disconnectnode only asks: wait until both ends have dropped the link. Otherwise node 1 may still
+        # relay the bundle to node 0, and the reconnection below may be skipped (a node does not dial an
+        # address it still lists as a peer), which leaves the two apart for good
+        wait = time.time() + 30
+        while (n0.getpeerinfo() or n1.getpeerinfo()) and time.time() < wait:
+            time.sleep(0.2)
+        assert not n0.getpeerinfo() and not n1.getpeerinfo()
         tx_x, proofs_x = self.bundle(n1, 13, legacy_payee)
         x = n1.submitbundle({'tx': tx_x, 'proofs': proofs_x})['txid']
         assert x in n1.getrawmempool()
