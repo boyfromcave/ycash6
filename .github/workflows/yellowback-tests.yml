@@ -87,17 +87,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #     vaults/kogany-compat every night when KOGANY_MIXED is 'true' (from the default branch's copy).
 on:
   push:
-    # upgrade/vault-in-term (in-term claims plan §7, T6) is the in-term line, cut from upgrade/vault;
-    # upgrade/quantum-vaults (quantum plan rev 2) is the post-quantum line, cut from the in-term line.
-    branches: &node-line-branches
-      - harden/yellowback
-      - upgrade/vault
-      - upgrade/yugen
-      - upgrade/pqready
-      - upgrade/vault-in-term
-      - upgrade/quantum-vaults
-      - feature/yellowback
-      - vaults/kogany-compat
+    # The live line only (2026-12-23, compute): it runs once per pull request and once after a merge. A
+    # record branch (upgrade/yugen, upgrade/vault, feature/yellowback, ...) runs by hand (tier push).
+    branches: &node-line-branches [upgrade/pqready]
   pull_request:
     branches: *node-line-branches
   schedule:
@@ -218,7 +210,8 @@ env:
   # wallet-only PR skipped this leg, and most of the new lock-taking code is in src/wallet/). Run time
   # of the PR subset at -j2 grows by about four minutes (weights in qa/yellowback-ci-shard.py).
   # Paths a docs-only pull request may touch (the `changes` job); anything else runs the full tier.
-  DOCS_ONLY_PATHS: '^(doc/.*|.*\.md|COPYING|INSTALL|contrib/debian/copyright)$'
+  # Text and pictures only: the functional scripts read doc/*.json (the RPC contracts).
+  DOCS_ONLY_PATHS: '^(doc/.*\.(md|png|gif|1)|.*\.md|COPYING|INSTALL|contrib/debian/copyright)$'
   OVERLAY_PATHS: '^(src/(vault/|yellowback/|wallet/|rpc/vault\.cpp|rpc/yellowback[^/]*\.cpp|main\.cpp|miner\.cpp|txmempool\.cpp|sync\.(cpp|h))|qa/yellowback-lockorder-(check\.py|logonly\.sh))'
   LOCKORDER_PR_SCRIPTS: vault_primitive vault_rpc_contract vault_slashing vault_upgrade yellowback_index yellowback_void_mint yellowback_attest_live wallet_pq_fee_cap wallet_pq_sendmany_lock vault_lock_from wallet_address_matrix wallet_yed_ecc_token wallet_balance_by_type
   # yellowback_stratum drives the real pool software: boyfromcave/yolo (Rust), checked out at this
@@ -339,22 +332,27 @@ jobs:
         # 03:00 daily: nightly on upgrade/pqready (the line being built). Sunday 04:00: weekly (fuzz) on
         # upgrade/pqready. No other branch has a scheduled tier (lead architect, 2026-12-20): upgrade/yugen
         # and upgrade/vault are records; dispatch a tier there by hand when needed.
-        # A tip whose commit already has a successful run of that tier (or tier all) is not run again;
-        # the check is one API read at job start, nothing waits.
+        # A tip whose commit already has a successful run of that tier is not run again (tier all includes
+        # the nightly, not the fuzz). The weekly tier also needs a change to the fuzzed code in the last
+        # eight days, or the month's first Sunday (2026-12-23, compute). API reads at job start, nothing waits.
         env:
           GH_TOKEN: ${{ github.token }}
           CRON: ${{ github.event.schedule }}
         run: |
-          if [ "$CRON" = '0 4 * * 0' ]; then plan='upgrade/pqready:weekly'; else plan='upgrade/pqready:nightly'; fi
-          for entry in $plan; do
-            branch=${entry%%:*}; tier=${entry##*:}
-            sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha) || { echo "::warning::no branch $branch"; continue; }
-            done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
-              -q "[.workflow_runs[] | select(.display_title | test(\"[(]($tier|all)[)]\"))] | length")
-            if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; continue; fi
-            gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier" \
-              || echo "::warning::could not dispatch the $tier tier on $branch (its copy of this workflow has no tier input)"
-          done
+          branch=upgrade/pqready
+          if [ "$CRON" = '0 4 * * 0' ]; then tier=weekly same='weekly'; else tier=nightly same='nightly|all'; fi
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha)
+          if [ "$tier" = weekly ] && [ "$(date -u +%-d)" -gt 7 ]; then
+            old=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$branch&until=$(date -u -d '8 days ago' +%Y-%m-%dT%H:%M:%SZ)&per_page=1" -q '.[0].sha')
+            # 300 files is the API's limit: such a change counts as fuzzed code. An API error runs the tier.
+            changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$old...$sha" -q 'if (.files | length) >= 300 then 300 else
+              [.files[].filename | select(test("^(src|depends)/")) | select(test("^src/(test|gtest|bench)/|^src/fuzzing/[^/]+/(input|crashes)/") | not)] | length end') || changed=1
+            if [ "$changed" = 0 ]; then echo "$branch: fuzzed code unchanged for eight days; skipped until it changes or the month's first Sunday"; exit 0; fi
+          fi
+          done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
+            -q "[.workflow_runs[] | select(.display_title | test(\"[(]($same)[)]\"))] | length")
+          if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; exit 0; fi
+          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier"
 
   # The W9-a sidecar nightly's dispatcher: tier `sidecar` on vaults/kogany-compat at 03:00 when the
   # mixed tier is switched on (KOGANY_MIXED). Separate from schedule-fanout, whose branch list is the
@@ -419,7 +417,7 @@ jobs:
   # Push tier: build once, test many. `build` compiles ycashd, ycash-cli, ycash-tx and test_bitcoin
   # once and hands them to `unit` and to every `functional` shard as one artifact; `sidecars` builds
   # the two Rust sidecars (yolo, chain-viz) in parallel with it. Nothing is rebuilt per shard.
-  # Docs-only pull requests (every changed path under doc/, a *.md file, COPYING or INSTALL) skip the
+  # Docs-only pull requests (every changed path a *.md file, a picture or man page under doc/, COPYING or INSTALL) skip the
   # build and everything that needs it; `gate` still reports, green. Any other path -- and therefore
   # every change under src/consensus, src/script, src/main.cpp, src/primitives, src/yugen or
   # src/miner.cpp -- runs the full push tier. Pushes, dispatches and calls always run it.

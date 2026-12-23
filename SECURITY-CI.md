@@ -13,12 +13,12 @@ updated in place.
 | Semgrep | `semgrep.yml` | C++, Rust, Python, shell, Dockerfiles, workflows, secrets (`contrib/semgrep/config.json`), plus this repo's rules: RPC integer parameters range-checked where read, no floating point in the Yellowback module / vault primitive (`contrib/semgrep/rules/ycash-rpc.yaml`) | the PR adds a **critical** finding | code scanning (`semgrep`), at most four rolling `semgrep/<bucket>` PRs ([contrib/semgrep/README.md](contrib/semgrep/README.md)) |
 | CodeQL | `codeql.yml` | `c-cpp`, `rust`, `python`, `actions`; `build-mode: none`, `security-extended`; vendored upstream trees excluded | never by itself (code scanning's PR check shows new alerts) | code scanning (`codeql/<language>`) |
 | zizmor | `secops.yml` `zizmor` | every workflow, local action and `.github/dependabot.yml` | any finding | code scanning (`zizmor`), step summary |
-| gitleaks | `secops.yml` `gitleaks` | secrets: the PR's commits; on push the pushed commits; nightly and on dispatch the full history | a leak not accepted | code scanning (`gitleaks`), step summary |
+| gitleaks | `secops.yml` `gitleaks` | secrets: the PR's commits; weekly and on dispatch the full history | a leak not accepted | code scanning (`gitleaks`), step summary |
 | OSV-Scanner | `secops.yml` `osv-scanner` | every tracked `Cargo.lock` and hash-locked pip requirement file | a known vulnerability not accepted | code scanning (`osv-scanner`), step summary |
 | cargo-deny | `secops.yml` `cargo-deny` | RustSec advisories, bans and sources over the root `Cargo.lock` (`contrib/secops/deny-node.toml`; the root `deny.toml` stays upstream's licence policy), `--locked` | an advisory not ignored, a banned crate or an unknown source | job log |
 | Checkov | `secops.yml` `checkov` | the Dockerfiles | a failed check not skipped | code scanning (`checkov`), step summary |
 | Semgrep rule tests | `secops.yml` `semgrep-rules` | the local rules (`contrib/semgrep/rules/*.yaml`) against their annotated test files | a rule test fails | job log |
-| Code-scanning triage | `code-scanning.yml` | — (applies `contrib/secops/code-scanning-dismissals.json` to the open alerts of every tool above: on a push that changes it, nightly, by hand) | never | dismissed alerts in code scanning, the open alerts in the step summary and the `code-scanning-alerts` artifact |
+| Code-scanning triage | `code-scanning.yml` | — (applies `contrib/secops/code-scanning-dismissals.json` to the open alerts of every tool above: on a push that changes it, weekly, by hand) | never | dismissed alerts in code scanning, the open alerts in the step summary and the `code-scanning-alerts` artifact |
 | Dependabot | `.github/dependabot.yml` | security updates for cargo, pip, github-actions, docker | — | one grouped `security` PR per ecosystem; version updates are off (every dependency is pinned and bumped deliberately) |
 
 Beside these, the existing supply-chain checks stay as they are: upstream's `cargo vet` (`audits.yml`)
@@ -28,7 +28,7 @@ Python package ships from here). Nothing scans consensus code differently: findi
 `src/consensus`, `src/script`, `src/primitives`, `src/pow` and `src/main.cpp` are reported like any
 other, and their fixes go through the consensus review gate, never through a scanner autofix.
 
-Schedules (UTC): Semgrep nightly 02:17, secops nightly 03:43, code-scanning triage nightly 03:53, CodeQL weekly Monday 04:41.
+Schedules (UTC): secops Mondays 03:43, code-scanning triage Mondays 04:53, CodeQL on day 2 of the month 04:29. Semgrep has none: its rules are pinned, so it runs on a pull request and after a merge.
 
 ## Accepting a finding
 
