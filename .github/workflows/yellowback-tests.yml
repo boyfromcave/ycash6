@@ -90,8 +90,10 @@ on:
     # The live line only (2026-12-23, compute): it runs once per pull request and once after a merge. A
     # record branch (upgrade/yugen, upgrade/vault, feature/yellowback, ...) runs by hand (tier push).
     branches: &node-line-branches [upgrade/pqready]
+    paths-ignore: &ledger ['contrib/semgrep/findings/**']  # Semgrep's ledger alone (contrib/semgrep/README.md)
   pull_request:
     branches: *node-line-branches
+    paths-ignore: *ledger
   schedule:
     - cron: '0 3 * * *'
     - cron: '0 4 * * 0'
@@ -347,7 +349,7 @@ jobs:
             old=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$branch&until=$(date -u -d '8 days ago' +%Y-%m-%dT%H:%M:%SZ)&per_page=1" -q '.[0].sha')
             # 300 files is the API's limit: such a change counts as fuzzed code. An API error runs the tier.
             changed=$(gh api "repos/$GITHUB_REPOSITORY/compare/$old...$sha" -q 'if (.files | length) >= 300 then 300 else
-              [.files[].filename | select(test("^(src|depends)/")) | select(test("^src/(test|gtest|bench)/|^src/fuzzing/[^/]+/(input|crashes)/") | not)] | length end') || changed=1
+              [.files[].filename | select(test("^(src|depends)/|^Cargo[.]lock$")) | select(test("^src/(test|gtest|bench)/|^src/fuzzing/[^/]+/(input|crashes)/") | not)] | length end') || changed=1
             if [ "$changed" = 0 ]; then echo "$branch: fuzzed code unchanged for eight days; skipped until it changes or the month's first Sunday"; exit 0; fi
           fi
           done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
