@@ -146,6 +146,7 @@ BASE_SCRIPTS= [
     'pqready_mining_key.py',          # no -mineraddress: the wallet's own post-quantum mining address from step 2
     'pqready_coinbase_tag.py',        # v1 and v2 price tags in the coinbases around step 2
     'pqready_coinbase_scheme.py',     # a coinbase does not pay a registered scheme that is not active (from step 1)
+    'pq_features_peer_minimum.py',    # beta7: 270400 and 270300 as peer minimums, the options' refusals, getblockchaininfo.pqfeatures
     'pqready_coinbase_heights.py',    # start-up: the changed-height guard (-reindex), the founders' reward schedule rule
     'pqready_mining_live.py',         # a running miner across step 2: one generate call, a long poll, -mineraddress, a locked wallet
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.

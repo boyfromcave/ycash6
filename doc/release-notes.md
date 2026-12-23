@@ -16,8 +16,14 @@ Next release (beta7), changes since 6.25.0-beta6
   refusal texts say "Sapling no-deposit". A data directory of 6.25.0-beta6 opens without `-reindex`, and
   6.25.0-beta6 opens it again afterwards. A data directory (or a snapshot) that this release first made, or
   rebuilt with `-reindex`, is refused by 6.25.0-beta6 once its chain has reached the height. A directory whose two
-  records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`; only a regtest whose
-  height was changed can get there.
+  records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`. On regtest this
+  happens when the height was changed, or `-saplingnodepositheight` was not given, while the chain was below it.
+- **`rpcversion` is 15. Update the clients too**: YecWallet, YEW and lightwalletd of 6.25.0-beta6 accept at most 14 and
+  refuse this node's Yellowback.
+- `getblockchaininfo` has a new object `pqfeatures` on a network with a PQREADY height: which of shared signatures, Falcon
+  multisig and Bonsai the node has and whether a wallet may use them in the next block (doc/yellowback-rpc.md).
+- **The fast testnet's peer protocol version is 270400**, advertised at once. From the block before the first-use height of the
+  new features, nodes of the fast testnet disconnect peers below it. Mainnet keeps 270200 and has no new minimum.
 
 Next release (PQREADY), changes since 6.24.1-beta6
 -------------------------------------------------

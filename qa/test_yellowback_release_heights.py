@@ -275,6 +275,50 @@ class ReleaseHeights(unittest.TestCase):
         code, out = run(["--root", root, "--release-version", "6.22.0-beta3"])
         self.assertEqual(code, 0, out)
 
+    def test_pq_features_use_height_r12(self):
+        # From 6.25.0-beta7 on a tag is refused while testnet-yb-fast's nPQFeaturesUseHeight is unset or not
+        # above 536,224; an older version is not bound by it.
+        fields = ("int nPQFeaturesUseHeight = 0;\nint nPQFeaturesProtocolVersion = 0;\n"
+                  "enum UpgradeIndex : uint32_t {\n    UPGRADE_PQREADY,\n};\n")
+        root = os.path.join(self.tmp, "r12")
+        write_tree(root, main_height=NO, att="0" * 64, test_height="510400", fast_att=ATT, params_h=PARAMS_H + fields,
+                   version_h=VERSION_H + "static const int PQ_COINBASE_PROTOCOL_VERSION = 270300;\n")
+        os.makedirs(os.path.join(root, "src", "yugen"))
+        for version in ("6.25.0-beta6", "6.25.0-beta7"):
+            with open(os.path.join(root, "doc/release-notes/release-notes-%s.md" % version), "w", encoding="utf-8") as fh:
+                fh.write("ycashd v%s\n\nThe changes.\n" % version)
+        chain = os.path.join(root, "src", "chainparams.cpp")
+        with open(chain, encoding="utf-8") as fh:
+            plain = fh.read()
+
+        def set_fast(use, version="270400"):
+            anchor = "        nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;\n"
+            self.assertEqual(plain.count(anchor), 1)
+            lines = "        consensus.nPQFeaturesProtocolVersion = %s;\n" % version
+            if use is not None:
+                lines += "        consensus.nPQFeaturesUseHeight = %d;\n" % use
+            with open(chain, "w", encoding="utf-8") as fh:
+                fh.write(plain.replace(anchor, lines + anchor))
+
+        for use, text in ((None, "is unset"), (536224, "must be above 536224 (got 536224)")):
+            set_fast(use)
+            code, out = run(["--root", root, "--release-version", "6.25.0-beta7"])
+            self.assertEqual(code, 1, out)
+            self.assertIn("problem: R12: testnet-yb-fast's first-use height", out)
+            self.assertIn(text, out)
+            self.assertIn("refusing to release", out)
+            code, out = run(["--root", root, "--release-version", "6.25.0-beta6"])
+            self.assertEqual(code, 0, out)
+        for version, got in (("PQ_COINBASE_PROTOCOL_VERSION", 270300), ("999999", 999999)):
+            set_fast(540000, version)
+            code, out = run(["--root", root, "--release-version", "6.25.0-beta7"])
+            self.assertEqual(code, 1, out)
+            self.assertIn("(nPQFeaturesProtocolVersion) must be 270400 (got %d)" % got, out)
+        set_fast(540000)
+        code, out = run(["--root", root, "--release-version", "6.25.0-beta7"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("post-quantum features' first use at height 540000, peer protocol version 270400 from the tip below it", out)
+
     def test_release_notes_r10(self):
         # The beta3 cut: a tag R9 binds is refused while its release notes are missing or still hold a
         # placeholder; the beta1 and beta2 tags, which predate the rule, pass without notes.
@@ -350,6 +394,18 @@ class ReleaseHeights(unittest.TestCase):
         self.assertIn("problem: divergent main.vault_activation_height: 3300000 != 3300001", out)
         self.assertIn("problem: divergent main.pq_falcon_height: 0 != 1", out)
         self.assertIn("problem: divergent regtest.vault_min_set_maturity: 2 != 3", out)
+
+    def test_key_of_one_line_is_named_as_skipped(self):
+        root, other_root = os.path.join(self.tmp, "with"), os.path.join(self.tmp, "without")
+        write_tree(root, params_h=PARAMS_H + "int pqBonsaiHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;\n")
+        write_tree(other_root)
+        ext = subprocess.run(["python3", EXTRACT, "extract", "--root", other_root], check=True, capture_output=True, text=True)
+        other = os.path.join(self.tmp, "without.json")
+        with open(other, "w", encoding="utf-8") as fh:
+            fh.write(ext.stdout)
+        code, out = run(["--root", root, "--other-json", other, "--release-version", "6.22.1"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("skipped: only one line has pq_bonsai_height\n", out)
 
     def test_matching_other_line_passes(self):
         root = os.path.join(self.tmp, "same")

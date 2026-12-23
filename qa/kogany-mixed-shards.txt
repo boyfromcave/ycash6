@@ -245,6 +245,7 @@ excluded pqready_coinbase_tag          no-pqready-slot: the pinned koganyd has n
 excluded pqready_mining_key            no-pqready-slot: the pinned koganyd has no PQREADY upgrade (nor the coinbase rule)
 excluded pqready_coinbase_scheme       no-pqready-slot: the pinned koganyd has no PQREADY upgrade (nor the coinbase rule)
 excluded pqready_coinbase_heights      no-pqready-slot: the pinned koganyd has no PQREADY upgrade (nor the coinbase rule)
+excluded pq_features_peer_minimum      peer-count: asserts the exact peers of each node, and a follower is one more peer
 excluded pqready_mining_live           no-pqready-slot: the pinned koganyd has no PQREADY upgrade (nor the coinbase rule)
 
 # --- column 3 of the W9 matrix (kogany plan S5, §3b): the same wallet-needing scripts with

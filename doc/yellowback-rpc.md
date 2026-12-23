@@ -1,4 +1,4 @@
-# Yellowback RPC contract (`yed_*`), rpcversion 14
+# Yellowback RPC contract (`yed_*`), rpcversion 15
 
 This file is the interface between the node (`ycash-dd`) and the wallet application
 (`yecwallet-dd`). Nothing else crosses that boundary. It is written *before* the code it
@@ -15,7 +15,7 @@ example value is `null` is one the text marks *null when …* — the checker ac
 documented type for it. A field the text marks **optional** may be absent, and the checker asserts
 it only in the state the text names. Nothing else may be absent.
 
-**`rpcversion` rule.** `yed_getinfo.rpcversion` is `14` (the PQREADY slot and its coinbase rule took `14`, below; the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
+**`rpcversion` rule.** `yed_getinfo.rpcversion` is `15` (the post-quantum features of 6.25.0-beta7 took `15`, below; the PQREADY slot and its coinbase rule `14`; the Yugen line's free movement took `13` and the Yugen RPCs `12`; tag v2 took `11`, below; the beta3 additions to stock calls took `10`; scheme-visible post-quantum prefixes took `9`, the fee structure `8`, post-quantum owners `7`, in-term claims `6`, the vault upgrade `5`, v3 `3`). Additions (new commands, new fields)
 never bump it; a removal or a shape change does. Phase 8's additions (`yed_estimatesend`,
 `yed_unlockcoin`, `yed_getinfo.lockedOutputs`/`protectedByIndex`, H3/H5/H10) therefore landed
 under `rpcversion = 2`. **v3 bumps to `3` by decision (v3 plan W14), not by the letter of the
@@ -79,6 +79,32 @@ claim); `yed_listpositions` rows gain `earlyRedeemFeeZat`; `yed_estimateredeem` 
 wallet shows before the owner confirms a redeem); `vault-locked` no longer refuses an ACTIVE redeem
 in term and `claim-not-yet` no longer refuses a claim in term (the threshold decides:
 `claim-not-underwater`). Clients go to `6` with the in-term plan's T4.
+
+**The post-quantum features of 6.25.0-beta7 (`rpcversion` 15; `doc/pqready.md`).** `yed_getinfo.rpcversion` and
+`yugen_getinfo.rpcversion` move from 14 to 15; no `yed_*`, `vault_*`, `set_*` or `yugen_*` result changes shape. 15 says that the
+node has `getblockchaininfo.pqfeatures`, **not** that it has a feature: what is marked with a feature below exists once that
+feature has its entry in the object. The changes to stock calls:
+
+- `getblockchaininfo.pqfeatures`: see "`getblockchaininfo.pqfeatures`" below. **A client decides by `nextblock` alone.**
+- `getblockchaininfo.saplingNoDeposit` in place of `saplingWithdrawOnly`, reject reason `bad-txns-sapling-no-deposit` in place of
+  `bad-txns-sapling-withdraw-only`. The old names are not kept.
+- `getinfo.protocolversion` and `getnetworkinfo.protocolversion`: 270400 on the fast testnet, 270200 elsewhere.
+- **Shared signatures** (`sharedsignatures`): `signrawtransaction`'s hash type takes `"ALL|PQSHARED"`: inputs of one post-quantum
+  address share one signature, everything else is signed `ALL`. The default stays `"ALL"`, one signature per input. A shared
+  input other than the first of its group has an **empty `scriptSig`**.
+- **Falcon multisig** (`multisig`): the calls `pqmultisig_create`, `_newkey`, `_getkey`, `_import`, `_list`, `_newtx`, `_decode`,
+  `_sign`, `_combine` and `_finalize`, with the arguments, results and error texts of
+  `docs/plans/yellowback-pq-multisig-spec.md` 4.3; `validateaddress` and `z_validateaddress` of a multisig address answer `isscript`
+  false, `pqscheme` 2 and `"pqmultisig": {"policyhash": "hex", "k": n|null, "n": n|null}` (null where the node knows only the
+  hash), with no `pqkeyhash`; the `scriptPubKey` type is `pqmultisig`, its `addresses` has the one address; `transparentPools.pools`
+  has the id `pq_multisig`. `signrawtransaction` leaves multisig inputs unsigned.
+- **Bonsai** (`bonsai`): `getnewaddress "pqbonsai"` (`"pq"` never means Bonsai); `pqscheme` 3 with `pqschemename` `"Bonsai"`;
+  `validateaddress` of an own key has `"pqsignatures": {"used": n, "limit": n, "mode": "regular", "exact": bool}`;
+  Bonsai is part of the pool `transparent_pq` with a row of its own in `pq_by_scheme` on a network with a Bonsai height; there is no
+  pool id of its own. Errors: `pqbonsai-not-active`, `pqbonsai-signature-limit`, `pqbonsai-signer-fault`.
+- Below the first-use height the mempool refuses a **spend** of a new form, not a block that holds one: `pq-shared-signature-not-yet`,
+  `pq-multisig-not-yet`, `pq-bonsai-not-yet`, tested in this order. An **output** of a new form is nonstandard there (`scriptpubkey`).
+- Addresses: Bonsai `sqb…` / `tqb…` / `rqb…`, multisig `sqk…` / `tqk…` / `rqk…`. Neither can hold YED.
 
 **The PQREADY slot and its coinbase rule (`rpcversion` 14; `doc/pqready.md`).** By decision, not by the letter of the
 rule: no `yed_*`, `vault_*`, `set_*` or `yugen_*` result changes shape, but a pool has to read the new field before step 2
@@ -798,7 +824,7 @@ Result of `yed_getinfo`:
 
 ```json
 {
-  "rpcversion": 14,
+  "rpcversion": 15,
   "enabled": true,
   "network": "regtest",
   "height": 331,
@@ -2096,6 +2122,33 @@ read it by position keep working. **Find pools by `id`, never by position.** The
 - On mainnet a seeded fill takes about 30 seconds (28.5 s measured at height 3,100,949), a fill from genesis about
   12 minutes. A fill from genesis checks the seed at its block: an empty index started with `-valuepoolsseed=0`
   refuses to start on a mismatch and says to delete `blocks/valuepools` (the next start rebuilds it from the seed).
+
+### `getblockchaininfo.pqfeatures` (stock command; the post-quantum features of 6.25.0-beta7)
+
+Which of the three features this node has on this network, and from when. The full object, on a network where all are built and
+scheduled (540,000 is an example):
+
+```
+"pqfeatures": {
+  "peerminimum": 270400,
+  "sharedsignatures": { "height": 510400, "useheight": 540000, "nextblock": false },
+  "multisig":         { "height": 510400, "useheight": 540000, "nextblock": false, "maxk": 5, "maxn": 16 },
+  "bonsai":           { "height": 510400, "useheight": 540000, "nextblock": false }
+}
+```
+
+- **The object** is absent on a network with no PQREADY height, and on every node before `rpcversion` 15. With a PQREADY height it
+  is always there, and a node that has none of the features answers `"pqfeatures": { "peerminimum": n }` and nothing else in it.
+- **An entry** is absent where the node does not have the feature or the network has no height for it (Bonsai: every network but
+  the fast testnet, and ycash-dd everywhere). A client reads a missing entry as "not available".
+- `height` (integer): from this height a block may hold the feature. Consensus. PQREADY's height for `sharedsignatures`; the later
+  of PQREADY's and Falcon's for `multisig`; the later of PQREADY's and Bonsai's own for `bonsai`.
+- `useheight` (integer): from this height the node relays, mines and makes such transactions: the larger of `height` and the
+  network's first-use height. For a countdown.
+- `nextblock` (boolean): the next block is at or above `useheight`. **The one field a wallet or a faucet decides by.**
+- `maxk`, `maxn` (integers, `multisig` only): the most signatures a standard spend can carry and the most keys of a policy.
+- `peerminimum` (integer): the protocol version peers need once the next block is at the network's first-use height, so from
+  the tip below it; older peers are disconnected then. 0 where the network has no first-use height: no minimum of the features.
 
 ---
 

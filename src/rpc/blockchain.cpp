@@ -1646,6 +1646,37 @@ void NetworkUpgradeDescPushBack(
 }
 
 
+// getblockchaininfo.pqfeatures (doc/yellowback-rpc.md, "`getblockchaininfo.pqfeatures`"): nothing on a network
+// without PQREADY; an entry only for a feature that is built and has a height on the network. `built` is
+// IsPQFeatureBuilt (the unit test passes its own, to pin the shapes before the features exist).
+std::optional<UniValue> PQFeaturesToJSON(const Consensus::Params& params, int nTipHeight, bool (*built)(PQFeature))
+{
+    if (params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        return std::nullopt;
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("peerminimum", params.nPQFeaturesUseHeight > 0 ? params.nPQFeaturesProtocolVersion : 0);
+    const std::pair<PQFeature, std::string> features[] = {
+        {PQFeature::SHARED, "sharedsignatures"}, {PQFeature::MULTISIG, "multisig"}, {PQFeature::BONSAI, "bonsai"}};
+    for (const auto& [feature, name] : features) {
+        const auto height = PQFeatureHeight(params, feature);
+        if (!built(feature) || !height.has_value()) continue;
+        const int nUseHeight = std::max(height.value(), params.nPQFeaturesUseHeight);
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("height", height.value());
+        entry.pushKV("useheight", nUseHeight);
+        entry.pushKV("nextblock", nTipHeight + 1 >= nUseHeight);  // IsPQFeatureUsable(params, feature, nTipHeight + 1)
+        if (feature == PQFeature::MULTISIG) {
+            entry.pushKV("maxk", 5);   // the largest k a standard spend can carry (docs/plans/yellowback-pq-multisig-spec.md)
+            entry.pushKV("maxn", 16);  // MAX_PQ_MULTISIG_KEYS
+        }
+        obj.pushKV(name, entry);
+    }
+    return obj;
+}
+
+/** What getblockchaininfo asks; a test replaces it. */
+bool (*pqFeatureBuiltForInfo)(PQFeature) = IsPQFeatureBuilt;
+
 UniValue getblockchaininfo(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() != 0)
@@ -1707,6 +1738,16 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
             "  \"saplingNoDeposit\": {     (object, optional) Sapling no-deposit; present only on a network that has the height\n"
             "     \"height\": n,               (numeric) from this height no transaction may add value to the Sapling pool\n"
             "     \"nextblock\": xx            (boolean) true if the next block is under the rule\n"
+            "  },\n"
+            "  \"pqfeatures\": {           (object, optional) post-quantum features of this node on this network; present only on a network that has a PQREADY height\n"
+            "     \"peerminimum\": n,          (numeric) the protocol version peers need once the next block is at the first-use height; 0 if there is no such height\n"
+            "     \"xxxx\": {                 (object, optional) \"sharedsignatures\", \"multisig\" or \"bonsai\"; absent if this node does not have the feature or the network has no height for it\n"
+            "        \"height\": n,             (numeric) from this height blocks may use the feature (consensus)\n"
+            "        \"useheight\": n,          (numeric) from this height this node relays, mines and makes such transactions\n"
+            "        \"nextblock\": xx,         (boolean) true if a wallet may use the feature in the next block; decide by this field\n"
+            "        \"maxk\": n,               (numeric, multisig only) most signatures a standard spend can carry\n"
+            "        \"maxn\": n                (numeric, multisig only) most keys a policy can have\n"
+            "     }, ...\n"
             "  },\n"
             "  \"consensus\": {               (object) branch IDs of the current and upcoming consensus rules\n"
             "     \"chaintip\": \"xxxxxxxx\",   (string) branch ID used to validate the current chain tip\n"
@@ -1777,6 +1818,10 @@ UniValue getblockchaininfo(const UniValue& params, bool fHelp)
         nd.pushKV("height", consensusParams.nSaplingNoDepositHeight);
         nd.pushKV("nextblock", IsSaplingNoDepositActive(consensusParams, tip->nHeight + 1));
         obj.pushKV("saplingNoDeposit", nd);
+    }
+
+    if (const auto pqfeatures = PQFeaturesToJSON(consensusParams, tip->nHeight, pqFeatureBuiltForInfo)) {
+        obj.pushKV("pqfeatures", pqfeatures.value());
     }
 
     UniValue consensus(UniValue::VOBJ);

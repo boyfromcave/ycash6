@@ -267,6 +267,13 @@ void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height);
 void UpdateRegtestSaplingNoDepositHeight(int height);
 
 /**
+ * Allows modifying the beta7 post-quantum feature parameters on regtest (Consensus::Params::pqBonsaiHeight,
+ * nPQFeaturesUseHeight, nPQFeaturesProtocolVersion; init.cpp reads -pqbonsaiheight, -pqfeaturesuseheight
+ * and -pqfeaturesprotocolversion).
+ */
+void UpdateRegtestPQFeatures(int bonsaiHeight, int useHeight, int protocolVersion);
+
+/**
  * Yugen's pool cap schedule (Consensus::Params::vYugenPoolCap) from -yugentestvaluecap's form
  * <zat>[,<height>:<zat>...]; false if malformed or not a well-formed schedule (yugen::CapScheduleValid).
  */

@@ -107,11 +107,11 @@ unsigned short GetListenPort()
     return (unsigned short)(GetArg("-port", Params().GetDefaultPort()));
 }
 
-// pqready plan RC-3: a network with a PQ coinbase protocol version (the fast testnet only) advertises
-// it; every other network advertises PROTOCOL_VERSION as before. Serialization still uses PROTOCOL_VERSION.
+// pqready plan RC-3: a network with a PQ coinbase or a PQ features protocol version (the fast testnet only)
+// advertises the largest; every other network advertises PROTOCOL_VERSION as before. Serialization still uses PROTOCOL_VERSION.
 int AdvertisedProtocolVersion(const Consensus::Params& params)
 {
-    return std::max(PROTOCOL_VERSION, params.nPQCoinbaseProtocolVersion);
+    return std::max({PROTOCOL_VERSION, params.nPQCoinbaseProtocolVersion, params.nPQFeaturesProtocolVersion});
 }
 
 // find 'best' local address for a particular peer
