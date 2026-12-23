@@ -491,7 +491,7 @@ jobs:
         # runner of this repository, so the shards can use it as is).
         run: |
           # The Yugen helpers (doc/yugen-node.md "Helper build") ride along on the Yugen line.
-          tar czf "$RUNNER_TEMP/node-bin.tgz" src/ycashd src/ycash-cli src/ycash-tx src/test/test_bitcoin \
+          tar czf "$RUNNER_TEMP/node-bin.tgz" src/ycashd src/ycash-cli src/ycash-tx src/test/test_bitcoin src/test/test_pq_hooks \
             qa/pull-tester/tests_config.ini $(ls src/yugen-leafverify src/yugen-sendbuild src/yewd-yugen 2>/dev/null)
           ls -l "$RUNNER_TEMP/node-bin.tgz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -522,7 +522,7 @@ jobs:
       - name: Unit tests (the whole test_bitcoin, P5)
         # Not only yellowback_*: the Phase 3 hooks sit in files that miner_tests, main_tests,
         # mempool_tests and rpc_tests cover.
-        run: src/test/test_bitcoin --log_level=test_suite
+        run: src/test/test_bitcoin --log_level=test_suite && src/test/test_pq_hooks --log_level=test_suite
 
   # yellowback_stratum drives the real pool software (boyfromcave/yolo) and yellowback_chainviz the
   # chain observer (boyfromcave/chain-viz), both at the commits pinned in env. Checked out into

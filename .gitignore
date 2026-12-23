@@ -9,6 +9,7 @@ src/ycash-gtest
 src/ycash-inspect
 src/ycash-tx
 src/test/test_bitcoin
+src/test/test_pq_hooks
 zcutil/bin/
 
 *ycashTest.pk
