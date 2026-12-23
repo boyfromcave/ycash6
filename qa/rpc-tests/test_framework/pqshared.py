@@ -34,6 +34,7 @@ from .mininode import CTxIn, CTxOut, deser_string, deser_vector, ser_compact_siz
 
 SIGHASH_PQ_SHARED = 0x11
 
+OVERWINTER_VERSION_GROUP_ID = 0x03C48270
 SAPLING_VERSION_GROUP_ID = 0x892F2085
 YUGEN_VERSION_GROUP_ID = 0x59474E47
 
@@ -64,7 +65,7 @@ PQ_SHARED = 'OP_CHECKPQSIG shared signature group not valid'
 
 
 # ---------------------------------------------------------------------------
-# The v4 transaction, with or without the Yugen field
+# The v4 transaction, with or without the Yugen field; and v3, which never has a group
 
 SPEND_SIZE = 384            # cv, anchor, nullifier, rk, proof (320 bytes), then spendAuthSig (64)
 OUTPUT_SIZE = 948
@@ -72,11 +73,11 @@ JOINSPLIT_SIZE = 1698       # with a Groth16 proof
 
 
 class Tx(object):
-    """A v4 transaction. ``spends``, ``outputs`` and ``joinsplits`` are lists of raw descriptions;
+    """A v4 or a transparent v3 transaction. ``spends``, ``outputs`` and ``joinsplits`` are lists of raw descriptions;
     ``yugen`` is ``[transfer, proof_a, proof_b]``, read and written only under the Yugen version group."""
 
     def __init__(self, vin=(), vout=(), version_group=SAPLING_VERSION_GROUP_ID):
-        self.header = 0x80000004
+        self.header = 0x80000003 if version_group == OVERWINTER_VERSION_GROUP_ID else 0x80000004
         self.nVersionGroupId = version_group
         self.vin, self.vout = list(vin), list(vout)
         self.nLockTime = self.nExpiryHeight = self.valueBalance = 0
@@ -97,13 +98,18 @@ class Tx(object):
             return [f.read(size) for _ in range(n)]
         tx = cls()
         tx.header, tx.nVersionGroupId = u32(), u32()
-        if tx.header != 0x80000004 or tx.nVersionGroupId not in (SAPLING_VERSION_GROUP_ID, YUGEN_VERSION_GROUP_ID):
-            raise ValueError('not a v4 transaction')
+        if (tx.header, tx.nVersionGroupId) not in ((0x80000003, OVERWINTER_VERSION_GROUP_ID),
+                                                   (0x80000004, SAPLING_VERSION_GROUP_ID),
+                                                   (0x80000004, YUGEN_VERSION_GROUP_ID)):
+            raise ValueError('neither v3 nor v4')
         tx.vin, tx.vout = deser_vector(f, CTxIn), deser_vector(f, CTxOut)
         tx.nLockTime, tx.nExpiryHeight = u32(), u32()
-        tx.valueBalance = struct.unpack('<q', f.read(8))[0]
-        tx.spends, tx.outputs = raws(SPEND_SIZE), raws(OUTPUT_SIZE)
+        if tx.header != 0x80000003:
+            tx.valueBalance = struct.unpack('<q', f.read(8))[0]
+            tx.spends, tx.outputs = raws(SPEND_SIZE), raws(OUTPUT_SIZE)
         tx.joinsplits = raws(JOINSPLIT_SIZE)
+        if tx.joinsplits and tx.header == 0x80000003:
+            raise NotImplementedError('a JoinSplit in a v3 transaction')
         if tx.joinsplits:
             tx.js_pubkey, tx.js_sig = f.read(32), f.read(64)
         if tx.spends or tx.outputs:
@@ -120,8 +126,9 @@ class Tx(object):
             return ser_compact_size(len(items)) + b''.join(items)
         r = struct.pack('<II', self.header, self.nVersionGroupId)
         r += ser_vector(self.vin) + ser_vector(self.vout)
-        r += struct.pack('<IIq', self.nLockTime, self.nExpiryHeight, self.valueBalance)
-        r += raws(self.spends, SPEND_SIZE) + raws(self.outputs, OUTPUT_SIZE)
+        r += struct.pack('<II', self.nLockTime, self.nExpiryHeight)
+        if self.nVersionGroupId != OVERWINTER_VERSION_GROUP_ID:
+            r += struct.pack('<q', self.valueBalance) + raws(self.spends, SPEND_SIZE) + raws(self.outputs, OUTPUT_SIZE)
         r += raws(self.joinsplits, JOINSPLIT_SIZE)
         if self.joinsplits:
             r += self.js_pubkey + self.js_sig
@@ -246,13 +253,16 @@ def shared_digest(tx, spent, script, branch_id):
 
 
 def ordinary_digest(tx, n_in, script_code, value, branch_id, hashtype=pq.SIGHASH_ALL):
-    """ZIP-243, with ``hashYugen`` under the Yugen version group. Only the hash types whose message is
+    """ZIP-243 (ZIP-143 for a v3 transaction), with ``hashYugen`` under the Yugen version group. Only the hash types whose message is
     that of ALL (the byte 0x11 too: it is hashed as it stands)."""
     if hashtype & 0x80 or hashtype & 0x1F in (2, 3):
         raise NotImplementedError('hash type %#x' % hashtype)
     tx = as_tx(tx)
     txin = tx.vin[n_in]
-    data = b''.join(b for _name, b in _zip243_head(tx) + _zip243_body(tx)) + struct.pack('<I', hashtype)
+    fields = _zip243_head(tx) + _zip243_body(tx)
+    if tx.nVersionGroupId == OVERWINTER_VERSION_GROUP_ID:       # ZIP-143 has no Sapling fields
+        fields = [f for f in fields if f[0] not in ('hashShieldedSpends', 'hashShieldedOutputs', 'valueBalance')]
+    data = b''.join(b for _name, b in fields) + struct.pack('<I', hashtype)
     data += txin.prevout.serialize() + ser_string(bytes(script_code)) + struct.pack('<qI', value, txin.nSequence)
     return _hash(b'ZcashSigHash' + struct.pack('<I', branch_id), data)
 
@@ -289,8 +299,9 @@ def _truthy(item):
     return any(item[:-1]) or (len(item) > 0 and item[-1] not in (0x00, 0x80))
 
 
-def _check_pq(stack, flags, check):
-    """OP_CHECKPQSIG as it is without groups; ``check(scheme, pk, sig with its last byte)`` judges the signature."""
+def _check_pq(stack, flags, role, check):
+    """OP_CHECKPQSIG as it is without groups, but for the hash type of a leader; ``check(scheme, pk, sig with
+    its last byte)`` judges the signature."""
     if 'PQ' not in flags:
         raise ScriptFail(BAD_OPCODE)
     if len(stack) < 2:
@@ -320,11 +331,21 @@ def _check_pq(stack, flags, check):
     pk, sig = b''.join(parts[0]), b''.join(parts[1])
     if (len(pk), len(sig)) != (pk_size, sig_size + 1):
         raise ScriptFail(PQ_SIZE)
+    # STRICTENC comes before the key and the signature. It does not judge a LEADER: there every byte but 0x11
+    # fails as a wrong signature, with and without the flag.
+    if 'STRICTENC' in flags and role != LEADER and sig[-1] & 0x7F not in (1, 2, 3):
+        raise ScriptFail(SIG_HASHTYPE)
     good = pq.key_hash(scheme, pk) == key_hash and check(scheme, pk, sig)
     stack[:] = rest + [b'\x01' if good else b'']
 
 
-def _run(script, stack, flags, check_pq, check_ec):
+def is_push_only(script):
+    """CScript::IsPushOnly: every opcode up to OP_16. OP_RESERVED (0x50) counts as a push here, and fails when it runs."""
+    ops = v.get_ops(script)
+    return ops is not None and all(op <= 0x60 for op, _data in ops)
+
+
+def _run(script, stack, flags, role, check_pq, check_ec):
     ops = v.get_ops(script)
     if ops is None:
         raise ScriptFail(BAD_OPCODE)
@@ -337,6 +358,8 @@ def _run(script, stack, flags, check_pq, check_ec):
         value = v._op_value(op, data)
         if value is not None:
             stack.append(value)
+        elif op == 0x50:                                    # OP_RESERVED
+            raise ScriptFail(BAD_OPCODE)
         elif op == 0x61:                                    # OP_NOP
             pass
         elif op == 0x63 and not stack:                      # OP_IF without a condition
@@ -369,7 +392,7 @@ def _run(script, stack, flags, check_pq, check_ec):
                 n_pq += 1
                 if n_pq > 1:
                     raise ScriptFail(PQ_COUNT)
-            _check_pq(stack, flags, check_pq)
+            _check_pq(stack, flags, role, check_pq)
         else:
             raise NotImplementedError('opcode %#x' % op)
 
@@ -382,23 +405,21 @@ def _check_input(tx, n_in, spent, role, branch_id, flags):
             if role != MEMBER:
                 raise ScriptFail(PQ_SHARED)
             return
-        if role == LEADER and v.push_values(script_sig) is None:
+        if role == LEADER and not is_push_only(script_sig):
             raise ScriptFail(SIG_PUSHONLY)
 
     def check_pq(scheme, pk, sig):
         if role == LEADER:
             return (sig[-1] == SIGHASH_PQ_SHARED
                     and pq.verify(scheme, pk, sig[:-1], shared_digest(tx, spent, spk, branch_id)))
-        if 'STRICTENC' in flags and sig[-1] & 0x7F not in (1, 2, 3):
-            raise ScriptFail(SIG_HASHTYPE)
         return pq.verify(scheme, pk, sig[:-1], ordinary_digest(tx, n_in, spk, value, branch_id, sig[-1]))
 
     def check_ec(pk, sig):
         return bool(sig) and v.ecdsa_verify_der(pk, ordinary_digest(tx, n_in, spk, value, branch_id, sig[-1]), sig[:-1])
 
     stack = []
-    _run(script_sig, stack, flags, check_pq, check_ec)
-    _run(spk, stack, flags, check_pq, check_ec)
+    _run(script_sig, stack, flags, role, check_pq, check_ec)
+    _run(spk, stack, flags, role, check_pq, check_ec)
     if not stack or not _truthy(stack[-1]):
         raise ScriptFail(EVAL_FALSE)
     if 'P2SH' in flags and len(spk) == 23 and spk[:2] == b'\xa9\x14' and spk[-1] == 0x87:

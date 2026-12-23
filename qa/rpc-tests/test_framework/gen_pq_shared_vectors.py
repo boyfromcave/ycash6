@@ -18,6 +18,7 @@ and entropy are fixed, so a second run gives the same bytes. Falcon needs a C co
 import hashlib
 import json
 import os
+import struct
 import sys
 
 if __name__ == '__main__':
@@ -50,7 +51,7 @@ SCHEME_NAME = {SLH: 'slh-dsa', FALCON: 'fn-dsa'}
 NOPQ = ['P2SH', 'CHECKLOCKTIMEVERIFY']
 PQ_ONLY = NOPQ + ['PQ']
 BASE = PQ_ONLY + ['PQ_FALCON']
-WITH_VAULT = BASE + ['VAULT']
+WITH_VAULT = BASE + ['CHECKSEQUENCEVERIFY', 'VAULT']       # a node always sets these two together
 SHARED = sh.SIGHASH_PQ_SHARED
 ROLE = {'L': sh.LEADER, 'M': sh.MEMBER, 'N': sh.NONE}
 
@@ -91,6 +92,11 @@ P2PKH = v.p2pkh_script_of_pubkey(v.pubkey_of(EC_SECRET))
 ANYONE = b'\x51'            # a bare OP_1: valid with an empty scriptSig, whatever else changes
 
 
+def long_script(size):
+    """``size`` bytes, valid with an empty scriptSig: a push, OP_DROP, OP_1."""
+    return v.push(seeded('long script', size - 4 if size < 259 else size - 5)) + b'\x75\x51'
+
+
 def make_tx(coins, version_group=sh.SAPLING_VERSION_GROUP_ID):
     """``coins``: ``[(script, value)]`` or ``[(script, value, sequence)]``. Returns ``(tx, spent)``, unsigned."""
     tx = sh.Tx(version_group=version_group)
@@ -108,14 +114,15 @@ def add_input(tx, i, sequence=0xFFFFFFFE):
     tx.vin.append(CTxIn(COutPoint(int.from_bytes(seeded('prevout %d' % i, 32), 'little'), i % 3), b'', sequence))
 
 
-def add_sapling(tx):
-    """One spend and two outputs with readable points and field elements."""
+def add_sapling(tx, spend=True, outputs=2):
+    """Up to one spend and two outputs with readable points and field elements."""
     def fe(label):
         return seeded(label, 31) + b'\x00'
-    tx.spends = [POINTS[0] + fe('anchor') + fe('nullifier') + POINTS[1] + seeded('spend proof', 192) + bytes(64)]
+    if spend:
+        tx.spends = [POINTS[0] + fe('anchor') + fe('nullifier') + POINTS[1] + seeded('spend proof', 192) + bytes(64)]
     tx.outputs = [POINTS[2 + i] + fe('cmu %d' % i) + POINTS[3 + i] + seeded('output %d' % i, 580 + 80 + 192)
-                  for i in range(2)]
-    tx.valueBalance = -12345
+                  for i in range(outputs)]
+    tx.valueBalance = -12345 if outputs else 12345
 
 
 def add_joinsplit(tx):
@@ -189,7 +196,21 @@ def build_digests(slh, falcon):
     tx, spent = make_tx([(p2sh, 4000), (a, 100000), (P2PKH, 5000), (a, 250000)])
     add('P2SH and P2PKH coins among the spent coins', tx, spent, a)
     tx, spent = make_tx([(p2sh if i == 200 else a, 1000 + i) for i in range(253)])
-    add('253 inputs', tx, spent, a)
+    # No hash holds a number of inputs or coins, so 253 of them add no longer CompactSize to the message. The
+    # row shows just that: many coins are hashed one after the other. The length of a script is the next row.
+    add('253 inputs, no count in the message', tx, spent, a)
+    # LE64(value) || CompactSize(len) || script: one byte of length up to 252, fd and two bytes from 253
+    tx, spent = make_tx([(a, 100000), (long_script(252), 1), (long_script(253), 2), (a, 250000), (long_script(300), 3)])
+    add('spent scripts of 252, 253 and 300 bytes', tx, spent, a)
+    tx, spent = make_tx([(a, 100000), (a, 250000)])
+    tx.vout = []
+    add('no transparent outputs', tx, spent, a)         # the hash of nothing, not 32 zero bytes
+    tx, spent = make_tx([(a, 100000), (a, 250000)])
+    add_sapling(tx, outputs=0)
+    add('Sapling spend only', tx, spent, a)
+    tx, spent = make_tx([(a, 100000), (a, 250000)])
+    add_sapling(tx, spend=False)
+    add('Sapling outputs only', tx, spent, a)
     return out
 
 
@@ -288,6 +309,18 @@ def _scheme_cases(case_, prefix, a, b, other):
     add_sapling(sapling)
     share(sapling, sapling_spent, a)
     case('group beside Sapling parts', sapling, sapling_spent, 'LM', [OK, OK], True, 20)
+    tx, spent = make_tx([(A, 100000), (A, 250000)])
+    add_sapling(tx, spend=False)
+    tx.vout = []
+    share(tx, spent, a)
+    case('group beside Sapling outputs only, no transparent outputs', tx, spent, 'LM', [OK, OK], True, 20)
+    tx, spent = make_tx([(A, 100000), (A, 250000)])
+    add_sapling(tx, outputs=0)
+    share(tx, spent, a)
+    case('group beside a Sapling spend only', tx, spent, 'LM', [OK, OK], True, 20)
+    tx, spent = make_tx([(A, 100000), (long_script(253), 7000), (A, 250000)])
+    share(tx, spent, a)
+    case('group and a coin with a script of 253 bytes', tx, spent, 'LNM', [OK] * 3, False, 20)
     yugen, yugen_spent = make_tx([(A, 100000), (A, 250000)], sh.YUGEN_VERSION_GROUP_ID)
     add_yugen(yugen)
     share(yugen, yugen_spent, a, YUGEN_BRANCH_ID)
@@ -364,6 +397,23 @@ def _scheme_cases(case_, prefix, a, b, other):
     tx, spent = make_tx([(A, 100000), (A, 250000)])
     share(tx, spent, a, last=pq.SIGHASH_ALL)
     case('shared signature with its last byte changed to 0x01', tx, spent, 'LM', bad, True, 20)
+    case('shared signature with its last byte changed to 0x01, under STRICTENC', tx, spent, 'LM', bad, True, 20,
+         flags=BASE + ['STRICTENC'])
+    # The marker is the whole byte 0x11. The signature is good: a checker that masks bits of the byte accepts it.
+    for last in (0x91, 0x31, 0x04):
+        tx, spent = make_tx([(A, 100000), (A, 250000)])
+        share(tx, spent, a, last=last)
+        case('shared signature with its last byte changed to 0x%02x' % last, tx, spent, 'LM', bad, True, 20)
+        # STRICTENC does not judge a leader: the error stays the same, not SIG_HASHTYPE
+        case('shared signature with its last byte changed to 0x%02x, under STRICTENC' % last, tx, spent, 'LM',
+             bad, True, 20, flags=BASE + ['STRICTENC'])
+    # the same, but field 14 of the message holds the byte as well
+    tx, spent = make_tx([(A, 100000), (A, 250000)])
+    fields = [struct.pack('<I', 0x91) if n == 'hashType' else d for n, d in sh.shared_fields(tx, spent, A)]
+    digest = hashlib.blake2b(b''.join(fields), digest_size=32,
+                             person=b'YcashPQShare' + struct.pack('<I', PQREADY_BRANCH_ID)).digest()
+    tx.vin[0].scriptSig = pq.pq_scriptsig(a.pk, raw_sign(a, digest) + b'\x91')
+    case('shared message and signature with hash type 0x91', tx, spent, 'LM', bad, True, 20)
     tx, spent = base.copy(), list(base_spent)
     drop_last(tx, spent)
     case('shared signature alone, members removed', tx, spent, 'N', [EVAL_FALSE], True, 20)
@@ -398,9 +448,19 @@ def _scheme_cases(case_, prefix, a, b, other):
     tx.vin[1].scriptSig = b'\x00'
     case('second scriptSig is OP_0, not empty', tx, base_spent, 'NN', [EVAL_FALSE, PQ_CHUNK], False, 40)
     tx = base.copy()
+    tx.vin[0].scriptSig = b'\x00'            # not empty, so it leads the group; its script finds no key
+    case('first scriptSig is OP_0, second empty', tx, base_spent, 'LM', [PQ_CHUNK, OK], False, 20)
+    # Not v4: there is no group. The signature is good for the §2.3 message of this transaction.
+    tx, spent = make_tx([(A, 100000), (A, 250000)], sh.OVERWINTER_VERSION_GROUP_ID)
+    share(tx, spent, a)
+    case('v3 transaction, shared signature and an empty input', tx, spent, 'NN', [EVAL_FALSE, PQ_SHARED], False, 40)
+    tx = base.copy()
     # OP_1 OP_NOP before the signature: without the push-only rule this script would succeed
     tx.vin[0].scriptSig = b'\x51\x61' + tx.vin[0].scriptSig
     case('leader scriptSig with an opcode that is not a push', tx, base_spent, 'LM', [SIG_PUSHONLY, OK], False, 20)
+    tx = base.copy()
+    tx.vin[0].scriptSig = b'\x50' + tx.vin[0].scriptSig
+    case('leader scriptSig with OP_RESERVED, which counts as a push', tx, base_spent, 'LM', [BAD_OPCODE, OK], False, 20)
 
     # --- coins that never join a group, with an empty scriptSig: today's errors
     owner = v.pq_owner_id(a.scheme, a.pk)
@@ -410,6 +470,9 @@ def _scheme_cases(case_, prefix, a, b, other):
     server = v.push(v.pubkey_of(v.fixed_secret('pq_shared_vectors server')))
     channel = (b'\x63' + A + b'\x69' + server + b'\xac' + b'\x67' + v.push_int(600000) + b'\xb1\x75' + A + b'\x68')
     for name, script, error, sig_ops in (
+            # 01 <scheme> instead of OP_<scheme>, and an unregistered scheme: not PQ coins (§2.1)
+            ('coin of the same key with the scheme as a data push', A[:33] + bytes([1, a.scheme, 0xc2]), INVALID_STACK, 20),
+            ('coin of scheme 4', A[:33] + b'\x54\xc2', PQ_SCHEME, 20),
             ('P2SH coin that wraps the same script', v.p2sh_script(A), INVALID_STACK, 0),
             ('vault coin of the same owner', vault, INVALID_STACK, 40),
             ('intent coin of the same owner', intent, INVALID_STACK, 20),

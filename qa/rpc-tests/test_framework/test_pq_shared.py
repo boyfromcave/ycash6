@@ -17,6 +17,7 @@ import json
 import os
 import struct
 import sys
+import types
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..'))
@@ -42,17 +43,23 @@ REQUIRED_INVALID = [
     'changed value balance', 'changed member added after signing', 'changed member removed after signing',
     'changed input of another address added after signing', 'changed input of another address removed after signing',
     'wrong branch ID', 'ordinary signature with byte 0x01 on the leader', 'ordinary signature with byte 0x11 on the leader',
-    'shared signature with its last byte changed to 0x01', 'shared signature alone, members removed',
+    'shared signature with its last byte changed to 0x01', 'shared signature with its last byte changed to 0x91',
+    'shared signature with its last byte changed to 0x31',
+    'shared signature with its last byte changed to 0x04', 'shared signature with its last byte changed to 0x04, under STRICTENC',
+    'leader scriptSig with OP_RESERVED, which counts as a push', 'shared signature alone, members removed',
     'shared signature reused as an ordinary signature on both inputs', 'member with another key',
     'member with another scheme', 'first input empty, second signed the ordinary way', 'all inputs empty',
     'leader, member, then a signed input of the same address', 'second scriptSig is OP_0, not empty',
     'leader scriptSig with an opcode that is not a push', 'P2SH coin that wraps the same script, empty scriptSig',
-    'vault coin of the same owner, empty scriptSig', 'channel coin of the same key, empty scriptSig', 'flags without PQ']
+    'vault coin of the same owner, empty scriptSig', 'channel coin of the same key, empty scriptSig', 'flags without PQ',
+    'coin of the same key with the scheme as a data push, empty scriptSig', 'coin of scheme 4, empty scriptSig',
+    'first scriptSig is OP_0, second empty', 'v3 transaction, shared signature and an empty input']
 REQUIRED_VALID = [
     '2 coins', '3 coins of equal value', '10 coins of different values', 'different sequences', 'two groups, interleaved',
     'group with P2PKH before', 'group with P2PKH between', 'group with P2PKH after',
     'group and a coin of another address signed alone', '2 coins signed one by one',
-    '1 coin signed the ordinary way with byte 0x11']
+    '1 coin signed the ordinary way with byte 0x11', 'group and a coin with a script of 253 bytes',
+    'group beside Sapling outputs only, no transparent outputs', 'group beside a Sapling spend only']
 
 
 def _load():
@@ -110,6 +117,68 @@ class Vectors(unittest.TestCase):
             self.assertEqual(self.by_name[name]['inputs'], [sh.PQ_SCHEME, sh.OK])
 
 
+class Mutants(unittest.TestCase):
+    """The file must refuse a checker with a rule that is wrong in one place. Each entry is a change of
+    pqshared.py's source; at least one row must then disagree."""
+
+    MUTANTS = [
+        ('the marker without bit 0x80', "return (sig[-1] == SIGHASH_PQ_SHARED", "return (sig[-1] & 0x7F == 0x11"),
+        ('the marker without the high bits', "return (sig[-1] == SIGHASH_PQ_SHARED", "return (sig[-1] & 0x1F == 0x11"),
+        ('the marker masked, the byte itself in the message', None, None),
+        ('one byte for the length of a script', "struct.pack('<q', value) + ser_string(bytes(script))",
+         "struct.pack('<q', value) + bytes([len(script) & 0xFF]) + bytes(script)"),
+        ('STRICTENC judges a leader whose byte is not 0x11', "role != LEADER and sig", "not (role == LEADER and sig[-1] == 0x11) and sig"),
+        ('OP_RESERVED is not a push', "all(op <= 0x60 for", "all(op <= 0x60 and op != 0x50 for"),
+        ('a scheme pushed as data', "if len(s) == 35 and", "if len(s) == 36 and s[33] == 1 and s[34] < 4:\n        return s[34]\n    if len(s) == 35 and"),
+        ('scheme 4 is a PQ coin', "3: (40, 7812)}", "3: (40, 7812), 4: (1, 1)}"),
+        ('groups in a v3 transaction', "if header != 0x80000004 or tx.nVersionGroupId not in (", "if tx.nVersionGroupId not in (OVERWINTER_VERSION_GROUP_ID, "),
+        ('OP_0 counts as empty', "empty = [len(txin.scriptSig) == 0", "empty = [txin.scriptSig in (b'', b'\\x00')"),
+        ('zeros when there is no transparent output', "_hash(b'ZcashOutputsHash',", "_hash_or_zero(b'ZcashOutputsHash',"),
+        ('no push-only rule for a leader', "if role == LEADER and not is_push_only(script_sig)", "if False"),
+    ]
+
+    @staticmethod
+    def load(changes):
+        with open(sh.__file__) as f:
+            source = f.read()
+        for old, new in changes:
+            assert source.count(old) == 1, old
+            source = source.replace(old, new)
+        module = types.ModuleType('test_framework.pqshared_mutant')
+        module.__package__ = 'test_framework'
+        exec(compile(source, 'pqshared_mutant', 'exec'), module.__dict__)
+        return module
+
+    @staticmethod
+    def disagreements(module, doc):
+        """The names of the rows on which ``module`` gives another answer than the file."""
+        out = []
+        for d in doc['digests']:
+            tx = module.Tx.parse(d['tx'])
+            if module.shared_digest(tx, _spent(d), bytes.fromhex(d['groupScript']), int(d['branchId'], 16)).hex() != d['digest']:
+                out.append(d['name'])
+        for c in doc['cases']:
+            tx, spent = module.Tx.parse(c['tx']), _spent(c)
+            if (module.roles(tx, spent) != c['roles']
+                    or module.check_inputs(tx, spent, int(c['branchId'], 16), c['flags']) != c['inputs']):
+                out.append(c['name'])
+        return out
+
+    def test_mutants(self):
+        doc = _load()
+        self.assertEqual(self.disagreements(self.load([]), doc), [])
+        for name, old, new in self.MUTANTS:
+            changes = [(old, new)] if old else [
+                ("return (sig[-1] == SIGHASH_PQ_SHARED", "return (sig[-1] & 0x7F == 0x11"),
+                ("shared_digest(tx, spent, spk, branch_id)))", "_hash(b'YcashPQShare' + struct.pack('<I', branch_id), "
+                 "shared_preimage(tx, spent, spk)[:-40] + struct.pack('<I', sig[-1]) + b'\\x23' + spk)))")]
+            with self.subTest(name):
+                rows = self.disagreements(self.load(changes), doc)
+                self.assertTrue(rows, 'no row refuses this checker')
+                if os.environ.get('SHOW_MUTANTS'):
+                    print('%s: %d rows, e.g. %s' % (name, len(rows), rows[0]))
+
+
 class Groups(unittest.TestCase):
     def roles(self, coins, sigs, **attrs):
         tx, spent = gen.make_tx([(s, 1000) for s in coins])
@@ -148,7 +217,8 @@ class Groups(unittest.TestCase):
     def test_no_group(self):
         self.assertEqual(self.roles([A, A], [SIG, b''], nVersionGroupId=sh.YUGEN_VERSION_GROUP_ID), 'LM')
         self.assertEqual(self.roles([A, A], [SIG, b''], nVersionGroupId=0x26A7270A), 'NN')     # ZIP-225
-        self.assertEqual(self.roles([A, A], [SIG, b''], header=0x80000003), 'NN')
+        self.assertEqual(self.roles([A, A], [SIG, b''], header=0x80000003,
+                                    nVersionGroupId=sh.OVERWINTER_VERSION_GROUP_ID), 'NN')
         tx, spent = gen.make_tx([(A, 1), (A, 2)])
         tx.vin[0].scriptSig = SIG
         self.assertEqual(sh.groups(tx, spent), {A: [0, 1]})
