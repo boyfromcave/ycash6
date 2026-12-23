@@ -704,6 +704,10 @@ public:
         // RC-3 (PQ-D26, the lead architect 2026-12-13): from step 1 this network disconnects peers below the PQ
         // coinbase protocol version, which a node of this release advertises here (and only here).
         consensus.nPQCoinbaseProtocolVersion = PQ_COINBASE_PROTOCOL_VERSION;
+        // The beta7 post-quantum features: advertised at once, asked of peers from nPQFeaturesUseHeight on. That
+        // height is set at the release cut; until then there is no minimum of 270400 and the release guard
+        // (qa/yellowback-release-heights.sh, R12) refuses this tree.
+        consensus.nPQFeaturesProtocolVersion = PQ_FEATURES_PROTOCOL_VERSION;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;
@@ -1107,6 +1111,12 @@ public:
         consensus.nSaplingNoDepositHeight = height;
     }
 
+    void SetRegTestPQFeatures(int bonsaiHeight, int useHeight, int protocolVersion) {
+        consensus.pqBonsaiHeight = bonsaiHeight;
+        consensus.nPQFeaturesUseHeight = useHeight;
+        consensus.nPQFeaturesProtocolVersion = protocolVersion;
+    }
+
     void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
         consensus.vYugenPoolCap = schedule;
     }
@@ -1328,6 +1338,11 @@ void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height)
 void UpdateRegtestSaplingNoDepositHeight(int height)
 {
     regTestParams.SetRegTestSaplingNoDepositHeight(height);
+}
+
+void UpdateRegtestPQFeatures(int bonsaiHeight, int useHeight, int protocolVersion)
+{
+    regTestParams.SetRegTestPQFeatures(bonsaiHeight, useHeight, protocolVersion);
 }
 
 bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)

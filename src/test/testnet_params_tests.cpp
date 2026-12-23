@@ -15,6 +15,7 @@
 #include "chainparams.h"
 #include "chainparamsbase.h"
 #include "consensus/upgrades.h"
+#include "main.h"
 #include "net.h"
 #include "pow.h"
 #include "script/script.h"
@@ -742,8 +743,46 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseProtocolVersion, 0);
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseProtocolVersion, 0);
     // The value of the version message and of `protocolversion` in getinfo and getnetworkinfo.
-    BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(fast), 270300);
+    // The fast testnet names two versions and advertises the larger.
+    BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(fast), 270400);
     BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(Params(CBaseChainParams::MAIN).GetConsensus()), 270200);
+}
+
+// The peer minimum (MinPeerProtoVersionAt): 270300 from step 1 on the fast testnet, and 270400 from the
+// tip below the first-use height of the features of 6.25.0-beta7 (doc/pqready.md) once a release sets it. No other
+// public network has either, and no network asks for more than its own nodes advertise.
+BOOST_AUTO_TEST_CASE(pq_peer_minimum_by_height)
+{
+    const Consensus::Params& fast = TestNet("fast").GetConsensus();
+    BOOST_CHECK_EQUAL(PQ_FEATURES_PROTOCOL_VERSION, 270400);
+    BOOST_CHECK_EQUAL(fast.nPQFeaturesProtocolVersion, PQ_FEATURES_PROTOCOL_VERSION);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(510400, fast), 270200);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(527007, fast), 270200);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(527008, fast), 270300);
+
+    // Unset (0), the features have no minimum. Set, it starts when the next block is at that height, as first use
+    // does (IsPQFeatureUsable). The 270300 step above starts at its own height.
+    Consensus::Params set = fast;
+    set.nPQFeaturesUseHeight = 0;
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(5000000, set), 270300);
+    set.nPQFeaturesUseHeight = 540000;
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(527007, set), 270200);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(539998, set), 270300);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(539999, set), 270400);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(540000, set), 270400);
+    BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(set), 270400);
+
+    std::vector<const Consensus::Params*> others = {&Params(CBaseChainParams::MAIN).GetConsensus(),
+        &Params(CBaseChainParams::REGTEST).GetConsensus(), &TestNet("slow").GetConsensus(), &TestNet("legacy").GetConsensus()};
+    for (const Consensus::Params* p : others) {
+        BOOST_CHECK_EQUAL(p->nPQFeaturesUseHeight, 0);
+        BOOST_CHECK_EQUAL(p->nPQFeaturesProtocolVersion, 0);
+        BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(*p), 270200);
+        for (const int h : {1, 510400, 540000, 3000000, 5000000}) {
+            BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(h, *p), p->vUpgrades[CurrentEpoch(h, *p)].nProtocolVersion);
+            BOOST_CHECK(MinPeerProtoVersionAt(h, *p) <= AdvertisedProtocolVersion(*p));
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

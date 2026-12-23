@@ -1440,7 +1440,8 @@ Numbered decisions of the Yugen node design, cited in comments as "decision Y-n"
 - Y-3: ycash-dd (the v4.5.0 line) recognises the Yugen upgrade and refuses Yugen transactions and
   blocks after activation; ycash6 is the full Yugen line.
 - Y-6: the Yugen RPCs are rpcversion 12; rpcversion 13 since 6.23.0-beta5 (free movement: the pool cap fields, the coinbase template's record run);
-  rpcversion 14 with the PQREADY coinbase rule (doc/pqready.md; no `yugen_*` shape change, the constant follows `yed_getinfo.rpcversion`).
+  rpcversion 14 with the PQREADY coinbase rule (doc/pqready.md; no `yugen_*` shape change, the constant follows `yed_getinfo.rpcversion`). rpcversion 15 with the
+  post-quantum features of 6.25.0-beta7 (doc/yellowback-rpc.md; again no `yugen_*` shape change).
 - Y-9: Yugen is as easy to use as Sapling: (a) one "Yugen address" in every wallet interface, the
   wallet choosing static address or payment request; (b) `z_sendmany` builds a Yugen payment directly
   in one transaction from transparent (ECC, SLH-DSA, Falcon) coins, and Sapling <-> Yugen is one user

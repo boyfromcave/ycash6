@@ -851,6 +851,50 @@ bool IsPQFalconActive(const Consensus::Params& params, int nHeight)
            nHeight >= params.pqFalconHeight;
 }
 
+bool IsPQBonsaiActive(const Consensus::Params& params, int nHeight)
+{
+    return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY) &&
+           params.pqBonsaiHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.pqBonsaiHeight;
+}
+
+bool IsPQFeatureBuilt(PQFeature feature)
+{
+    switch (feature) {
+    case PQFeature::SHARED: return false;
+    case PQFeature::MULTISIG: return false;
+    case PQFeature::BONSAI: return false;
+    }
+    return false;
+}
+
+std::optional<int> PQFeatureHeight(const Consensus::Params& params, PQFeature feature)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const int pqHeight = params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+    int own = pqHeight;
+    if (feature == PQFeature::MULTISIG) own = params.pqFalconHeight;
+    if (feature == PQFeature::BONSAI) own = params.pqBonsaiHeight;
+    if (pqHeight == never || own == never) return std::nullopt;
+    return std::max(pqHeight, own);
+}
+
+bool IsPQFeatureActive(const Consensus::Params& params, PQFeature feature, int nHeight, bool (*built)(PQFeature))
+{
+    if (!built(feature)) return false;
+    switch (feature) {
+    case PQFeature::SHARED: return params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_PQREADY);
+    case PQFeature::MULTISIG: return IsPQFalconActive(params, nHeight);
+    case PQFeature::BONSAI: return IsPQBonsaiActive(params, nHeight);
+    }
+    return false;
+}
+
+bool IsPQFeatureUsable(const Consensus::Params& params, PQFeature feature, int nNextHeight, bool (*built)(PQFeature))
+{
+    return IsPQFeatureActive(params, feature, nNextHeight, built) && nNextHeight >= params.nPQFeaturesUseHeight;
+}
+
 bool IsPQCoinbaseScript(const CScript& script)
 {
     // The list of coinbase-eligible shapes. TX_PQPKH: 0x20 <keyHash:32> OP_n OP_CHECKPQSIG, n registered.
@@ -898,7 +942,7 @@ bool IsSaplingNoDepositActive(const Consensus::Params& params, int nHeight)
 
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
 {
-    // UPGRADE_PQREADY: OP_CHECKPQSIG, and scheme 0x02 from pqFalconHeight. UPGRADE_VAULT, which
+    // UPGRADE_PQREADY: OP_CHECKPQSIG, scheme 0x02 from pqFalconHeight, 0x03 from pqBonsaiHeight. UPGRADE_VAULT, which
     // requires PQREADY at or below its height (init.cpp): CSV and the set opcodes on top. The two
     // parts are composed independently: were Vault ever active without PQREADY, CSV and the set
     // opcodes would stay with the other Vault rules and only OP_CHECKPQSIG would be refused.
@@ -907,6 +951,8 @@ unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
         flags |= SCRIPT_VERIFY_PQ;
         if (IsPQFalconActive(params, nHeight))
             flags |= SCRIPT_VERIFY_PQ_FALCON;
+        if (IsPQBonsaiActive(params, nHeight))
+            flags |= SCRIPT_VERIFY_PQ_BONSAI;
     }
     if (params.NetworkUpgradeActive(nHeight, Consensus::UPGRADE_VAULT))
         flags |= SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT;
@@ -8716,18 +8762,40 @@ void static ProcessOrphanTx(const CChainParams& chainparams, std::set<uint256>& 
 }
 
 
-/**
- * The minimum protocol version a peer must advertise at nHeight: the current epoch's nProtocolVersion, raised
- * to nPQCoinbaseProtocolVersion from nPQCoinbaseHeight (step 1) on a network that sets one (pqready plan PQ-D26,
- * RC-3: the fast testnet only). Every other network gets the epoch's version, exactly as before.
- */
-static int MinPeerProtoVersionAt(int nHeight, const Consensus::Params& params)
+int MinPeerProtoVersionAt(int nHeight, const Consensus::Params& params)
 {
     int nMin = params.vUpgrades[CurrentEpoch(nHeight, params)].nProtocolVersion;
     if (params.nPQCoinbaseProtocolVersion > 0 && IsPQCoinbaseStep1Active(params, nHeight)) {
         nMin = std::max(nMin, params.nPQCoinbaseProtocolVersion);
     }
+    // From one block below, when IsPQFeatureUsable first admits such a transaction to the mempool.
+    if (params.nPQFeaturesUseHeight > 0 && nHeight >= params.nPQFeaturesUseHeight - 1) {
+        nMin = std::max(nMin, params.nPQFeaturesProtocolVersion);
+    }
     return nMin;
+}
+
+std::optional<std::string> PQFeatureParamsError(const Consensus::Params& params)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    const int pqHeight = params.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight;
+    if (params.pqBonsaiHeight != never && (pqHeight == never || params.pqBonsaiHeight < pqHeight))
+        return "The Bonsai height requires PQREADY active at or below it";
+    if (params.nPQFeaturesUseHeight != 0 && (pqHeight == never || params.nPQFeaturesUseHeight < pqHeight))
+        return "The first-use height of the post-quantum features requires PQREADY active at or below it";
+    // ZFUTURE is the test epoch no version satisfies.
+    std::vector<int> steps{params.nPQCoinbaseHeight, params.nPQFeaturesUseHeight};
+    for (int i = Consensus::BASE_SPROUT; i < Consensus::UPGRADE_ZFUTURE; i++)
+        steps.push_back(params.vUpgrades[i].nActivationHeight);
+    const int nAdvertised = AdvertisedProtocolVersion(params);
+    for (int h : steps) {
+        if (h == never || CurrentEpoch(h, params) == Consensus::UPGRADE_ZFUTURE) continue;
+        const int nMin = MinPeerProtoVersionAt(h, params);
+        if (nMin > nAdvertised)
+            return strprintf("The minimum peer protocol version at height %d (%d) is above the version this node advertises (%d)",
+                             h, nMin, nAdvertised);
+    }
+    return std::nullopt;
 }
 
 bool static ProcessMessage(const CChainParams& chainparams, CNode* pfrom, string strCommand, CDataStream& vRecv, int64_t nTimeReceived)

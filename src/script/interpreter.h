@@ -112,6 +112,11 @@ enum
     // so in every schedule a node accepts a height's flags carry this one wherever they carry
     // SCRIPT_VERIFY_VAULT; GetVaultScriptFlags sets the two independently.
     SCRIPT_VERIFY_PQ = (1U << 13),
+
+    // Admit OP_CHECKPQSIG scheme 0x03 (Bonsai). Set only beside SCRIPT_VERIFY_PQ and only from the network's
+    // pqBonsaiHeight (IsPQBonsaiActive; quantum spec 2.1a). Not read by the interpreter yet: with it or
+    // without it scheme 0x03 is SCRIPT_ERR_PQ_SCHEME.
+    SCRIPT_VERIFY_PQ_BONSAI = (1U << 14),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);

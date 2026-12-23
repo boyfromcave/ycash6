@@ -298,6 +298,24 @@ struct Params {
     int nPQCoinbaseProtocolVersion = 0;
 
     /**
+     * Consensus: the height from which OP_CHECKPQSIG admits scheme 0x03 (IsPQBonsaiActive). Not an upgrade, not
+     * recorded in any block database. Never below UPGRADE_PQREADY's height. Regtest: -pqbonsaiheight=<h>.
+     */
+    int pqBonsaiHeight = NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+    /**
+     * Policy, NEVER part of a block's verdict: the first-use height of shared signatures, Falcon multisig and Bonsai
+     * (doc/pqready.md). 0: none, and no peer minimum. Regtest: -pqfeaturesuseheight=<h>.
+     */
+    int nPQFeaturesUseHeight = 0;
+
+    /**
+     * Policy: the peer protocol version of those features, advertised at once and asked of peers from tip
+     * nPQFeaturesUseHeight - 1. 0: none. Regtest: -pqfeaturesprotocolversion=<v>.
+     */
+    int nPQFeaturesProtocolVersion = 0;
+
+    /**
      * Yugen's pool cap schedule (yugen-spec 0.6.0 §13.3.6, SPEC-227; primitives/yugen.h CapSchedule,
      * PoolCap): entries (height, cap in zatoshi); the cap at a height is that of the last entry at or
      * below it, and the first entry (height 0) applies from Yugen's activation. A leaf deposit that
