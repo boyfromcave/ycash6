@@ -785,13 +785,18 @@ std::vector<V2Case> BuildV2Cases()
     // 12, 13. Real spends of a YED vault coin by its post-quantum owner (the script verifies), into Sapling and
     //         to a transparent address.
     auto vaultSpend = [&](const char* prevout, bool toSapling) {
-        auto b = TransactionBuilder(Params(), h, std::nullopt, SaplingMerkleTree::empty_root(), &keystore);
-        b.AddTransparentInputUnsigned(COutPoint(uint256S(prevout), 0), OwnedVaultScript(), VAULT_VALUE, 0xFFFFFFFE);
-        if (toSapling) b.AddSaplingOutput(ovk, pa, 40000, {});
-        else b.AddTransparentOutput(tsk.GetPubKey().GetID(), 40000);
-        b.SetLockTime(V2_VAULT);
-        b.SetFee(10000);
-        return EncodeHexTx(SignVaultSpend(b.Build().GetTxOrThrow()));
+        // Built by hand: the owner's branch needs nLockTime, which the binding signature covers too.
+        CMutableTransaction m = CreateNewContextualCMutableTransaction(Params().GetConsensus(), h, false);
+        m.nLockTime = V2_VAULT;
+        m.vin.push_back(CTxIn(COutPoint(uint256S(prevout), 0), CScript(), 0xFFFFFFFE));
+        auto builder = sapling::new_builder(*Params().RustNetwork(), h, SaplingMerkleTree::empty_root().GetRawBytes(), false);
+        if (toSapling) builder->add_recipient(ovk.GetRawBytes(), pa.GetRawBytes(), 40000, libzcash::Memo::ToBytes(std::nullopt));
+        else m.vout.push_back(CTxOut(40000, tscript));
+        auto bundle = sapling::build_bundle(std::move(builder));
+        const uint256 sighash = ProduceShieldedSignatureHash(CurrentEpochBranchId(h, Params().GetConsensus()), m,
+            {CTxOut(VAULT_VALUE, OwnedVaultScript())}, *bundle, std::nullopt);
+        m.saplingBundle = sapling::apply_bundle_signatures(std::move(bundle), sighash.GetRawBytes());
+        return EncodeHexTx(SignVaultSpend(CTransaction(m)));
     };
     cases.push_back({"vault-spend-to-sapling",
         "YED vault coin of 50000, spent by its post-quantum owner (selector 2) -> Sapling 40000, fee 10000 (vb -40000)",
