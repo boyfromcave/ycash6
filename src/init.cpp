@@ -2626,7 +2626,16 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 {
                     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
                     const int ndNow = chainparams.GetConsensus().nSaplingNoDepositHeight;
-                    int ndStored = never;
+                    int ndStored = never, ndOldKey = never;
+                    if (pblocktree->SaplingNoDepositHeightsDiffer(ndStored, ndOldKey)) {
+                        const auto name = [&](int h) { return h == never ? std::string("none") : strprintf("%d", h); };
+                        strLoadError = strprintf(_("This node's block database has two different records of the Sapling no-deposit height "
+                                                   "(%s, and %s written by a release up to 6.25.0-beta6), so its blocks may have been "
+                                                   "validated under either. You need to rebuild the database using -reindex"),
+                                                 name(ndStored), name(ndOldKey));
+                        break;
+                    }
+                    ndStored = never;
                     bool fromOldKey = false;
                     const bool recorded = pblocktree->ReadSaplingNoDepositHeight(ndStored, fromOldKey);
                     if (ndStored != ndNow && !fReindex) {

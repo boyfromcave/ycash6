@@ -148,6 +148,9 @@ public:
     /** false: no record, `height` untouched. `fromOldKey`: the record is the one releases up to 6.25.0-beta6
      *  write, under their own key; the caller then writes the current one. The old one is never changed. */
     bool ReadSaplingNoDepositHeight(int &height, bool &fromOldKey) const;
+    /** true: both records exist and hold different heights (init.cpp then refuses to start). Releases up to
+     *  6.25.0-beta6 update theirs only, so neither can be trusted. Otherwise both arguments are unspecified. */
+    bool SaplingNoDepositHeightsDiffer(int &height, int &oldKeyHeight) const;
     bool LoadBlockIndexGuts(
         std::function<CBlockIndex*(const uint256&)> insertBlockIndex,
         const CChainParams& chainParams);

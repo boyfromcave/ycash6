@@ -25,7 +25,7 @@ no transaction may add value to the Sapling pool (`bad-txns-sapling-no-deposit`)
 payouts from the pool wallet go to transparent, post-quantum or Yugen addresses from `W`, not to Sapling (`ys1…`)
 addresses; the wallet refuses a payout to a Sapling address by name. Sapling notes the pool already holds can still be
 spent. `W` has no branch ID: it ships in a mandatory release well before the height, so upgrade before it (a node
-upgraded after its chain passed `W` asks for `-reindex`). `W` has no height on any network yet (doc/yugen-node.md,
+upgraded after its chain passed `W` asks for `-reindex`). `W` is 536,224 on the fast testnet; no other public network has it (doc/yugen-node.md,
 "Sapling no-deposit").
 
 PQREADY has no height on mainnet. Step 1 and step 2 have no height on any public network. (The public fast testnet

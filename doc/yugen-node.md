@@ -1355,7 +1355,8 @@ pinned by kogany like the first. A replay refuses a field it does not know.
 - Start-up (`src/init.cpp`): rule 5; regtest sets the height with `-saplingnodepositheight=<h>`
   (refused on other networks). The block tree records the height the chain was validated under
   (`saplingnodepositheight`, beside the coinbase heights' record; where that key is absent, the key of
-  releases up to 6.25.0-beta6 is read, the new one is written, and the old one stays as it is): where it differs and the chain
+  releases up to 6.25.0-beta6 is read, the new one is written, and the old one stays as it is; both present with
+  different heights: refused, naming `-reindex`): where it differs and the chain
   holds a block at or above the smaller of the old and new heights, or there is no record and the chain
   reaches the height, the node refuses to start and names `-reindex`. Not a consensus rule.
 - Mempool: `CTxMemPool::removeSaplingDeposits` (`src/txmempool.cpp`), called from `ConnectTip` at the

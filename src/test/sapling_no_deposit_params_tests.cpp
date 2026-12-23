@@ -97,7 +97,12 @@ BOOST_AUTO_TEST_CASE(sapling_no_deposit_height_record_old_key)
     BOOST_CHECK(fromOldKey);
     BOOST_CHECK_EQUAL(height, 536224);
 
-    // The current key is written beside it, and is the one read from then on, whatever the old one says.
+    // One key only never counts as two that differ.
+    int current = 0;
+    BOOST_CHECK(!db.SaplingNoDepositHeightsDiffer(current, old));
+
+    // The current key is written beside it, and is the one read from then on. Where the two hold different
+    // heights that is reported, for the caller to refuse the directory.
     for (int now : {536224, 600000}) {
         BOOST_REQUIRE(db.WriteSaplingNoDepositHeight(now));
         BOOST_CHECK(db.ReadSaplingNoDepositHeight(height, fromOldKey));
@@ -105,7 +110,10 @@ BOOST_AUTO_TEST_CASE(sapling_no_deposit_height_record_old_key)
         BOOST_CHECK_EQUAL(height, now);
         BOOST_CHECK(db.Read(OLD_KEY, old));
         BOOST_CHECK_EQUAL(old, 536224);
+        BOOST_CHECK_EQUAL(db.SaplingNoDepositHeightsDiffer(current, old), now != 536224);
     }
+    BOOST_CHECK_EQUAL(current, 600000);
+    BOOST_CHECK_EQUAL(old, 536224);
 
     // The current key only (a directory first made by this release): the old one is not written.
     CBlockTreeDB fresh(1 << 20, true);
@@ -113,6 +121,7 @@ BOOST_AUTO_TEST_CASE(sapling_no_deposit_height_record_old_key)
     BOOST_CHECK(fresh.ReadSaplingNoDepositHeight(height, fromOldKey));
     BOOST_CHECK(!fromOldKey);
     BOOST_CHECK(!fresh.Exists(OLD_KEY));
+    BOOST_CHECK(!fresh.SaplingNoDepositHeightsDiffer(current, old));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

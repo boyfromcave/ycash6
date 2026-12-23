@@ -827,6 +827,12 @@ bool CBlockTreeDB::ReadSaplingNoDepositHeight(int &height, bool &fromOldKey) con
     return fromOldKey;
 }
 
+bool CBlockTreeDB::SaplingNoDepositHeightsDiffer(int &height, int &oldKeyHeight) const {
+    return Read(std::make_pair(DB_FLAG, std::string("saplingnodepositheight")), height) &&
+           Read(std::make_pair(DB_FLAG, std::string(OLD_SAPLING_NO_DEPOSIT_HEIGHT_KEY)), oldKeyHeight) &&
+           height != oldKeyHeight;
+}
+
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {
     char ch;
     if (!Read(std::make_pair(DB_FLAG, name), ch))

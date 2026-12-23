@@ -13,13 +13,18 @@ the heights and the changed-height guard).
               the tip) is refused naming -reindex; the same W starts; -reindex with W at 45 reaches the
               tip and records it; then W 45 starts with no -reindex and W 40 is refused
   node 1      W 60, tip 40: W moved between heights above the tip starts and is recorded; one at the tip is not
-  node 2      a chain of 50 with no W (no record), then W at 40: refused as a database with no record
+              then its record under the key of releases up to 6.25.0-beta6 only: guarded as before, starts
+              with no -reindex; two records that differ: refused naming both and -reindex, which mends it
+  node 2      a chain of 50 with no W (no record); the option's name up to 6.25.0-beta6 does nothing; then
+              W at 40: refused as a database with no record
 
 The Yugen verifier helper must be at src/yugen-leafverify or $YUGEN_LEAFVERIFY.
 
     ZCASHD=<ycashd> python qa/rpc-tests/sapling_no_deposit_heights.py --portseed=<n> --tmpdir=<dir>
 """
 
+import os
+import struct
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -41,6 +46,42 @@ NO_RECORD = "This node's block database has no record of the Sapling no-deposit 
 
 def nd(h):
     return ['-saplingnodepositheight=%d' % h] if h is not None else []
+
+
+def crc32c(data):
+    crc = 0xffffffff
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82f63b78 if crc & 1 else 0)
+    return crc ^ 0xffffffff
+
+
+KEEP = object()
+
+
+def set_records(datadir, old=KEEP, current=KEEP):
+    """Sets (a height), deletes (None) or keeps the stopped node's records of W: the key of releases up to
+    6.25.0-beta6 and the current one. One LevelDB write batch in a log file of its own, newer than every
+    other, which the node replays when it opens the block index."""
+    index = os.path.join(datadir, 'regtest', 'blocks', 'index')
+    numbers = [int(f.split('.')[0].split('-')[-1]) for f in os.listdir(index) if f[0].isdigit() or f.startswith('MANIFEST')]
+    number = max(numbers) + 10
+    ops, count = b'', 0
+    for name, height in ((b'saplingwithdrawonlyheight', old), (b'saplingnodepositheight', current)):
+        if height is KEEP:
+            continue
+        count += 1
+        key = b'F' + bytes([len(name)]) + name
+        ops += bytes([0 if height is None else 1, len(key)]) + key
+        if height is not None:
+            ops += b'\x04' + struct.pack('<i', height)
+    # sequence number (above any the test reaches, and rising from call to call), then the count
+    batch = struct.pack('<QI', (1 << 40) + (number << 16), count) + ops
+    crc = crc32c(b'\x01' + batch)          # record type FULL
+    masked = (((crc >> 15) | (crc << 17)) + 0xa282ead8) & 0xffffffff
+    with open(os.path.join(index, '%06d.log' % number), 'wb') as f:
+        f.write(struct.pack('<IHB', masked, len(batch), 1) + batch)
 
 
 class SaplingNoDepositHeightsTest(BitcoinTestFramework):
@@ -109,7 +150,29 @@ class SaplingNoDepositHeightsTest(BitcoinTestFramework):
         assert_equal(node.getblockchaininfo()['saplingNoDeposit'], {'height': 45, 'nextblock': True})
         stop_node(node, 0)
         self.refused(0, YUGEN + [STEP2] + nd(40), 'the old W (40)')
-        self.nodes[0] = self.started(0, YUGEN + [STEP2] + nd(45), 'W at 45')
+
+        print('== node 0: the record under the old key')
+        datadir = os.path.join(self.options.tmpdir, 'node0')
+        set_records(datadir, old=45, current=None)
+        self.refused(0, YUGEN + [STEP2] + nd(40), 'W at 40, only the old key (45)', messages=('(40, was 45)', REINDEX))
+        for label in ('W at 45, only the old key (45)', 'W at 45, both keys (45)'):
+            node = self.started(0, YUGEN + [STEP2] + nd(45), label)
+            assert_equal(node.getbestblockhash(), tip)
+            stop_node(node, 0)
+        # The start above wrote the current key: without the old one the record is still there.
+        set_records(datadir, old=None)
+        stop_node(self.started(0, YUGEN + [STEP2] + nd(45), 'W at 45, only the current key'), 0)
+        set_records(datadir, old=40)
+        for h in (45, 40):
+            self.refused(0, YUGEN + [STEP2] + nd(h), 'W at %d, two records that differ' % h, messages=(
+                'two different records of the Sapling no-deposit height (45, and 40 written by', REINDEX))
+        node = self.started(0, YUGEN + [STEP2] + nd(45) + ['-reindex'], 'W at 45 with -reindex')
+        deadline = time.time() + 300
+        while node.getblockcount() < 50:
+            assert time.time() < deadline, 'the reindex did not reach the tip'
+            time.sleep(0.5)
+        stop_node(node, 0)
+        self.nodes[0] = self.started(0, YUGEN + [STEP2] + nd(45), 'W at 45, one record again')
 
         print('== node 1: W at 60, tip 40, W changed above the tip')
         node = self.nodes[1]
@@ -125,6 +188,9 @@ class SaplingNoDepositHeightsTest(BitcoinTestFramework):
         node = self.nodes[2]
         assert 'saplingNoDeposit' not in node.getblockchaininfo()
         node.generate(50)
+        stop_node(node, 2)
+        node = self.started(2, YUGEN + [STEP2, '-saplingwithdrawonlyheight=40'], 'the old option at 40, below the tip: no effect')
+        assert 'saplingNoDeposit' not in node.getblockchaininfo()
         stop_node(node, 2)
         self.refused(2, YUGEN + [STEP2] + nd(40), 'W at 40 below the tip of a datadir with no record', messages=(NO_RECORD, REINDEX))
         stop_node(self.started(2, YUGEN + [STEP2] + nd(60), 'W at 60, above the tip: nothing to guard, recorded'), 2)
