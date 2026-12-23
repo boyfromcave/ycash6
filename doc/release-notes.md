@@ -4,21 +4,36 @@ release-notes at release time)
 Notable changes
 ===============
 
+Next release (beta7), changes since 6.25.0-beta6
+------------------------------------------------
+
+- **"Sapling withdraw-only" is now called "Sapling no-deposit".** Only names change: no height, verdict, score or
+  branch ID does. `getblockchaininfo` has `saplingNoDeposit` in place of `saplingWithdrawOnly` (the same `height` and
+  `nextblock`), the reject reason is `bad-txns-sapling-no-deposit` in place of `bad-txns-sapling-withdraw-only`, and
+  the regtest option is `-saplingnodepositheight` in place of `-saplingwithdrawonlyheight`. The old names are not kept:
+  a program that reads the field or the reason must know the new one, and the old option does nothing, so a
+  regtest that still passes it runs WITHOUT the rule: check that `getblockchaininfo` has `saplingNoDeposit`. Log lines and
+  refusal texts say "Sapling no-deposit". A data directory of 6.25.0-beta6 opens without `-reindex`, and
+  6.25.0-beta6 opens it again afterwards. A data directory (or a snapshot) that this release first made, or
+  rebuilt with `-reindex`, is refused by 6.25.0-beta6 once its chain has reached the height. A directory whose two
+  records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`; only a regtest whose
+  height was changed can get there.
+
 Next release (PQREADY), changes since 6.24.1-beta6
 -------------------------------------------------
 
-- **Sapling withdraw-only from its own height.** From a height `W` set by a release, value may leave the Sapling
+- **Sapling no-deposit from its own height** (called withdraw-only up to 6.25.0-beta6). From a height `W` set by a release, value may leave the Sapling
   pool and may not enter it: a transaction whose Sapling value balance is negative is invalid
-  (`bad-txns-sapling-withdraw-only`). Sapling notes keep working: they can be sent to transparent, post-quantum,
+  (`bad-txns-sapling-no-deposit`). Sapling notes keep working: they can be sent to transparent, post-quantum,
   Yugen or other Sapling addresses, with Sapling change. What ends at `W`: sends from transparent or
   post-quantum coins to a Sapling address, `z_shieldcoinbase` into Sapling, the Yugen to Sapling route, and
   Yellowback vault and bond spends paid to a Sapling address; the wallet refuses each by name before it makes
   a proof. The Sprout to Sapling migration (`-migration`) stops at `W` and says so once in the log. On the fast testnet `W` is 536,224 (step 2 plus 1,152 blocks); no other network sets it, and regtest takes
-  `-saplingwithdrawonlyheight`. It never comes before the post-quantum-only coinbase height or the Yugen
+  `-saplingnodepositheight`. It never comes before the post-quantum-only coinbase height or the Yugen
   height. `W` has no branch ID, so it ships in a mandatory release well before the height: upgrade before
   `W`. A node upgraded after its chain passed `W` asks for `-reindex` at start-up. Pools pay miners at
   transparent, post-quantum or Yugen addresses from `W` (doc/pool-operators-pq-payouts.md). Details:
-  doc/yugen-node.md, "Sapling withdraw-only".
+  doc/yugen-node.md, "Sapling no-deposit".
 
 Next release (beta4), changes since 6.22.0-beta3
 ------------------------------------------------

@@ -811,12 +811,26 @@ bool CBlockTreeDB::ReadPQCoinbaseHeights(int &step1Height, int &step2Height, std
     return true;
 }
 
-bool CBlockTreeDB::WriteSaplingWithdrawOnlyHeight(int height) {
-    return Write(std::make_pair(DB_FLAG, std::string("saplingwithdrawonlyheight")), height, true);
+// The key of this record in releases up to 6.25.0-beta6, where the rule was called Sapling withdraw-only. Read where
+// the current key is absent; never written, changed or deleted, so such a release still opens a directory it made.
+static const char* const OLD_SAPLING_NO_DEPOSIT_HEIGHT_KEY = "saplingwithdrawonlyheight";
+
+bool CBlockTreeDB::WriteSaplingNoDepositHeight(int height) {
+    return Write(std::make_pair(DB_FLAG, std::string("saplingnodepositheight")), height, true);
 }
 
-bool CBlockTreeDB::ReadSaplingWithdrawOnlyHeight(int &height) const {
-    return Read(std::make_pair(DB_FLAG, std::string("saplingwithdrawonlyheight")), height);
+bool CBlockTreeDB::ReadSaplingNoDepositHeight(int &height, bool &fromOldKey) const {
+    fromOldKey = false;
+    if (Read(std::make_pair(DB_FLAG, std::string("saplingnodepositheight")), height))
+        return true;
+    fromOldKey = Read(std::make_pair(DB_FLAG, std::string(OLD_SAPLING_NO_DEPOSIT_HEIGHT_KEY)), height);
+    return fromOldKey;
+}
+
+bool CBlockTreeDB::SaplingNoDepositHeightsDiffer(int &height, int &oldKeyHeight) const {
+    return Read(std::make_pair(DB_FLAG, std::string("saplingnodepositheight")), height) &&
+           Read(std::make_pair(DB_FLAG, std::string(OLD_SAPLING_NO_DEPOSIT_HEIGHT_KEY)), oldKeyHeight) &&
+           height != oldKeyHeight;
 }
 
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {

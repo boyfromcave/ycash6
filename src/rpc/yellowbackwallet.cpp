@@ -661,13 +661,13 @@ UniValue ClaimResult(const uint256& txid, const BuiltTx& built, const CarrierRec
 }
 
 /**
- * Sapling withdraw-only (doc/yugen-node.md): from the height no transaction may add value to Sapling, and a vault
+ * Sapling no-deposit (doc/yugen-node.md): from the height no transaction may add value to Sapling, and a vault
  * spend (yed_redeem, its VOID release, yed_claim) or a bond withdrawal (yed_withdrawbond) paid to a Sapling `to`
  * would: its inputs are transparent. Refused by name at the call, before any carrier, coin selection or proof,
  * under the existing `bad-address` identifier (doc/yellowback-rpc.md). Kept here, not in the builder, because
  * src/yellowback is shared with ycash-dd (qa/yellowback-cross-line.manifest), which has no such height.
  */
-static void RefuseSaplingToIfWithdrawOnly(const std::string& to)
+static void RefuseSaplingToIfNoDeposit(const std::string& to)
 {
     if (to.empty()) return;
     KeyIO keyIO(::Params());
@@ -679,11 +679,11 @@ static void RefuseSaplingToIfWithdrawOnly(const std::string& to)
         LOCK(cs_main);
         nextHeight = chainActive.Height() + 1;
     }
-    if (IsSaplingWithdrawOnlyActive(consensus, nextHeight)) {
+    if (IsSaplingNoDepositActive(consensus, nextHeight)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
-            "bad-address: to: Sapling withdraw-only: from height %d no transaction may add value to the Sapling pool, so "
-            "this cannot pay the Sapling address %s (bad-txns-sapling-withdraw-only); give a transparent address as `to`",
-            consensus.nSaplingWithdrawOnlyHeight, to));
+            "bad-address: to: Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, so "
+            "this cannot pay the Sapling address %s (bad-txns-sapling-no-deposit); give a transparent address as `to`",
+            consensus.nSaplingNoDepositHeight, to));
     }
 }
 
@@ -693,8 +693,8 @@ UniValue CompleteClaim(YellowbackWallet& yw, const uint256& vaultTxid, const std
                        int64_t maxBurnCents)
 {
     // Again here: a claim scheduled after its carrier (wait=false) runs a block or more after the call, and the
-    // withdraw-only height may have passed meanwhile; the pending operation then fails with the named reason.
-    RefuseSaplingToIfWithdrawOnly(to);
+    // no-deposit height may have passed meanwhile; the pending operation then fails with the named reason.
+    RefuseSaplingToIfNoDeposit(to);
     uint256 txid;
     BuiltTx built = RunVaultSpend(yw, [&]() {
         RefuseVaultSpendPending(COutPoint(vaultTxid, 0));   // N1: before coin selection
@@ -1094,7 +1094,7 @@ UniValue yed_redeem(const UniValue& params, bool fHelp)
     YellowbackWallet& yw = EnsureYW();
     uint256 vaultTxid = ParseHashV(params[0], "vaultTxid");
     const std::string to = params.size() > 1 ? params[1].get_str() : "";
-    RefuseSaplingToIfWithdrawOnly(to);
+    RefuseSaplingToIfNoDeposit(to);
     uint256 txid;
     // The VOID release spends no ACTIVE vault, so the K7 gate is a no-op for it; gate both alike.
     BuiltTx built = RunVaultSpend(yw, [&]() {
@@ -1196,7 +1196,7 @@ UniValue yed_claim(const UniValue& params, bool fHelp)
     const bool wait = ParseWaitArg(params, 3);
     const CAmount minOutZat = ParseZatBoundArg(params, 4, "minOutZat");
     const int64_t maxBurnCents = ParseCentsBoundArg(params, 5, "maxBurnCents");
-    RefuseSaplingToIfWithdrawOnly(to);
+    RefuseSaplingToIfNoDeposit(to);
     CarrierWaitSlot slot(wait);    // C-2
     ClaimPreflight pf;
     {
@@ -1443,7 +1443,7 @@ UniValue yed_withdrawbond(const UniValue& params, bool fHelp)
     const int seqArg = params[0].get_int();
     if (seqArg < 0 || seqArg > 65535) throw JSONRPCError(RPC_INVALID_PARAMETER, "seq must be a u16");
     const std::string to = params.size() > 1 && !params[1].isNull() ? params[1].get_str() : "";
-    RefuseSaplingToIfWithdrawOnly(to);
+    RefuseSaplingToIfNoDeposit(to);
     YellowbackIndex& index = *yw.Index();
     BuiltTx built;
     uint256 txid;

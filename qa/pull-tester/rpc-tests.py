@@ -353,9 +353,9 @@ EXTENDED_SCRIPTS = [
     'yugen_bundle_pools.py',
     'yugen_coinbase.py',
     'yugen_pq_coinbase.py',           # the record run under step 2 of the PQREADY coinbase rule (stub proofs)
-    'sapling_withdraw_only.py',       # Sapling withdraw-only from its own height: boundary, wallet refusals, reorg (Yugen helper)
-    'sapling_withdraw_only_heights.py',  # its start-up order and the changed-height guard (Yugen helper)
-    'sapling_withdraw_only_p2p.py',   # a deposit refused at W scores no peer: twelve relayed, peer kept (Yugen helper)
+    'sapling_no_deposit.py',       # Sapling no-deposit from its own height: boundary, wallet refusals, reorg (Yugen helper)
+    'sapling_no_deposit_heights.py',  # its start-up order and the changed-height guard (Yugen helper)
+    'sapling_no_deposit_p2p.py',   # a deposit refused at W scores no peer: twelve relayed, peer kept (Yugen helper)
     'yugen_template_trial.py',
     'yugen_free_movement.py',
     'yugen_bundle_once.py',

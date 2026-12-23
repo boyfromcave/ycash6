@@ -890,10 +890,10 @@ bool IsCoinbaseShieldingWaived(const Consensus::Params& params, int nSpendHeight
     return IsPQCoinbaseStep1Active(params, nSpendHeight) && IsPQCoinbaseScript(script);
 }
 
-bool IsSaplingWithdrawOnlyActive(const Consensus::Params& params, int nHeight)
+bool IsSaplingNoDepositActive(const Consensus::Params& params, int nHeight)
 {
-    return params.nSaplingWithdrawOnlyHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
-           nHeight >= params.nSaplingWithdrawOnlyHeight;
+    return params.nSaplingNoDepositHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT &&
+           nHeight >= params.nSaplingNoDepositHeight;
 }
 
 unsigned int GetVaultScriptFlags(int nHeight, const Consensus::Params& params)
@@ -1306,7 +1306,7 @@ bool ContextualCheckTransaction(
         // after Canopy activation.
     }
 
-    // Sapling withdraw-only (PQ-D8, PQ-D13; doc/yugen-node.md): from params.nSaplingWithdrawOnlyHeight
+    // Sapling no-deposit (PQ-D8, PQ-D13; doc/yugen-node.md): from params.nSaplingNoDepositHeight
     // no transaction adds value to the Sapling pool. The Sapling value balance (spends minus outputs)
     // must not be negative; Sapling outputs the transaction's own Sapling spends cover (change, a
     // Sapling-to-Sapling payment) stay valid. A coinbase has no Sapling output from step 2 already
@@ -1314,13 +1314,13 @@ bool ContextualCheckTransaction(
     // In the mempool the refusal scores no peer (as an only-just-expired transaction above scores 0):
     // the height has no branch ID and no protocol version, so a peer a block behind it, or a wallet
     // resending a deposit it made below it, relays such a transaction honestly. In a block it is DoS 100.
-    if (IsSaplingWithdrawOnlyActive(consensus, nHeight) && tx.GetValueBalanceSapling() < 0) {
+    if (IsSaplingNoDepositActive(consensus, nHeight) && tx.GetValueBalanceSapling() < 0) {
         if (!isMined)
-            return state.DoS(0, error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"), REJECT_INVALID, "bad-txns-sapling-withdraw-only");
+            return state.DoS(0, error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling no-deposit height"), REJECT_INVALID, "bad-txns-sapling-no-deposit");
         return state.DoS(
             dosLevelConstricting,
-            error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling withdraw-only height"),
-            REJECT_INVALID, "bad-txns-sapling-withdraw-only");
+            error("ContextualCheckTransaction(): transaction adds value to the Sapling pool at or above the Sapling no-deposit height"),
+            REJECT_INVALID, "bad-txns-sapling-no-deposit");
     }
 
     // Rules that apply to NU5 or later:
@@ -5222,9 +5222,9 @@ bool static ConnectTip(CValidationState& state, const CChainParams& chainparams,
     if (chainparams.GetConsensus().nTemporaryOrchardDisablingSoftForkHeight == pindexNew->nHeight + 1) {
         mempool.removeContainingOrchard();
     }
-    // Sapling withdraw-only, likewise at its boundary: AcceptToMemoryPool refuses such transactions
+    // Sapling no-deposit, likewise at its boundary: AcceptToMemoryPool refuses such transactions
     // from the height on (ContextualCheckTransaction), and the template is not re-checked per transaction.
-    if (chainparams.GetConsensus().nSaplingWithdrawOnlyHeight == pindexNew->nHeight + 1) {
+    if (chainparams.GetConsensus().nSaplingNoDepositHeight == pindexNew->nHeight + 1) {
         mempool.removeSaplingDeposits();
     }
 
