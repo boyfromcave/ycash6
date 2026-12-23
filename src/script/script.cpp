@@ -148,6 +148,7 @@ const char* GetOpName(opcodetype opcode)
     case OP_CHECKSETSIG            : return "OP_CHECKSETSIG";
     case OP_CHECKSETDORMANT        : return "OP_CHECKSETDORMANT";
     case OP_CHECKPQSIG             : return "OP_CHECKPQSIG";
+    case OP_CHECKPQMULTISIG        : return "OP_CHECKPQMULTISIG";
 
     case OP_INVALIDOPCODE          : return "OP_INVALIDOPCODE";
 

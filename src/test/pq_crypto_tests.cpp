@@ -277,9 +277,11 @@ BOOST_AUTO_TEST_CASE(pq_sizes_and_registry)
     for (int s = 0; s < 256; s++) {
         const bool known = s == 1 || s == 2;
         BOOST_CHECK_EQUAL(pq::IsKnownScheme((uint8_t)s), known);
-        if (!known) {
+        if (!pq::IsPlainScheme((uint8_t)s)) {
             BOOST_CHECK_EQUAL(pq::PubKeySize((uint8_t)s), 0U);
             BOOST_CHECK_EQUAL(pq::SigSize((uint8_t)s), 0U);
+        }
+        if (!known) {
             BOOST_CHECK_EQUAL(pq::SeedSize((uint8_t)s), 0U);
             BOOST_CHECK_EQUAL(pq::SecretKeySize((uint8_t)s), 0U);
         }
