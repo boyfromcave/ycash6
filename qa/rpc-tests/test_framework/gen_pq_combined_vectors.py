@@ -60,7 +60,7 @@ COMMENT = [
     'pqSigOps: GetPQSigOpCount(tx, view). sigOps: that plus GetLegacySigOpCount and GetP2SHSigOpCount, what the mempool compares with 4000.',
     'reasonClass: empty, or why the transaction is refused. script: an input fails, and reason is empty. transaction: every input '
     'passes, and a rule on the whole transaction refuses with the text in reason, so valid is false: CheckTransaction '
-    '(bad-txns-inputs-duplicate) or CheckTxInputs (bad-txns-in-belowout). policy: valid in a block, and reason is the text of '
+    '(bad-txns-inputs-duplicate) or CheckTxInputs (bad-txns-in-belowout; the C++ mempool has its fee checks before that, and gives their text). policy: valid in a block, and reason is the text of '
     'AreInputsStandard, then of the sigop limit, and of nothing else. Other relay rules (fees, proofs, vault state) are not judged.',
     'isStandardTx, only if IsStandardTx refuses the transaction: its text. AcceptToMemoryPool asks it before the two checks of reason, '
     'and so gives this text and not reason. Without the field IsStandardTx has no objection to a valid row.',
@@ -68,9 +68,12 @@ COMMENT = [
     'sets, only with a set-signed vault: the signer sets of the chain. setId is in memory order, members are current at the height '
     'of the spend, and the set is not released.',
     'saplingNoDeposit, only with Sapling parts: the reject text from the no-deposit height on, empty if the rule lets it pass. '
-    'valid is the verdict below that height.',
+    'valid is the verdict below that height. The text is the one after "withdraw-only" became "no-deposit" (ycash6 pull request 251). '
+    'ycash-dd skips this field.',
     'A line without scheme 3 removes PQ_BONSAI from flags. The rows with a coin that can run scheme 3 (an address, or a script '
-    'with the bytes of a vault) have its answers in noBonsai, and it accepts none of them. roles, pqSigOps and sigOps stay the same there.',
+    'with the bytes of a vault) have its answers in noBonsai, and it accepts none of them. roles, pqSigOps and sigOps stay the same there. '
+    'noBonsai.standardInputs is for ycash-dd only, whose Solver does not know scheme 3. ycash6 and kogany know the script at every '
+    'height: without the flag they keep standardInputs of the row.',
     'A line that does not know the version group 59474e47 (Yugen) skips the rows whose tx has it.',
 ]
 
@@ -322,7 +325,7 @@ class File(object):
             errors = no_bonsai or [PQ_SCHEME if three and t.scriptSig else e for three, t, e in zip(scheme3, tx.vin, inputs)]
             got = self.judge.check_inputs(tx, spent, branch, [f for f in flags if f != 'PQ_BONSAI'], sets)
             assert got == errors and any(errors), (name, errors, got)
-            row['noBonsai'] = {'inputs': errors, 'standardInputs': False}   # its Solver does not know the script
+            row['noBonsai'] = {'inputs': errors, 'standardInputs': False}   # ycash-dd: its Solver does not know the script
         if tx.spends or tx.outputs:
             row['saplingNoDeposit'] = no_deposit
             assert self.judge.no_deposit_refusal(tx) == no_deposit, name
@@ -717,8 +720,8 @@ def _bonsai_groups(case, s1, fa, ba, bb, two3):
     case('a Bonsai leader with an ordinary signature of type 0x11', 'shared §2.4 (d)', tx, spent, 'LM', [EVAL_FALSE, OK], 20)
     share(tx, spent, ba)
     good = tx.copy()
-    tx.vin[0].scriptSig = b'\x51\x75' + tx.vin[0].scriptSig
-    case('a Bonsai leader with OP_1 OP_DROP before its signature', 'shared §2.4 (a), before the script runs', tx, spent, 'LM', [SIG_PUSHONLY, OK], 20,
+    tx.vin[0].scriptSig = b'\x51\x61' + tx.vin[0].scriptSig       # 20 items on the stack too, so no line calls it standard
+    case('a Bonsai leader with OP_1 OP_NOP before its signature', 'shared §2.4 (a), before the script runs', tx, spent, 'LM', [SIG_PUSHONLY, OK], 20,
          standard=False, no_bonsai=[SIG_PUSHONLY, OK])
     tx = good.copy()
     tx.vin[1].scriptSig = tx.vin[0].scriptSig
