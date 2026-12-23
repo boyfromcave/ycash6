@@ -858,8 +858,16 @@ bool CWallet::MarkLegacyTKeyUsed(const CKeyID& id)
                   KeyIO(Params()).EncodeDestination(id));
         return written;
     }
-    TopUpKeyPool();
-    TopUpLegacyTKeys();
+    try {
+        TopUpKeyPool();
+        TopUpLegacyTKeys();
+    } catch (const std::runtime_error& e) {
+        // The timer of walletpassphrase locks the wallet without cs_wallet, so also here: report the short window
+        // (lookahead_incomplete); the next unlock tops it up.
+        if (!IsLocked()) throw;
+        LogPrintf("MarkLegacyTKeyUsed: the wallet was locked during the top-up of its transparent keys: %s\n", e.what());
+        return false;
+    }
     return written;
 }
 
@@ -1150,6 +1158,8 @@ void CWallet::SeedPQIssued(uint8_t scheme)
             continue;
         if (key.Index() + 1 > next) next = key.Index() + 1;
     }
+    if (IsLocked())
+        return;   // locked during the loop: the next unlock writes the record
     SetPQIssued(scheme, next);
 }
 
@@ -1364,7 +1374,8 @@ bool CWallet::LoadCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& crypted,
 libzcash::transparent::AccountKey CWallet::GetLegacyAccountKey() const {
     auto seedOpt = GetMnemonicSeed();
     if (!seedOpt.has_value()) {
-        throw std::runtime_error(
+        throw std::runtime_error(IsLocked() ?
+                "Error: Please enter the wallet passphrase with walletpassphrase first." :
                 "CWallet::GenerateNewKey(): Wallet does not have a mnemonic seed.");
     }
     auto seed = seedOpt.value();
@@ -6095,6 +6106,8 @@ void CWallet::SetHasExternalImports() {
 HDSeed CWallet::GetHDSeedForRPC() const {
     auto seed = GetMnemonicSeed();
     if (!seed.has_value()) {
+        if (IsLocked())
+            throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
         throw JSONRPCError(RPC_WALLET_ERROR, "HD seed not found");
     }
     return seed.value();
@@ -8001,9 +8014,11 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
 
                             // Reserve a new key pair from key pool
                             CPubKey vchPubKey;
-                            bool ret;
-                            ret = reservekey.GetReservedKey(vchPubKey);
-                            assert(ret); // should never fail, as we just unlocked
+                            if (!reservekey.GetReservedKey(vchPubKey)) {
+                                // The key pool is empty and the wallet is locked.
+                                strFailReason = _("Keypool ran out, please call keypoolrefill first");
+                                return false;
+                            }
 
                             scriptChange = GetScriptForDestination(vchPubKey.GetID());
                         }

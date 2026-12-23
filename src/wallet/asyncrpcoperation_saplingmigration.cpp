@@ -142,7 +142,9 @@ bool AsyncRPCOperation_saplingmigration::main_impl() {
                 FormatMoney(sproutEntry.note.value()),
                 HexStr(libzcash::Memo::ToBytes(sproutEntry.memo)).substr(0, 10));
             libzcash::SproutSpendingKey sproutSk;
-            pwalletMain->GetSproutSpendingKey(sproutEntry.address, sproutSk);
+            if (!pwalletMain->GetSproutSpendingKey(sproutEntry.address, sproutSk)) {
+                throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
+            }
             std::vector<JSOutPoint> vOutPoints = {sproutEntry.jsop};
             // Each migration transaction uses the anchor at height N-nAnchorConfirmations
             // for each Sprout JoinSplit description

@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <future>
 #include <mutex>
 
@@ -364,11 +365,76 @@ BOOST_AUTO_TEST_CASE(operations_check_the_lock_after_their_wait)
     std::vector<Payment> recipients = {Payment(key, COIN, std::nullopt)};
     CheckOperationWaits(std::shared_ptr<AsyncRPCOperation>(new AsyncRPCOperation_sendmany(
         WalletTxBuilder(Params(), minRelayTxFee), selector, recipients, 1, 1, strategy, std::nullopt)));
-    TransactionEffects effects(1, SpendableInputs(), Payments({ResolvedPayment(std::nullopt, key, COIN, std::nullopt, false)}),
+    // Without its own check the merge would go on to a signing error.
+    CMutableTransaction funding;
+    funding.vout.push_back(CTxOut(COIN, GetScriptForDestination(key)));
+    const CWalletTx coin(pwalletMain, CTransaction(funding));
+    SpendableInputs inputs;
+    inputs.utxos.push_back(COutput(&coin, 0, CTxDestination(key), 1, true));
+    TransactionEffects effects(1, inputs, Payments({ResolvedPayment(std::nullopt, key, COIN, std::nullopt, false)}),
                                std::nullopt, 0, uint256(), uint256(), 101);
     CheckOperationWaits(std::make_shared<AsyncRPCOperation_mergetoaddress>(
         *pwalletMain, TransactionStrategy(PrivacyPolicy::NoPrivacy), effects));
 
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+}
+
+/** The wallet locks after an operation selected its notes: the steps that read a spending key fail with an error. */
+BOOST_AUTO_TEST_CASE(a_lock_before_the_keys_are_read_is_an_error)
+{
+    hold.Release();
+    BOOST_REQUIRE(Unlock());
+    libzcash::SaplingPaymentAddress sapling;
+    libzcash::SproutPaymentAddress sprout;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, chainActive.Height() + 1);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, chainActive.Height() + 1);
+        sapling = pwalletMain->GenerateNewLegacySaplingZKey();
+        sprout = pwalletMain->GenerateNewSproutZKey();
+    }
+    const TransactionStrategy strategy(PrivacyPolicy::NoPrivacy);
+    SpendableInputs saplingNote, sproutNote;
+    saplingNote.saplingNoteEntries.push_back(SaplingNoteEntry{SaplingOutPoint(uint256S("0x61"), 0), sapling,
+        libzcash::SaplingNote(sapling, 2 * COIN, libzcash::Zip212Enabled::BeforeZip212), std::nullopt, 1});
+    sproutNote.sproutNoteEntries.push_back(SproutNoteEntry{JSOutPoint(uint256S("0x62"), 0, 0), sprout,
+        libzcash::SproutNote(sprout.a_pk, 2 * COIN, uint256(), uint256()), std::nullopt, 1});
+    BOOST_REQUIRE(pwalletMain->Lock());
+
+    const auto check = [](const std::function<void()>& step) {
+        try {
+            step();
+            BOOST_ERROR("no error");
+        } catch (const UniValue& e) {
+            BOOST_CHECK_EQUAL(find_value(e, "code").get_int(), RPC_WALLET_UNLOCK_NEEDED);
+            BOOST_CHECK(Contains(find_value(e, "message").get_str(), "The wallet was locked"));
+        }
+    };
+    // The outgoing viewing key of a send from a Sapling address
+    check([&] {
+        const ZTXOSelector selector = [&] {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            return pwalletMain->ZTXOSelectorForAddress(
+                sapling, true, TransparentCoinbasePolicy::Disallow, strategy.PermittedAccountSpendingPolicy()).value();
+        }();
+        (void)WalletTxBuilder(Params(), minRelayTxFee).PrepareTransaction(
+            *pwalletMain, selector, saplingNote, std::vector<Payment>{Payment(key, COIN, std::nullopt)},
+            chainActive, strategy, std::nullopt, 1);
+    });
+    // The seed, which the outgoing viewing key of a Yellowback transaction comes from
+    try {
+        (void)pwalletMain->GetHDSeedForRPC();
+        BOOST_ERROR("no error");
+    } catch (const UniValue& e) {
+        BOOST_CHECK_EQUAL(find_value(e, "code").get_int(), RPC_WALLET_UNLOCK_NEEDED);
+    }
+    // The spending keys of the notes
+    for (const SpendableInputs& notes : {saplingNote, sproutNote}) {
+        const TransactionEffects effects(1, notes, Payments({ResolvedPayment(std::nullopt, key, COIN, std::nullopt, false)}),
+                                         std::nullopt, 0, uint256(), uint256(), chainActive.Height());
+        check([&] { effects.ApproveAndBuild(Params(), *pwalletMain, chainActive, strategy); });
+    }
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
 }

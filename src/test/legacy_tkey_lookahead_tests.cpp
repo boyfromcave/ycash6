@@ -440,4 +440,50 @@ BOOST_AUTO_TEST_CASE(lookahead_key_ids)
     }
 }
 
+//! A wallet the timer of walletpassphrase locks at the nth read of its seed (the timer takes no cs_wallet).
+class LocksAtSeedRead : public CWallet
+{
+public:
+    using CWallet::CWallet;
+    mutable int nReads = 0;
+    std::optional<MnemonicSeed> GetMnemonicSeed() const override
+    {
+        if (nReads > 0 && --nReads == 0)
+            const_cast<LocksAtSeedRead*>(this)->Lock();
+        return CWallet::GetMnemonicSeed();
+    }
+};
+
+BOOST_AUTO_TEST_CASE(lock_during_the_top_up)
+{
+    const uint32_t N = 1 + GetArg("-keypool", DEFAULT_KEYPOOL_SIZE);
+    const fs::path cwd = fs::current_path();
+    fs::current_path(GetArg("-datadir", ""));   // EncryptWallet rewrites the file in the working directory
+    {
+        LocksAtSeedRead w(Params(), "tkey-lock.dat");
+        NewSeededWallet(w);
+        LOCK2(cs_main, w.cs_wallet);
+        BOOST_REQUIRE(w.EncryptWallet("pass"));
+        BOOST_REQUIRE(w.Unlock("pass"));
+        BOOST_REQUIRE(w.HaveKey(SeedKey(true, 5)));
+
+        // A payment to a key ahead of the counter.
+        w.nReads = 2;
+        bool complete = true;
+        BOOST_CHECK_NO_THROW(complete = w.NoteKeysUsed(Paying(GetScriptForDestination(SeedKey(true, 5))), 10));
+        BOOST_CHECK_EQUAL(w.nReads, 0);
+        BOOST_CHECK(w.IsLocked());
+        BOOST_CHECK(!complete);
+        BOOST_CHECK(w.fLegacyTKeyLookaheadIncomplete);
+        BOOST_CHECK_EQUAL(Counter(w, true), 6U);
+        BOOST_CHECK(!w.HaveKey(SeedKey(true, 5 + N)));
+
+        // The next unlock completes the window.
+        BOOST_REQUIRE(w.Unlock("pass"));
+        BOOST_CHECK(w.HaveKey(SeedKey(true, 5 + N)));
+        w.Lock();
+    }
+    fs::current_path(cwd);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

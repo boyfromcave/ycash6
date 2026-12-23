@@ -18,6 +18,15 @@
 
 using namespace libzcash;
 
+/** A spending key that cannot be read: the wallet locked since the inputs were selected (the timer of
+ *  walletpassphrase locks it without cs_wallet). The operation unlocks its coins and notes and fails. */
+[[noreturn]] static void ThrowKeyNotReadable()
+{
+    throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
+        "Error: The wallet was locked before the transaction was built; nothing was sent. "
+        "Please enter the wallet passphrase with walletpassphrase first.");
+}
+
 int GetAnchorHeight(const CChain& chain, uint32_t anchorConfirmations)
 {
     int nextBlockHeight = chain.Height() + 1;
@@ -1275,7 +1284,7 @@ std::pair<uint256, uint256> WalletTxBuilder::SelectOVKs(
         },
         [&](const libzcash::SaplingPaymentAddress& addr) {
             libzcash::SaplingExtendedSpendingKey extsk;
-            assert(wallet.GetSaplingExtendedSpendingKey(addr, extsk));
+            if (!wallet.GetSaplingExtendedSpendingKey(addr, extsk)) ThrowKeyNotReadable();
             return extsk.ToXFVK().GetOVKs();
         },
         [](const libzcash::SaplingExtendedFullViewingKey& sxfvk) {
@@ -1411,7 +1420,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
         saplingNotes.push_back(t.note);
 
         libzcash::SaplingExtendedSpendingKey saplingKey;
-        assert(wallet.GetSaplingExtendedSpendingKey(t.address, saplingKey));
+        if (!wallet.GetSaplingExtendedSpendingKey(t.address, saplingKey)) ThrowKeyNotReadable();
         saplingKeys.push_back(saplingKey);
 
         totalSpend += t.note.value();
@@ -1561,7 +1570,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
     for (int i = 0; i < spendable.sproutNoteEntries.size(); i++) {
         const auto& t = spendable.sproutNoteEntries[i];
         libzcash::SproutSpendingKey sk;
-        assert(wallet.GetSproutSpendingKey(t.address, sk));
+        if (!wallet.GetSproutSpendingKey(t.address, sk)) ThrowKeyNotReadable();
 
         builder.AddSproutInput(sk, t.note, vSproutWitnesses[i].value());
 

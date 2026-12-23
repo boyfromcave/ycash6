@@ -243,6 +243,7 @@ BASE_SCRIPTS= [
     'wallet_listnotes.py',
     'wallet_listunspent.py',
     'wallet_spent_notify_lag.py',
+    'wallet_lock_during_send.py',
     'yugen_wallet_stock.py',
     'wallet_golden_5_6_0.py',
     'wallet_tarnished_5_6_0.py',
