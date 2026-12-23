@@ -8,8 +8,8 @@ name: secops
 #
 #   zizmor        every workflow, local action and the dependabot file (.github/zizmor.yml).
 #                 Fails on any finding.
-#   gitleaks      secrets: a pull_request scans the PR's commits, a push the pushed commits, the
-#                 nightly and workflow_dispatch the full history. Fails on a leak not accepted in
+#   gitleaks      secrets: a pull_request scans the PR's commits, the
+#                 weekly run and workflow_dispatch the full history. Fails on a leak not accepted in
 #                 .gitleaksignore / .gitleaks.toml.
 #   osv-scanner   known vulnerabilities in every tracked lockfile (Cargo.lock files, hash-locked pip
 #                 requirement files). Fails on one not accepted in osv-scanner.toml.
@@ -22,14 +22,13 @@ name: secops
 #                 of the uploaded SARIF (contrib/secops/checkov-sarif-skips.py).
 #   semgrep-rules the local Semgrep rules' tests (contrib/semgrep/scan.py --test).
 #
-# Triggers: every pull_request, push to upgrade/vault, nightly 03:43 UTC, workflow_dispatch.
+# Triggers: every pull_request, weekly (Mondays 03:43 UTC), workflow_dispatch.
 on:
-  push:
-    branches: ['upgrade/vault', 'upgrade/yugen', 'upgrade/pqready']
+  # Compute (2026-12-23): every pull request, and once a week for newly published advisories (the days are
+  # spread over the repositories). No push run: the pull request was scanned.
   pull_request:
-    paths-ignore: ['doc/**', '**.md', 'COPYING', 'INSTALL']
   schedule:
-    - cron: '43 3 * * *'
+    - cron: '43 3 * * 1'
   workflow_dispatch:
 
 permissions: {}

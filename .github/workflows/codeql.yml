@@ -10,16 +10,20 @@ name: codeql
 #   Vendored upstream trees (leveldb, secp256k1, univalue, crc32c, ctaes, depends) are not
 #   analysed: their findings are upstream's (the same list as .semgrepignore).
 #
-#   every pull_request, push to upgrade/vault, weekly Monday 04:41 UTC on the default branch.
+#   every pull_request, push to upgrade/pqready, monthly (day 2, 04:29 UTC) on the default branch.
 #   Results go to GitHub code scanning (category codeql/<language>) only: no PR, no issue. This job
 #   never fails on an alert; code scanning's own PR check shows alerts a PR introduces.
 on:
+  # Compute (2026-12-23): pull requests and merges that change more than text; once a month for new queries.
+  # The push run stays: GitHub compares a pull request with the analysis of its base branch and shows
+  # "Analysis not found" without one, so the live line needs a current analysis.
   push:
-    branches: ['upgrade/vault', 'upgrade/yugen', 'upgrade/pqready']
+    branches: [upgrade/pqready]
+    paths-ignore: &text ['doc/**', '**.md', 'COPYING', 'INSTALL']
   pull_request:
-    paths-ignore: ['doc/**', '**.md', 'COPYING', 'INSTALL']
+    paths-ignore: *text
   schedule:
-    - cron: '41 4 * * 1'
+    - cron: '29 4 2 * *'
   workflow_dispatch:
 
 permissions: {}
