@@ -1337,6 +1337,16 @@ byte-identical (`testdata/yellowback/PIN`, audit leg (c); to be added on kogany)
 the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at start-up); the file changes only with the rule
 (`src/gtest/test_sapling_no_deposit.cpp` writes it, and checks it in `SaplingNoDeposit.SharedVectors`).
 
+A second file, `src/test/data/sapling_no_deposit_vectors_2.json` (format `ycash-sapling-no-deposit-vectors-2`),
+holds the cases that need a schedule rule 5 accepts (PQREADY and Vault 10, Yugen 16, step 1 12, step 2 = `W` = 20)
+and the whole transaction check: coinbases with a Sapling output, one of value 0 among them; Yugen-group
+transactions with a Sapling part (vb below, at and above 0); vault and YED outputs beside a deposit or a
+withdrawal; a vault coin spent by its owner into Sapling and to a transparent address; a JoinSplit that funds a
+Sapling output, and one that takes value into Sprout beside a deposit; vb not 0 with no Sapling spend or output,
+which no parser accepts; vb = 0 with an output and no spend. Each check has the verdict with `W` and without it,
+and each line's own reason (rule 7). It is written and checked by `SaplingNoDepositV2` in the same test, and
+pinned by kogany like the first. A replay refuses a field it does not know.
+
 ### This node
 
 - Consensus: `Consensus::Params::nSaplingNoDepositHeight` (`src/consensus/params.h`),

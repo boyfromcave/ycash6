@@ -27,10 +27,20 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <map>
+#include <set>
 
 namespace {
 
 const int W = 20;   // the no-deposit height of these vectors
+
+// A vector object holds exactly these fields: one the replay does not know is refused, not passed over.
+void ExpectFields(const UniValue& o, const std::set<std::string>& want, const std::string& where)
+{
+    ASSERT_TRUE(o.isObject()) << where;
+    EXPECT_EQ(o.getKeys().size(), want.size()) << where;
+    EXPECT_EQ(std::set<std::string>(o.getKeys().begin(), o.getKeys().end()), want) << where;
+}
 
 struct NoDepositTxs {
     CTransaction deposit;      // transparent -> Sapling: value balance negative
@@ -333,7 +343,7 @@ TEST_F(SaplingNoDeposit, SharedVectors)
     UniValue doc;
     ASSERT_TRUE(doc.read(std::string(json_tests::sapling_no_deposit_vectors,
                                      json_tests::sapling_no_deposit_vectors + sizeof(json_tests::sapling_no_deposit_vectors))));
-    ASSERT_TRUE(doc.isObject());
+    ExpectFields(doc, {"format", "about", "network", "noDepositHeight", "consensusBranchId", "cases"}, "the file");
     ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-no-deposit-vectors-1");
     ASSERT_EQ(doc["network"].get_str(), "regtest");
     const int w = doc["noDepositHeight"].get_int();
@@ -345,6 +355,7 @@ TEST_F(SaplingNoDeposit, SharedVectors)
     for (size_t i = 0; i < cases.size(); i++) {
         const UniValue& c = cases[i];
         const std::string name = c["name"].get_str();
+        ExpectFields(c, {"name", "note", "hex", "valueBalanceSapling", "saplingSpends", "saplingOutputs", "checks"}, name);
         CTransaction tx;
         ASSERT_NO_THROW(DecodeHexTx(tx, c["hex"].get_str())) << name;
         EXPECT_EQ(EncodeHexTx(tx), c["hex"].get_str()) << name;
@@ -361,6 +372,7 @@ TEST_F(SaplingNoDeposit, SharedVectors)
         for (size_t k = 0; k < checks.size(); k++) {
             const int h = checks[k]["height"].get_int();
             const bool valid = checks[k]["valid"].get_bool();
+            ExpectFields(checks[k], valid ? std::set<std::string>{"height", "valid"} : std::set<std::string>{"height", "valid", "reason"}, name);
             EXPECT_EQ(valid, !(h >= w && vb < 0)) << name << " " << h;   // the rule as the contract words it
             for (bool isMined : {true, false}) {
                 CValidationState s;
@@ -383,14 +395,20 @@ TEST_F(SaplingNoDeposit, SharedVectors)
 // The second shared vector file, src/test/data/sapling_no_deposit_vectors_2.json (format
 // ycash-sapling-no-deposit-vectors-2): the cases the first file cannot hold, because they need a
 // schedule rule 5 accepts (Yugen, step 2 and W set together) and checks before this rule's. Each
-// line records its own reject reason where they differ (contract rule 7). To write it again:
+// line records its own reject reason where they differ (contract rule 7). To write it again (a case the
+// file already has keeps its bytes, since proofs are randomised; to make one anew, delete it first):
 //   SAPLING_NO_DEPOSIT_VECTORS_2_WRITE=src/test/data/sapling_no_deposit_vectors_2.json \
 //     src/ycash-gtest --gtest_filter=SaplingNoDepositV2.WriteSharedVectors
 // ---------------------------------------------------------------------------------------------------
 
 #include "test/data/sapling_no_deposit_vectors_2.json.h"
 #include "crypto/pq/scheme.h"
+#include "crypto/pq/sign.h"
+#include "gtest/test_transaction_builder.h"
+#include "pqkey.h"
+#include "policy/policy.h"
 #include "primitives/yugen.h"
+#include "script/interpreter.h"
 #include "vault/template.h"
 
 namespace {
@@ -447,9 +465,76 @@ struct V2Case {
     std::array<bool, 3> validWithoutW;
     std::array<std::string, 3> ycashd;
     std::array<std::string, 3> kogany;
+    CAmount unparsedVb = 0;    // the valueBalance field of a case no parser accepts
 };
 
 std::string HexOf(const CMutableTransaction& m) { return EncodeHexTx(CTransaction(m)); }
+
+/** A failed step of the case builder is an exception, not an abort. */
+void Require(bool ok) { if (!ok) throw std::logic_error("a vector case could not be built as described"); }
+
+// A post-quantum-owned YED vault coin and its owner's spend (selector 2, from ownerHeight on).
+const CAmount VAULT_VALUE = 50000;
+
+CPQKey VaultOwnerKey()
+{
+    CPQKey key;
+    Require(key.Set(pq::SCHEME_SLH_DSA_SHA2_128S, CPQKey::Secret(pq::SeedSize(pq::SCHEME_SLH_DSA_SHA2_128S), 0x41)));
+    return key;
+}
+
+CScript OwnedVaultScript()
+{
+    vault::VaultParams vp;
+    vp.tag = {'Y', 'E', 'D', 0};
+    vp.cancelSetId = uint256S("c1");
+    vp.delay = 144;
+    vp.setId = uint256S("5e");
+    vp.ownerHeight = V2_VAULT;
+    vp.owner = VaultOwnerKey().GetID();
+    vp.appHeight = 0;
+    const CScript spk = vault::BuildVault(vp);
+    Require(!spk.empty());
+    return spk;
+}
+
+/** Input 0 of `tx`, against OwnedVaultScript() and VAULT_VALUE: the script as a block at W - 1 runs it. */
+bool VaultSpendVerifies(const CTransaction& tx)
+{
+    const CScript spk = OwnedVaultScript();
+    const PrecomputedTransactionData txdata(tx, {CTxOut(VAULT_VALUE, spk)});
+    TransactionSignatureChecker checker(&tx, txdata, 0, VAULT_VALUE);
+    ScriptError err;
+    return VerifyScript(tx.vin[0].scriptSig, spk, STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(W - 1, Params().GetConsensus()), checker,
+                        CurrentEpochBranchId(W - 1, Params().GetConsensus()), &err);
+}
+
+/** Signs input 0 of `unsignedTx` (an input of OwnedVaultScript()) with the owner's key. */
+CTransaction SignVaultSpend(const CTransaction& unsignedTx)
+{
+    const CScript spk = OwnedVaultScript();
+    const CPQKey key = VaultOwnerKey();
+    const PrecomputedTransactionData txdata(unsignedTx, {CTxOut(VAULT_VALUE, spk)});
+    const uint256 sighash = SignatureHash(spk, unsignedTx, 0, SIGHASH_ALL, VAULT_VALUE,
+                                          CurrentEpochBranchId(W - 1, Params().GetConsensus()), txdata);
+    std::vector<unsigned char> sig;
+    Require(key.Sign(sighash, sig));
+    sig.push_back(SIGHASH_ALL);
+    CScript ss;
+    auto push = [&](const std::vector<unsigned char>& data) {
+        for (size_t i = 0; i < data.size(); i += pq::MAX_CHUNK)
+            ss << std::vector<unsigned char>(data.begin() + i, data.begin() + std::min(data.size(), i + pq::MAX_CHUNK));
+        ss << (int64_t)((data.size() + pq::MAX_CHUNK - 1) / pq::MAX_CHUNK);
+    };
+    push(sig);   // OP_CHECKPQSIG takes the chunks and then their count
+    push(key.PubKey());
+    ss << (int64_t)vault::SEL_OWNER;
+    CMutableTransaction m(unsignedTx);
+    m.vin[0].scriptSig = ss;
+    const CTransaction tx(m);
+    Require(VaultSpendVerifies(tx));
+    return tx;
+}
 
 std::vector<V2Case> BuildV2Cases()
 {
@@ -465,10 +550,10 @@ std::vector<V2Case> BuildV2Cases()
     std::vector<V2Case> cases;
 
     // 1. A coinbase with a Sapling output (decryptable under the all-zero ovk, ZIP 212 as Canopy asks).
-    {
+    auto coinbaseWithSapling = [&](CAmount value) {
         auto anchor = SaplingMerkleTree::empty_root().GetRawBytes();
         auto builder = sapling::new_builder(*Params().RustNetwork(), h, anchor, true);
-        builder->add_recipient(uint256().GetRawBytes(), pa.GetRawBytes(), 100000, libzcash::Memo::ToBytes(std::nullopt));
+        builder->add_recipient(uint256().GetRawBytes(), pa.GetRawBytes(), value, libzcash::Memo::ToBytes(std::nullopt));
         CMutableTransaction m;
         m.fOverwintered = true;
         m.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
@@ -479,10 +564,13 @@ std::vector<V2Case> BuildV2Cases()
         m.vout.push_back(CTxOut(500000, tscript));
         m.nExpiryHeight = 0;
         m.saplingBundle = sapling::apply_bundle_signatures(sapling::build_bundle(std::move(builder)), {});
+        return HexOf(m);
+    };
+    {
         cases.push_back({"coinbase-sapling-output",
             "coinbase: transparent 500000 + Sapling 100000 (all-zero ovk); a block's transaction only. The binding "
             "signature is not over the sighash (no check here reads it)",
-            HexOf(m), true, true, true,
+            coinbaseWithSapling(100000), true, true, true,
             {true, false, false}, {true, false, false},
             {"", "bad-cb-pq-only-shielded-output", "bad-cb-pq-only-shielded-output"},
             {"", "CoinbaseHasShieldedOutputPqStep2", "CoinbaseHasShieldedOutputPqStep2"}});
@@ -501,7 +589,7 @@ std::vector<V2Case> BuildV2Cases()
     // 2. A Yugen-group v4 transaction (an honest leaf: no transparent part, LEAFFEE, anchor slot of
     //    height 16) carrying a deposit's Sapling bundle (vb < 0). Below W the Yugen envelope refuses it
     //    (no Sapling part); from W this rule comes first on both lines.
-    {
+    auto yugenWithSapling = [&](const CTransaction& from) {
         std::vector<unsigned char> t(yugen::FIXED_LEN, 0);
         t[1] = (V2_YUGEN / 16) & 0xff;
         t[2] = yugen::LEAFFEE;
@@ -515,11 +603,14 @@ std::vector<V2Case> BuildV2Cases()
         m.yugen.proofB.assign(100, 2);
         m.nLockTime = 0;
         m.nExpiryHeight = V2_YUGEN + yugen::ANCHOR_WINDOW;
-        m.saplingBundle = CMutableTransaction(deposit).saplingBundle;
+        m.saplingBundle = CMutableTransaction(from).saplingBundle;
+        return HexOf(m);
+    };
+    {
         cases.push_back({"yugen-group-sapling-deposit",
             "Yugen leaf (version group 59474e47) carrying a Sapling bundle of one output 40000 (vb -40000); "
             "the bundle is a deposit's, so its binding signature is not over this transaction",
-            HexOf(m), false, true, true,
+            yugenWithSapling(deposit), false, true, true,
             {false, false, false}, {false, false, false},
             {"bad-yugen-tx-shielded-parts", ND, ND},
             {"bad-yugen-tx-shielded-parts", "SaplingNoDeposit", "SaplingNoDeposit"}});
@@ -568,7 +659,9 @@ std::vector<V2Case> BuildV2Cases()
     // 5. vb != 0 with no Sapling spend and no Sapling output: a transparent transaction whose
     //    valueBalance field is -10000. Both lines refuse to parse it (protocol §7.1: the field MUST be 0
     //    then): ycashd's Sapling bundle parser before CheckTransaction's bad-txns-valuebalance-nonzero
-    //    could see it, kogany's with BadTransactionBalance. Invalid at every height.
+    //    could see it, kogany's with BadTransactionBalance. Invalid at every height. Its twin with +10000
+    //    is case 14.
+    V2Case positiveNoParts;
     {
         auto b = TransactionBuilder(Params(), h, std::nullopt, SaplingMerkleTree::empty_root(), &keystore);
         b.AddTransparentInput(COutPoint(uint256S("b205"), 0), tscript, 50000);
@@ -585,7 +678,13 @@ std::vector<V2Case> BuildV2Cases()
             "transparent 50000 -> transparent 40000, fee 10000, with valueBalance -10000 and no Sapling spend or output",
             hex, false, false, false,
             {false, false, false}, {false, false, false},
-            {vbnz, vbnz, vbnz}, {parse, parse, parse}});
+            {vbnz, vbnz, vbnz}, {parse, parse, parse}, -10000});
+        hex.replace(hex.size() - tail.size(), 16, "1027000000000000");   // +10000
+        positiveNoParts = {"vb-positive-no-sapling-parts",
+            "transparent 50000 -> transparent 40000, fee 10000, with valueBalance +10000 and no Sapling spend or output",
+            hex, false, false, false,
+            {false, false, false}, {false, false, false},
+            {vbnz, vbnz, vbnz}, {parse, parse, parse}, 10000};
     }
 
     // 6. vb exactly 0 with a Sapling output and no Sapling spend (an output of value 0).
@@ -600,6 +699,113 @@ std::vector<V2Case> BuildV2Cases()
             EncodeHexTx(b.Build().GetTxOrThrow()), false, true, true,
             {true, true, true}, {true, true, true}, {"", "", ""}, {"", "", ""}});
     }
+
+    // 7. A coinbase whose Sapling output has value 0 (vb 0): this rule alone passes it, the PQREADY
+    //    coinbase rule refuses any Sapling output from step 2 (= W here), with W or without it.
+    cases.push_back({"coinbase-sapling-zero-output",
+        "coinbase: transparent 500000 + Sapling 0 (all-zero ovk), vb 0; a block's transaction only. The binding "
+        "signature is not over the sighash (no check here reads it)",
+        coinbaseWithSapling(0), true, true, true,
+        {true, false, false}, {true, false, false},
+        {"", "bad-cb-pq-only-shielded-output", "bad-cb-pq-only-shielded-output"},
+        {"", "CoinbaseHasShieldedOutputPqStep2", "CoinbaseHasShieldedOutputPqStep2"}});
+
+    // 8. A JoinSplit whose vpub_new funds a Sapling output: Sprout to Sapling is a deposit like any other.
+    {
+        auto sproutSk = libzcash::SproutSpendingKey::random();
+        auto wtx = GetValidSproutReceive(sproutSk, 40000, true);
+        auto note = GetSproutNote(sproutSk, wtx, 0, 1);
+        SproutMerkleTree tree;
+        for (int i = 0; i < ZC_NUM_JS_OUTPUTS; i++) tree.append(wtx.vJoinSplit[0].commitments[i]);
+        TransactionBuilderCoinsViewDB fakeDB;
+        fakeDB.sproutTrees.insert({tree.root(), tree});
+        CCoinsViewCache view(&fakeDB);
+        auto b = TransactionBuilder(Params(), h, std::nullopt, SaplingMerkleTree::empty_root(), nullptr, &view);
+        b.AddSproutInput(sproutSk, note, tree.witness());
+        b.AddSaplingOutput(ovk, pa, 30000, {});
+        b.SetFee(10000);
+        const CTransaction tx = b.Build().GetTxOrThrow();
+        Require(tx.vin.empty() && tx.vout.empty() && !tx.vJoinSplit.empty() && tx.vJoinSplit.back().vpub_new == 40000);
+        for (const JSDescription& js : tx.vJoinSplit) Require(js.vpub_old == 0);
+        cases.push_back({"joinsplit-vpub-new-to-sapling",
+            "Sprout 40000 (vpub_new) -> Sapling 30000, fee 10000 (vb -30000), no transparent part",
+            EncodeHexTx(tx), false, true, true,
+            {true, false, false}, {true, true, true},
+            {"", ND, ND}, {"", "SaplingNoDeposit", "SaplingNoDeposit"}});
+    }
+
+    // 9. vpub_old > 0 and a Sapling deposit together: both lines test Canopy's closed Sprout pool first.
+    {
+        auto b = TransactionBuilder(Params(), h, std::nullopt, SaplingMerkleTree::empty_root(), &keystore);
+        b.AddTransparentInput(COutPoint(uint256S("b209"), 0), tscript, 50000);
+        b.AddSproutOutput(libzcash::SproutSpendingKey::random().address(), 10000, std::nullopt);
+        b.AddSaplingOutput(ovk, pa, 30000, {});
+        b.SetFee(10000);
+        const CTransaction tx = b.Build().GetTxOrThrow();
+        Require(tx.vJoinSplit.size() == 1 && tx.vJoinSplit[0].vpub_old == 10000 && tx.vJoinSplit[0].vpub_new == 0);
+        const std::string yc = "bad-txns-vpub_old-nonzero", kg = "DisabledAddToSproutPool";
+        cases.push_back({"joinsplit-vpub-old-and-deposit",
+            "transparent 50000 -> Sprout 10000 (vpub_old) + Sapling 30000, fee 10000 (vb -30000): refused from Canopy "
+            "for vpub_old, which both lines test before this rule",
+            EncodeHexTx(tx), false, true, true,
+            {false, false, false}, {false, false, false}, {yc, yc, yc}, {kg, kg, kg}});
+    }
+
+    // 10, 11. A Yugen group with a Sapling part and vb = 0 or vb > 0: this rule passes it, so the envelope's
+    //         reason (no Sapling part) stands at every height.
+    {
+        const std::string parts = "bad-yugen-tx-shielded-parts";
+        auto note = GetTestSaplingNote(pa, 40000);
+        auto b = TransactionBuilder(Params(), h, std::nullopt, note.tree.root(), &keystore);
+        b.AddSaplingSpend(sk, note.note, note.tree.witness());
+        b.AddTransparentInput(COutPoint(uint256S("b210"), 0), tscript, 10000);
+        b.AddSaplingOutput(ovk, pa, 40000, {});
+        b.SetFee(10000);
+        cases.push_back({"yugen-group-sapling-vb-zero",
+            "Yugen leaf (version group 59474e47) carrying a Sapling bundle of a spend and an output of 40000 (vb 0); "
+            "the bundle's signatures are not over this transaction",
+            yugenWithSapling(b.Build().GetTxOrThrow()), false, true, true,
+            {false, false, false}, {false, false, false}, {parts, parts, parts}, {parts, parts, parts}});
+    }
+    {
+        const std::string parts = "bad-yugen-tx-shielded-parts";
+        auto note = GetTestSaplingNote(pa, 40000);
+        auto b = TransactionBuilder(Params(), h, std::nullopt, note.tree.root(), nullptr);
+        b.AddSaplingSpend(sk, note.note, note.tree.witness());
+        b.AddTransparentOutput(tsk.GetPubKey().GetID(), 10000);
+        b.SendChangeTo(pa, ovk);
+        b.SetFee(1000);
+        cases.push_back({"yugen-group-sapling-withdraw",
+            "Yugen leaf (version group 59474e47) carrying a withdrawal's Sapling bundle, a spend of 40000 and change "
+            "of 29000 (vb +11000); the bundle's signatures are not over this transaction",
+            yugenWithSapling(b.Build().GetTxOrThrow()), false, true, true,
+            {false, false, false}, {false, false, false}, {parts, parts, parts}, {parts, parts, parts}});
+    }
+
+    // 12, 13. Real spends of a YED vault coin by its post-quantum owner (the script verifies), into Sapling and
+    //         to a transparent address.
+    auto vaultSpend = [&](const char* prevout, bool toSapling) {
+        auto b = TransactionBuilder(Params(), h, std::nullopt, SaplingMerkleTree::empty_root(), &keystore);
+        b.AddTransparentInputUnsigned(COutPoint(uint256S(prevout), 0), OwnedVaultScript(), VAULT_VALUE, 0xFFFFFFFE);
+        if (toSapling) b.AddSaplingOutput(ovk, pa, 40000, {});
+        else b.AddTransparentOutput(tsk.GetPubKey().GetID(), 40000);
+        b.SetLockTime(V2_VAULT);
+        b.SetFee(10000);
+        return EncodeHexTx(SignVaultSpend(b.Build().GetTxOrThrow()));
+    };
+    cases.push_back({"vault-spend-to-sapling",
+        "YED vault coin of 50000, spent by its post-quantum owner (selector 2) -> Sapling 40000, fee 10000 (vb -40000)",
+        vaultSpend("b212", true), false, true, true,
+        {true, false, false}, {true, true, true},
+        {"", ND, ND}, {"", "SaplingNoDeposit", "SaplingNoDeposit"}});
+    cases.push_back({"vault-spend-to-transparent",
+        "YED vault coin of 50000, spent by its post-quantum owner (selector 2) -> transparent 40000, fee 10000: no "
+        "Sapling part",
+        vaultSpend("b213", false), false, true, true,
+        {true, true, true}, {true, true, true}, {"", "", ""}, {"", "", ""}});
+
+    // 14. Case 5 with a positive field.
+    cases.push_back(positiveNoParts);
     return cases;
 }
 
@@ -621,13 +827,20 @@ TEST_F(SaplingNoDepositV2, WriteSharedVectors)
 {
     const char* path = std::getenv("SAPLING_NO_DEPOSIT_VECTORS_2_WRITE");
     if (path == nullptr) return;
+    // The bytes of the cases the file has already.
+    std::map<std::string, std::string> kept;
+    UniValue old;
+    ASSERT_TRUE(old.read(std::string(json_tests::sapling_no_deposit_vectors_2,
+                                     json_tests::sapling_no_deposit_vectors_2 + sizeof(json_tests::sapling_no_deposit_vectors_2))));
+    for (size_t i = 0; i < old["cases"].size(); i++)
+        kept[old["cases"][i]["name"].get_str()] = old["cases"][i]["hex"].get_str();
     UniValue doc(UniValue::VOBJ);
     doc.pushKV("format", "ycash-sapling-no-deposit-vectors-2");
     doc.pushKV("about",
         "Sapling no-deposit (doc/yugen-node.md, cross-line contract rules 1, 4 and 7), the cases "
         "ycash-sapling-no-deposit-vectors-1 cannot hold: a coinbase with a Sapling output, a Yugen-group v4 "
-        "transaction, vault/YED transactions, a value balance that is not 0 with no Sapling spend or output, and "
-        "a value balance of exactly 0 with a Sapling output and no spend. The first file stays as it is; this one "
+        "transaction, vault/YED transactions, a value balance that is not 0 with no Sapling spend or output, "
+        "a value balance of exactly 0 with a Sapling output and no spend, and JoinSplits beside a deposit. The first file stays as it is; this one "
         "adds to it. The schedule is one the start-up refusals (rule 5) accept, so the full transaction checks "
         "run, not the rule alone: on ycashd CheckTransactionWithoutProofVerification and then "
         "ContextualCheckTransaction at the height (in a block, and in the mempool unless the case is a coinbase); "
@@ -657,7 +870,8 @@ TEST_F(SaplingNoDepositV2, WriteSharedVectors)
     doc.pushKV("noDepositHeight", W);
     doc.pushKV("consensusBranchId", strprintf("%08x", CurrentEpochBranchId(W, Params().GetConsensus())));
     UniValue cases(UniValue::VARR);
-    for (const auto& v : BuildV2Cases()) {
+    for (auto& v : BuildV2Cases()) {
+        if (kept.count(v.name)) v.hex = kept[v.name];
         UniValue c(UniValue::VOBJ);
         c.pushKV("name", v.name);
         c.pushKV("note", v.note);
@@ -674,8 +888,8 @@ TEST_F(SaplingNoDepositV2, WriteSharedVectors)
             c.pushKV("saplingSpends", (int64_t)tx.GetSaplingSpendsCount());
             c.pushKV("saplingOutputs", (int64_t)tx.GetSaplingOutputsCount());
         } else {
-            // The fields as serialized (the v4 tail of case 5), which no parser returns.
-            c.pushKV("valueBalanceSapling", (int64_t)-10000);
+            // The fields as serialized (the v4 tail of cases 5 and 14), which no parser returns.
+            c.pushKV("valueBalanceSapling", (int64_t)v.unparsedVb);
             c.pushKV("saplingSpends", (int64_t)0);
             c.pushKV("saplingOutputs", (int64_t)0);
         }
@@ -704,12 +918,16 @@ TEST_F(SaplingNoDepositV2, WriteSharedVectors)
 
 // The second file: every case decodes (ycashd parses them all), its fields are as recorded, and
 // ycashd's verdict and first reason at each height are the file's, in a block and (but for the
-// coinbase) in the mempool; without a no-deposit height the verdict is validWithoutW.
+// coinbase) in the mempool; without a no-deposit height the verdict is validWithoutW. A field the
+// replay does not know is refused, and a parser's message is compared whole.
 TEST_F(SaplingNoDepositV2, SharedVectors)
 {
     UniValue doc;
     ASSERT_TRUE(doc.read(std::string(json_tests::sapling_no_deposit_vectors_2,
                                      json_tests::sapling_no_deposit_vectors_2 + sizeof(json_tests::sapling_no_deposit_vectors_2))));
+    ExpectFields(doc, {"format", "about", "network", "schedule", "noDepositHeight", "consensusBranchId", "cases"}, "the file");
+    ExpectFields(doc["schedule"], {"overwinter", "sapling", "blossom", "heartwood", "canopy", "pqready", "vault", "yugen",
+                                   "pqCoinbaseStep1", "pqCoinbaseStep2", "saplingNoDeposit"}, "schedule");
     ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-no-deposit-vectors-2");
     ASSERT_EQ(doc["network"].get_str(), "regtest");
     ASSERT_EQ(doc["noDepositHeight"].get_int(), W);
@@ -729,8 +947,19 @@ TEST_F(SaplingNoDepositV2, SharedVectors)
         const UniValue& c = cases[i];
         const std::string name = c["name"].get_str();
         names.push_back(name);
+        ExpectFields(c, {"name", "note", "hex", "coinbase", "parses", "valueBalanceSapling", "saplingSpends",
+                         "saplingOutputs", "checks"}, name);
+        ExpectFields(c["parses"], {"ycashd", "kogany"}, name);
         const UniValue& checks = c["checks"];
         ASSERT_EQ(checks.size(), 3u) << name;
+        for (size_t k = 0; k < checks.size(); k++) {
+            std::set<std::string> fields{"height", "valid", "validWithoutW"};
+            if (!checks[k]["valid"].get_bool()) {
+                fields.insert("reason");
+                ExpectFields(checks[k]["reason"], {"ycashd", "kogany"}, name);
+            }
+            ExpectFields(checks[k], fields, name);
+        }
         CTransaction tx;
         if (!c["parses"]["ycashd"].get_bool()) {
             // Refused at parse: every check is invalid with the parser's message.
@@ -741,7 +970,8 @@ TEST_F(SaplingNoDepositV2, SharedVectors)
                 EXPECT_FALSE(checks[k]["validWithoutW"].get_bool()) << name;
                 const std::string want = checks[k]["reason"]["ycashd"].get_str();
                 ASSERT_EQ(want.rfind("parse:", 0), 0u) << name;
-                EXPECT_NE(what.find(want.substr(6)), std::string::npos) << name << ": " << what;
+                // The whole text, as the bundle reader throws it (the standard library adds its own suffix).
+                EXPECT_EQ(what, std::ios_base::failure("Failed to parse v4 Sapling bundle: " + want.substr(6)).what()) << name;
             }
             continue;
         }
@@ -751,6 +981,7 @@ TEST_F(SaplingNoDepositV2, SharedVectors)
         EXPECT_EQ(tx.GetValueBalanceSapling(), c["valueBalanceSapling"].get_int64()) << name;
         EXPECT_EQ((int64_t)tx.GetSaplingSpendsCount(), c["saplingSpends"].get_int64()) << name;
         EXPECT_EQ((int64_t)tx.GetSaplingOutputsCount(), c["saplingOutputs"].get_int64()) << name;
+        if (name.rfind("vault-spend-", 0) == 0) EXPECT_TRUE(VaultSpendVerifies(tx)) << name;   // a real spend
         for (bool withW : {true, false}) {
             SetV2Schedule(withW);
             for (size_t k = 0; k < checks.size(); k++) {
@@ -770,5 +1001,8 @@ TEST_F(SaplingNoDepositV2, SharedVectors)
     }
     EXPECT_EQ(names, (std::vector<std::string>{
         "coinbase-sapling-output", "yugen-group-sapling-deposit", "vault-yed-deposit",
-        "vault-yed-from-sapling", "vb-nonzero-no-sapling-parts", "vb-zero-outputs-no-spends"}));
+        "vault-yed-from-sapling", "vb-nonzero-no-sapling-parts", "vb-zero-outputs-no-spends",
+        "coinbase-sapling-zero-output", "joinsplit-vpub-new-to-sapling", "joinsplit-vpub-old-and-deposit",
+        "yugen-group-sapling-vb-zero", "yugen-group-sapling-withdraw", "vault-spend-to-sapling",
+        "vault-spend-to-transparent", "vb-positive-no-sapling-parts"}));
 }
