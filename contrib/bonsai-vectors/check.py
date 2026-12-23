@@ -43,7 +43,7 @@ PQ_CHUNK = 'OP_CHECKPQSIG key or signature chunking not canonical'
 PQ_SIZE = 'OP_CHECKPQSIG key, key hash or signature of the wrong size'
 PQ_COUNT = 'More than one OP_CHECKPQSIG in a script evaluation'
 
-OP_IF, OP_ENDIF, OP_DROP, OP_CHECKPQSIG = 0x63, 0x68, 0x75, 0xc2
+OP_NOP, OP_IF, OP_ENDIF, OP_DROP, OP_CHECKPQSIG = 0x61, 0x63, 0x68, 0x75, 0xc2
 
 
 class ScriptError(Exception):
@@ -118,6 +118,8 @@ def evaluate(script_sig, script, flags, digest):
                     stack.append(data)
                 elif 0x51 <= op <= 0x60:
                     stack.append(bytes([op - 0x50]))
+                elif op == OP_NOP:
+                    pass
                 elif op == OP_IF:
                     skip = not any(stack.pop())
                 elif op == OP_DROP:
