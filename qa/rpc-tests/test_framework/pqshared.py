@@ -72,6 +72,15 @@ OUTPUT_SIZE = 948
 JOINSPLIT_SIZE = 1698       # with a Groth16 proof
 
 
+class _Exact(BytesIO):
+    """A reader that never gives fewer bytes than asked for."""
+    def read(self, size):
+        data = super().read(size)
+        if len(data) != size:
+            raise ValueError('the transaction ends too early')
+        return data
+
+
 class Tx(object):
     """A v4 or a transparent v3 transaction. ``spends``, ``outputs`` and ``joinsplits`` are lists of raw descriptions;
     ``yugen`` is ``[transfer, proof_a, proof_b]``, read and written only under the Yugen version group."""
@@ -87,14 +96,17 @@ class Tx(object):
 
     @classmethod
     def parse(cls, raw):
-        f = BytesIO(bytes.fromhex(raw) if isinstance(raw, str) else bytes(raw))
+        """Strict: ValueError if bytes are missing or left over, or if a length is not in its shortest form."""
+        raw = bytes.fromhex(raw) if isinstance(raw, str) else bytes(raw)
+        f = _Exact(raw)
 
         def u32():
             return struct.unpack('<I', f.read(4))[0]
 
         def raws(size):
             n = f.read(1)[0]
-            assert n < 253, 'a longer list of shielded parts is not needed here'
+            if n >= 253:
+                raise ValueError('a longer list of shielded parts is not needed here')
             return [f.read(size) for _ in range(n)]
         tx = cls()
         tx.header, tx.nVersionGroupId = u32(), u32()
@@ -116,8 +128,8 @@ class Tx(object):
             tx.binding_sig = f.read(64)
         if tx.nVersionGroupId == YUGEN_VERSION_GROUP_ID:
             tx.yugen = [bytes(deser_string(f)) for _ in range(3)]
-        if f.read(1):
-            raise ValueError('bytes after the transaction')
+        if tx.serialize() != raw:
+            raise ValueError('bytes after the transaction, or a length that is not minimal')
         return tx
 
     def serialize(self):

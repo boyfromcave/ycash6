@@ -11,10 +11,12 @@ They are here so that `gen_pq_combined_vectors.py --check` runs in this reposito
 | `pq_multisig.py` | `9ecbaa7` | see `SHA256SUMS` |
 | `pq_addr_prefix.py` | `9ecbaa7` | see `SHA256SUMS` |
 
-Two checks keep the copies honest:
+Three checks keep the copies honest:
 
 - `test_framework/pqcombined.py` refuses to load a file whose hash is not the one in `SHA256SUMS`.
 - `gen_pq_combined_vectors.py --workspace DIR` compares both files with a workspace checkout. Run it when either side changes.
+- The workspace's CI (`scripts/check-model-copy.sh` there) compares its files with `SHA256SUMS` on `upgrade/pqready`, or on the
+  branch here that has the name of its pull request's branch.
 
 To take a new version: copy both files, write `SHA256SUMS` again (`shasum -a 256 *.py`), update the commit above, and run
 the generator. If the vector file changes, the contract changed: stop and settle that first.

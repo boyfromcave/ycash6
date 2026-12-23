@@ -14,6 +14,9 @@ Bonsai meet (docs/plans/beta7/sections/00-integration.md §3). Every node line a
 The expected values are written by hand below, each case with the rule that gives them. The three reference models
 (pqcombined.py) then judge the case, and the generator stops if they differ. No node is asked. Keys and entropy are
 fixed, so a second run gives the same bytes. Falcon needs a C compiler (pq.py). Tests: test_pq_combined.py.
+
+For whoever writes a runner: compare the verdict of every input, never only the first error, because the contracts fix no
+order between inputs. ``reason`` of a policy row is AreInputsStandard, then the sigop limit, and nothing else.
 """
 
 import functools
@@ -32,7 +35,7 @@ from test_framework import pqcombined as pc                # noqa: E402
 from test_framework import vault as v                      # noqa: E402
 from test_framework.mininode import CTxOut                 # noqa: E402
 from test_framework.pqcombined import (                    # noqa: E402
-    MULTISIG_POLICY, MULTISIG_SIG, UNSATISFIED_LOCKTIME)
+    MULTISIG_POLICY, MULTISIG_SIG, SETSIG, UNSATISFIED_LOCKTIME)
 from test_framework.pqshared import (                      # noqa: E402
     BAD_OPCODE, EVAL_FALSE, INVALID_STACK, OK, PQ_CHUNK, PQ_COUNT, PQ_SCHEME, PQ_SHARED, SIG_HASHTYPE, SIG_PUSHONLY,
     PQREADY_BRANCH_ID, VAULT_BRANCH_ID, YUGEN_BRANCH_ID, YUGEN_VERSION_GROUP_ID)
@@ -51,14 +54,23 @@ COMMENT = [
     'The fields of a case are those of pq_shared_vectors.json: hashes are in memory order, value is in zatoshi, branchId is the '
     'number in hexadecimal, inputs[i] is the ScriptErrorString of input i (empty for success). Match errors by text. Shielded '
     'proofs and signatures are dummies: only the script checks and the policy functions are judged.',
+    'The contracts fix no order between inputs. A runner must check every input by itself and compare all of inputs, never only the '
+    'first error of the transaction.',
     'rule: the paragraphs that give the expected values. features: which parts meet.',
     'pqSigOps: GetPQSigOpCount(tx, view). sigOps: that plus GetLegacySigOpCount and GetP2SHSigOpCount, what the mempool compares with 4000.',
-    'reasonClass: empty, or why a node refuses. script: an input fails. transaction: every input passes, and CheckTransaction '
-    'refuses with the text in reason, so valid is false. policy: valid in a block, refused by relay with the text in reason.',
+    'reasonClass: empty, or why the transaction is refused. script: an input fails, and reason is empty. transaction: every input '
+    'passes, and a rule on the whole transaction refuses with the text in reason, so valid is false: CheckTransaction '
+    '(bad-txns-inputs-duplicate) or CheckTxInputs (bad-txns-in-belowout). policy: valid in a block, and reason is the text of '
+    'AreInputsStandard, then of the sigop limit, and of nothing else. Other relay rules (fees, proofs, vault state) are not judged.',
+    'isStandardTx, only if IsStandardTx refuses the transaction: its text. AcceptToMemoryPool asks it before the two checks of reason, '
+    'and so gives this text and not reason. Without the field IsStandardTx has no objection to a valid row.',
+    'A valid row pays a fee of 0 or more, with the Sapling balance and without what a Yugen transfer moves.',
+    'sets, only with a set-signed vault: the signer sets of the chain. setId is in memory order, members are current at the height '
+    'of the spend, and the set is not released.',
     'saplingNoDeposit, only with Sapling parts: the reject text from the no-deposit height on, empty if the rule lets it pass. '
     'valid is the verdict below that height.',
-    'A line without scheme 3 removes PQ_BONSAI from flags. The rows with a scheme-3 coin have its answers in noBonsai, and it accepts '
-    'none of them. roles, pqSigOps and sigOps stay the same there.',
+    'A line without scheme 3 removes PQ_BONSAI from flags. The rows with a coin that can run scheme 3 (an address, or a script '
+    'with the bytes of a vault) have its answers in noBonsai, and it accepts none of them. roles, pqSigOps and sigOps stay the same there.',
     'A line that does not know the version group 59474e47 (Yugen) skips the rows whose tx has it.',
 ]
 
@@ -236,13 +248,22 @@ def sign_p2sh_p2pk(tx, spent, i, branch=PQREADY_BRANCH_ID):
 
 
 def vault_of(key):
+    return v.vault_script(vault_params(key))
+
+
+def vault_params(key):
     """A vault whose owner may spend it alone from height 510000; the transactions here have lock time 510405."""
-    return v.vault_script(v.VaultParams(b'TEST', seeded('set', 32), seeded('cancel set', 32), 144, 510000, 510000,
-                                        v.pq_owner_id(key.scheme, key.pk)))
+    return v.VaultParams(b'TEST', seeded('set', 32), seeded('cancel set', 32), 144, 510000, 510000, bytes([key.scheme]) + key.script[1:33])
 
 
 def sign_vault(tx, spent, i, key, branch=VAULT_BRANCH_ID, hashtype=1):
     tx.vin[i].scriptSig = pq_input(key, ordinary(tx, spent, i, branch, hashtype), hashtype) + b'\x52'
+
+
+def set_sign(tx, spent, i, vault, secrets, hashtype=v.SET_SIGHASH):
+    digest = ordinary(tx, spent, i, VAULT_BRANCH_ID, hashtype)
+    message = v.set_sig_msg_raw(vault.set_id, v.ROLE_UNLOCK, tx.vin[i].prevout.serialize(), digest)
+    tx.vin[i].scriptSig = v.vault_unlock_scriptsig([v.sign_recoverable(s, message) for s in secrets])
 
 
 def flip(data, at):
@@ -258,17 +279,18 @@ class File(object):
         self.cases, self.judge = [], judge
 
     def case(self, name, rule, tx, spent, role, inputs, pq_ops, standard=True, ordinary_ops=1, branch=PQREADY_BRANCH_ID,
-             flags=None, reason='', bad_transaction='', no_bonsai=None, no_deposit=''):
+             flags=None, reason='', bad_transaction='', no_bonsai=None, no_deposit='', standard_tx='', sets=()):
         """``role``: a letter per input. ``pq_ops`` and ``ordinary_ops``: the two parts of the mempool's count.
-        ``no_deposit``: what the Sapling no-deposit rule says from its height on. ``reason``: relay's text for a transaction that is valid in a block. ``no_bonsai``: the errors on a line without scheme 3;
+        ``no_deposit``: what the Sapling no-deposit rule says from its height on. ``reason``: AreInputsStandard, then the sigop limit, for
+        a transaction that is valid in a block. ``standard_tx``: IsStandardTx, before them. ``no_bonsai``: the errors on a line without scheme 3;
         by default each scheme-3 input that has a scriptSig gives PQ_SCHEME (quantum spec §2.1a) and nothing else changes."""
-        scheme3 = [s[-2:] == b'\x53\xc2' for _v, s in spent]
+        scheme3 = [pc.runs_scheme3(s) for _v, s in spent]
         if flags is None:
             flags = ALL_OF[branch] + ['PQ_BONSAI'] * any(scheme3)
         roles = [gs.ROLE[c] for c in role]
         want = (roles, inputs, standard, pq_ops, ordinary_ops + pq_ops, bad_transaction)
-        got = (self.judge.roles(tx, spent), self.judge.check_inputs(tx, spent, branch, flags), self.judge.inputs_standard(tx, spent),
-               self.judge.pq_sig_ops(tx, spent), self.judge.sig_ops(tx, spent), self.judge.transaction_refusal(tx))
+        got = (self.judge.roles(tx, spent), self.judge.check_inputs(tx, spent, branch, flags, sets), self.judge.inputs_standard(tx, spent, sets),
+               self.judge.pq_sig_ops(tx, spent), self.judge.sig_ops(tx, spent), self.judge.transaction_refusal(tx, spent))
         if got != want:
             raise SystemExit('%s: expected %r, the models say %r' % (name, want, got))
         assert name not in [c['name'] for c in self.cases] and rule
@@ -277,21 +299,28 @@ class File(object):
             ('SHARED', any(s[-1:] == b'\xc2' and len(s) == 35 and not t.scriptSig for s, t in zip(scripts, tx.vin)) or 'L' in role),
             ('MULTISIG', any(0xC3 in pc._ops(s) | pc._ops(pc.last_push(t.scriptSig)) for s, t in zip(scripts, tx.vin))),
             ('BONSAI', any(scheme3) or any(s[-2:] == b'\x53\xc3' for s in scripts)),
-            ('VAULT', any(v.parse_vault(s) for s in scripts)), ('YUGEN', tx.nVersionGroupId == YUGEN_VERSION_GROUP_ID),
+            ('VAULT', any(pc.vault_shape(s) for s in scripts)), ('YUGEN', tx.nVersionGroupId == YUGEN_VERSION_GROUP_ID),
             ('SAPLING', bool(tx.spends or tx.outputs)),
             ('LEGACY', any(v.is_p2pkh(s) or pc.is_p2sh(s) for s in scripts))) if there]
         failed = any(inputs)
-        if not failed and not bad_transaction and self.judge.relay_refusal(tx, spent) != reason:
-            raise SystemExit('%s: relay refuses with %r, expected %r' % (name, self.judge.relay_refusal(tx, spent), reason))
+        if not failed and not bad_transaction:
+            want, got = (standard_tx, reason), (self.judge.is_standard_tx(tx), self.judge.relay_refusal(tx, spent, sets))
+            if got != want:
+                raise SystemExit('%s: relay refuses with %r, expected %r' % (name, got, want))
+            assert self.judge.fee(tx, spent) >= 0, name
         row = {'name': name, 'rule': rule, 'features': features, 'branchId': '%08x' % branch, 'flags': list(flags),
                'tx': tx.serialize().hex(), 'spent': gs._spent_json(spent), 'roles': roles, 'inputs': inputs,
                'valid': not failed and not bad_transaction, 'standardInputs': standard, 'pqSigOps': pq_ops,
                'sigOps': ordinary_ops + pq_ops,
                'reasonClass': 'script' if failed else 'transaction' if bad_transaction else 'policy' if reason else '',
                'reason': '' if failed else bad_transaction or reason}
+        if standard_tx:
+            row['isStandardTx'] = standard_tx
+        if sets:
+            row['sets'] = list(sets)
         if any(scheme3):
             errors = no_bonsai or [PQ_SCHEME if three and t.scriptSig else e for three, t, e in zip(scheme3, tx.vin, inputs)]
-            got = self.judge.check_inputs(tx, spent, branch, [f for f in flags if f != 'PQ_BONSAI'])
+            got = self.judge.check_inputs(tx, spent, branch, [f for f in flags if f != 'PQ_BONSAI'], sets)
             assert got == errors and any(errors), (name, errors, got)
             row['noBonsai'] = {'inputs': errors, 'standardInputs': False}   # its Solver does not know the script
         if tx.spends or tx.outputs:
@@ -312,6 +341,7 @@ def build_cases():
     two3, one1, one2 = Policy(2, [fb, fc, fd]), Policy(1, [fa]), Policy(1, [fa, fb])
 
     _valid(case, s1, fa, fb, ba, bb, two3, one2)
+    _vault_scripts(case, fa, ba, two3)
     _group_and_multisig(case, fa, fb, two3, one1, one2)
     _bonsai_groups(case, s1, fa, ba, bb, two3)
     _twins(case, fa, ba, one1)
@@ -355,7 +385,7 @@ def _valid(case, s1, fa, fb, ba, bb, two3, one2):
         case('a Falcon group beside a vault input' + label, 'shared §2.2: other inputs may be mixed in; quantum §5.1: the V script '
              'holds two OP_CHECKPQSIG, 40' + why, tx, spent, 'NLM', [OK] * 3, 60, branch=VAULT_BRANCH_ID, no_deposit=deposit)
 
-    tx, spent = make_tx([(ba.script, 1000 * (i + 1)) for i in range(10)])
+    tx, spent = make_tx([(ba.script, 10000 * (i + 1)) for i in range(10)])
     share(tx, spent, ba)
     assert sum(len(t.serialize()) for t in tx.vin) == 8314          # X-1's number
     case('a group of ten Bonsai coins', 'X-1: 7,945 + 9 x 41 = 8,314 bytes of inputs', tx, spent, 'L' + 'M' * 9, [OK] * 10, 20)
@@ -421,6 +451,54 @@ def _valid(case, s1, fa, fb, ba, bb, two3, one2):
     sign_all(tx, zero_yugen=True)
     case('a Yugen transaction signed as a Sapling one', 'shared §2.3 fields 2 and 13', tx, spent, 'NLLMMN', all_wrong, 80,
          branch=YUGEN_BRANCH_ID)
+
+
+def _vault_scripts(case, fa, ba, two3):
+    # X-10: the owner slot holds scheme 3
+    script = v.vault_script_unchecked(vault_params(ba))
+    rule = ('X-10; quantum §2.1a R3: no template, so an ordinary script that OP_CHECKPQSIG judges, and scheme 3 is valid there with its flag; '
+            'its two OP_CHECKPQSIG count 40')
+    tx, spent = make_tx([(fa.script, 100000), (script, 90000), (fa.script, 80000)])
+    share(tx, spent, fa, VAULT_BRANCH_ID)
+    sign_vault(tx, spent, 1, ba)
+    case('a script with the bytes of a vault and a scheme-3 owner, beside a group', rule + '; Solver: nonstandard', tx, spent, 'LNM', [OK] * 3, 60,
+         standard=False, reason=NONSTANDARD, branch=VAULT_BRANCH_ID)
+    tx, spent = make_tx([(ba.script, 100000), (script, 90000), (ba.script, 80000)])
+    share(tx, spent, ba, VAULT_BRANCH_ID)
+    tx.vin[1].scriptSig = pq_input(ba, shared_digest(tx, spent, ba.script, VAULT_BRANCH_ID), SHARED) + b'\x52'
+    case('the same with the shared signature of a Bonsai group of the owner key', rule + '; shared §2.1: it is no PQ coin, so an ordinary '
+         'message', tx, spent, 'LNM', [OK, EVAL_FALSE, OK], 60, standard=False, branch=VAULT_BRANCH_ID)
+
+    # X-18: the set signs while the vault is the only input; the group that pays the fee comes later
+    secrets = [seeded('set member %d' % i, 32) for i in range(3)]
+    params = vault_params(fa)
+    sets = [{'setId': params.set_id.hex(), 'unlockThreshold': 2, 'cancelThreshold': 1, 'members': [v.pubkey_of(s).hex() for s in secrets]}]
+    vault = v.vault_script(params)
+    tx, spent = make_tx([(vault, 200000)])
+    # S-2: the vault's value goes to an intent, the fee comes from the group
+    tx.vout = [CTxOut(200000, v.intent_script(v.intent_for(params, P2PKH))), CTxOut(35000, P2PKH)]
+    set_sign(tx, spent, 0, params, (secrets[0], secrets[2]))
+    for i, (value, script) in enumerate([(50000, fa.script), (40000, two3.script), (30000, fa.script)], 1):
+        gs.add_input(tx, i)
+        spent.append((value, script))
+    share(tx, spent, fa, VAULT_BRANCH_ID)
+    sign_multisig(tx, spent, 2, two3, VAULT_BRANCH_ID)
+    rule = ('X-18; upgrade plan §15.2 step 4: a set signature is ALL|ANYONECANPAY, it covers its own input and every output and not the '
+            'other inputs')
+
+    def judged(name, why, tx, inputs):
+        case(name, rule + why, tx, spent, 'NLNM', inputs, 40 + 20 + 40, branch=VAULT_BRANCH_ID, sets=sets)
+    judged('a set-signed vault input, signed before the group and the multisig joined', '; shared §2.2: the other inputs are as today', tx, [OK] * 4)
+    bent = tx.copy()
+    bent.vin[2].nSequence = 0xFFFFFFFD
+    judged('the same with the sequence of the multisig input changed', '; shared §2.3 field 5 and ZIP-243 cover it', bent,
+           [OK, EVAL_FALSE, MULTISIG_SIG, OK])
+    bent = tx.copy()
+    bent.vout[1].nValue += 1
+    judged('the same with an output changed', '; every message covers the outputs', bent, [SETSIG, EVAL_FALSE, MULTISIG_SIG, OK])
+    bent = tx.copy()
+    set_sign(bent, spent, 0, params, (secrets[0], secrets[2]), v.SIGHASH_ALL)
+    judged('the same with set signatures over the message of ALL', '', bent, [SETSIG, OK, OK, OK])
 
 
 def _group_and_multisig(case, fa, fb, two3, one1, one2):
@@ -545,6 +623,11 @@ def _group_and_multisig(case, fa, fb, two3, one1, one2):
     sign_multisig(tx, spent, 1, one2)
     case('one coin as leader and as member', 'every script passes: CheckTransaction must refuse the outpoint that is there twice', tx, spent,
          'LNM', [OK] * 3, 40, bad_transaction='bad-txns-inputs-duplicate')
+    tx, spent = make_tx([(fa.script, 50000), (M12, 30000), (fa.script, 14999)])
+    share(tx, spent, fa)
+    sign_multisig(tx, spent, 1, one2)
+    case('a group and a multisig that pay out one zatoshi too much', 'every script passes: CheckTxInputs compares 94,999 with 95,000', tx, spent,
+         'LNM', [OK] * 3, 40, bad_transaction='bad-txns-in-belowout')
     tx, spent = make_tx([(fa.script, 100000), (fa.script, 90000), (M12, 80000), (fa.script, 70000), (fa.script, 60000)])
     share(tx, spent, fa)
     tx.vin[3].scriptSig = tx.vin[0].scriptSig
@@ -751,7 +834,8 @@ def _counts(case, fa, fb, fc, ba, two3, one2):
     below = pq_input(fc, ordinary(tx, spent, 0, PQREADY_BRANCH_ID), 1) + fb.script
     tx.vin[0].scriptSig = below + tx.vin[0].scriptSig
     case('0xc2 runs in the scriptSig and 0xc3 in the output', 'multisig 3.3 step 1: the counter of a script evaluation, and these are two; 3.6: the '
-         'scriptSig is not push-only, so its 20 and the flat 320', tx, spent, 'NLM', [OK] * 3, 20 + 320 + 20, standard=False, reason=NONSTANDARD)
+         'scriptSig is not push-only, so its 20 and the flat 320; IsStandardTx refuses it before', tx, spent, 'NLM', [OK] * 3, 20 + 320 + 20,
+         standard=False, reason=NONSTANDARD, standard_tx='scriptsig-not-pushonly')
     tx, spent = make_tx([(one2.script, 100000), (fa.script, 90000), (fa.script, 80000)])
     share(tx, spent, fa)
     sign_multisig(tx, spent, 0, one2)
@@ -767,7 +851,7 @@ def _sig_ops(case, fa, two3):
     for total, more, reason in ((4000, 18, ''), (4001, 19, SIGOPS)):
         tx, spent = make_tx([(fa.script, 100000), (two3.script, 90000), (P2SH_P2PK, 80000), (P2SH_P2PK, 70000), (P2PKH, 60000)]
                             + [(fa.script, 1000 + i) for i in range(20)])
-        tx.vout = [CTxOut(1, bare) for _ in range(196)] + [CTxOut(1, P2PKH) for _ in range(more)]
+        tx.vout = [CTxOut(1000, bare) for _ in range(196)] + [CTxOut(1000, P2PKH) for _ in range(more)]
         share(tx, spent, fa)
         sign_multisig(tx, spent, 1, two3)
         sign_p2sh_p2pk(tx, spent, 2)
@@ -777,6 +861,9 @@ def _sig_ops(case, fa, two3):
         assert 20 + 40 + legacy == total
         case('%d signature operations' % total, '00-integration.md §3, budgets: 20 for the group of 21 + 20k = 40, + 2 P2SH(P2PK) + 196 x 20 and %d x 1 '
              'in the outputs; at most 4,000' % more, tx, spent, 'LNNNN' + 'M' * 20, [OK] * 25, 60, ordinary_ops=legacy, reason=reason)
+    tx.vin[1].scriptSig = b'\x51' + tx.vin[1].scriptSig
+    case('4001 signature operations and a multisig input with an extra push', 'multisig 3.6: not standard, still 20k; main.cpp asks '
+         'AreInputsStandard first', tx, spent, 'LNNNN' + 'M' * 20, [OK] * 25, 60, ordinary_ops=legacy, standard=False, reason=NONSTANDARD)
 
 
 def build():

@@ -31,13 +31,16 @@ from test_framework import pqshared as sh                   # noqa: E402
 
 # 00-integration.md §3, rows that this file proves, and the lead cases of test-and-release.md TR-5a. A name may be a prefix.
 REQUIRED = {
-    True: ['Falcon group, 2-of-3 multisig and P2PKH', 'a Falcon group and a Bonsai group', 'a Bonsai group', 'a Falcon group beside a vault input'],
+    True: ['Falcon group, 2-of-3 multisig and P2PKH', 'a Falcon group and a Bonsai group', 'a Bonsai group', 'a Falcon group beside a vault input',
+           'a script with the bytes of a vault and a scheme-3 owner', 'a set-signed vault input'],
     False: ['a group and an empty multisig coin', 'byte 0x11 on every kind of input', 'a multisig signature over a shared message',
             'a Falcon leader and an empty Bonsai coin', 'the same without PQ_BONSAI', 'the multisig signature on the leader',
             'one coin as leader and as member', 'a second leader in one group', '0xc2 and then 0xc3', '0xc3 and then 0xc2',
-            'a Bonsai group and a multisig coin of scheme 3', 'empty Bonsai coins beside a good group']}
+            'a Bonsai group and a multisig coin of scheme 3', 'empty Bonsai coins beside a good group',
+            'the same with set signatures over the message of ALL', 'a group and a multisig that pay out one zatoshi too much']}
 # Valid rows with bytes in a scriptSig that nothing signs and that may change
-LOOSE = ['0xc2 runs in the scriptSig and 0xc3 in the output', 'a multisig input with an extra push below, beside a group']
+LOOSE = ['0xc2 runs in the scriptSig and 0xc3 in the output', 'a multisig input with an extra push below, beside a group',
+         '4001 signature operations and a multisig input with an extra push']
 
 
 def load():
@@ -52,18 +55,20 @@ def spent_of(row):
 def judged(judge, c):
     """What a judge says about a row, in the row's own fields."""
     tx, spent, branch = sh.Tx.parse(c['tx']), spent_of(c), int(c['branchId'], 16)
-    inputs = judge.check_inputs(tx, spent, branch, c['flags'])
-    out = {'roles': judge.roles(tx, spent), 'inputs': inputs, 'standardInputs': judge.inputs_standard(tx, spent),
+    sets = c.get('sets', ())
+    inputs = judge.check_inputs(tx, spent, branch, c['flags'], sets)
+    out = {'roles': judge.roles(tx, spent), 'inputs': inputs, 'standardInputs': judge.inputs_standard(tx, spent, sets),
            'pqSigOps': judge.pq_sig_ops(tx, spent), 'sigOps': judge.sig_ops(tx, spent)}
     kind, reason = 'script', ''
     if not any(inputs):
-        kind, reason = 'transaction', judge.transaction_refusal(tx)
+        kind, reason = 'transaction', judge.transaction_refusal(tx, spent)
         if not reason:
-            kind, reason = 'policy', judge.relay_refusal(tx, spent)
+            kind, reason = 'policy', judge.relay_refusal(tx, spent, sets)
+            out['isStandardTx'] = judge.is_standard_tx(tx) or None      # the file leaves an empty one out
         kind = kind if reason else ''
     out.update(reasonClass=kind, reason=reason, valid=kind in ('', 'policy'))
     if 'noBonsai' in c:
-        out['noBonsai'] = {'inputs': judge.check_inputs(tx, spent, branch, [f for f in c['flags'] if f != 'PQ_BONSAI']),
+        out['noBonsai'] = {'inputs': judge.check_inputs(tx, spent, branch, [f for f in c['flags'] if f != 'PQ_BONSAI'], sets),
                            'standardInputs': False}
     if tx.spends or tx.outputs:
         out['saplingNoDeposit'] = judge.no_deposit_refusal(tx)
@@ -89,8 +94,14 @@ class Vectors(Fast):
             tx = sh.Tx.parse(c['tx'])
             self.assertEqual(tx.serialize().hex(), c['tx'])
             self.assertTrue(len(tx.vin) == len(c['spent']) == len(c['roles']) == len(c['inputs']) and c['rule'] and c['features'])
-            self.assertEqual('noBonsai' in c, any(s['script'].endswith('53c2') for s in c['spent']), c['name'])
+            self.assertEqual('noBonsai' in c, any(pc.runs_scheme3(script) for _v, script in spent_of(c)), c['name'])
             self.assertEqual('saplingNoDeposit' in c, 'SAPLING' in c['features'])
+            if c['valid']:
+                fee = sum(s['value'] for s in c['spent']) + tx.valueBalance - sum(o.nValue for o in tx.vout)
+                self.assertTrue(fee >= 0 and not tx.joinsplits, c['name'])
+            self.assertEqual(bool(c['reason']), c['reasonClass'] in ('transaction', 'policy'), c['name'])
+            self.assertIn(c['reason'], {'transaction': ('bad-txns-inputs-duplicate', 'bad-txns-in-belowout'),
+                                        'policy': (gen.NONSTANDARD, gen.SIGOPS)}.get(c['reasonClass'], ('',)), c['name'])
             if 'noBonsai' in c:
                 self.assertTrue(any(c['noBonsai']['inputs']), c['name'])
 
@@ -109,6 +120,17 @@ class Vectors(Fast):
             with self.subTest(c['name']):
                 got = judged(judge, c)
                 self.assertEqual(got, {k: c.get(k) for k in got})
+
+    def test_is_standard_tx(self):
+        judge, tx = pc.Judge(), sh.Tx.parse(self.cases[0]['tx'])
+        self.assertEqual(judge.is_standard_tx(tx), '')
+        for o, least in ((0, 54), (1, 2406)):               # P2PKH, SLH-DSA: 3 x floor(100 x size / 1000)
+            for value, text in ((least, ''), (least - 1, 'dust')):
+                bent = tx.copy()
+                bent.vout[o].nValue = value
+                self.assertEqual(judge.is_standard_tx(bent), text)
+        tx.vin[0].scriptSig = bytes(9001)
+        self.assertEqual(judge.is_standard_tx(tx), 'scriptsig-size')
 
     def test_the_untouched_models_agree(self):
         """Where a model covers an input by itself, with its own message code, it gives the recorded verdict too."""
@@ -175,11 +197,11 @@ class Vectors(Fast):
             places = rng.sample(body, min(n // 2, len(body))) + rng.sample(everywhere, min(n // 2, len(everywhere)))
             for at in places:
                 bent = raw[:at] + bytes([raw[at] ^ 1 << rng.randrange(8)]) + raw[at + 1:]
-                self.assertFalse(self.accepts(judge, bent, spent, branch, c['flags']), (c['name'], at))
+                self.assertFalse(self.accepts(judge, bent, spent, branch, c['flags'], c.get('sets', ())), (c['name'], at))
             for i, (value, script) in enumerate(spent[:12]):
                 at = rng.randrange(len(script))
                 for coin in ((value ^ 1 << rng.randrange(40), script), (value, script[:at] + bytes([script[at] ^ 1]) + script[at + 1:])):
-                    self.assertFalse(self.accepts(judge, raw, spent[:i] + [coin] + spent[i + 1:], branch, c['flags']), (c['name'], i, coin))
+                    self.assertFalse(self.accepts(judge, raw, spent[:i] + [coin] + spent[i + 1:], branch, c['flags'], c.get('sets', ())), (c['name'], i, coin))
             tried += len(places) + 2 * min(12, len(spent))
         self.assertGreater(tried, 500)
         # nearly all of them get a verdict or are no transaction; a few leave what the models know
@@ -187,16 +209,15 @@ class Vectors(Fast):
         if os.environ.get('SHOW_MUTANTS'):
             print('%d changed bytes, none accepted; %d gave a script that no model knows' % (tried, len(self.outside)))
 
-    def accepts(self, judge, raw, spent, branch, flags):
+    def accepts(self, judge, raw, spent, branch, flags, sets=()):
         try:
             tx = sh.Tx.parse(raw)
-            whole = tx.serialize() == raw                   # Tx.parse reads past the end: a count of absent Sapling parts
         except Exception:                                   # not a transaction, or a kind that has no such inputs
             return False
-        if not whole or len(tx.vin) != len(spent):
+        if len(tx.vin) != len(spent):
             return False
         try:
-            return not any(judge.check_inputs(tx, spent, branch, flags)) and not judge.transaction_refusal(tx)
+            return not any(judge.check_inputs(tx, spent, branch, flags, sets)) and not judge.transaction_refusal(tx, spent)
         except (NotImplementedError, judge.ms.Unsupported, IndexError, AssertionError, TypeError) as e:
             self.outside.append(repr(e))
             return False
@@ -283,6 +304,20 @@ class Mutants(Fast):
         ('the limit is 3,999', 'judge', "self.sig_ops(tx, spent) > MAX", "self.sig_ops(tx, spent) >= MAX"),
         ('the limit is 4,001', 'judge', "MAX_STANDARD_TX_SIGOPS = 4000", "MAX_STANDARD_TX_SIGOPS = 4001"),
         ('the limit is for post-quantum operations only', 'judge', "return self.ordinary_sig_ops(tx, spent) + self.pq_sig_ops", "return self.pq_sig_ops"),
+        ('IsStandardTx does not ask for pushes only', 'judge', "if not pqshared.is_push_only(txin.scriptSig):", "if False:"),
+        ('reason speaks for IsStandardTx too', 'judge', "        if not self.inputs_standard(tx, spent, sets):\n",
+         "        if self.is_standard_tx(tx):\n            return self.is_standard_tx(tx)\n        if not self.inputs_standard(tx, spent, sets):\n"),
+        ('the sigop limit before AreInputsStandard', 'judge', "        if not self.inputs_standard(tx, spent, sets):\n",
+         "        if self.sig_ops(tx, spent) > MAX_STANDARD_TX_SIGOPS and spent:\n            return 'bad-txns-too-many-sigops'\n"
+         "        if not self.inputs_standard(tx, spent, sets):\n"),
+        ('the outputs may be more than the inputs', 'judge', "if cls.fee(tx, spent) < 0", "if False"),
+        ('a fee of one zatoshi may be missing', 'judge', "if cls.fee(tx, spent) < 0", "if cls.fee(tx, spent) < -1"),
+        ('a vault may have an owner of scheme 3', 'judge', "pushes, vault = v.push_values(script_sig), v.parse_vault(spk)",
+         "pushes, vault = v.push_values(script_sig), vault_shape(spk)"),
+        ('scheme 3 in the bytes of a vault without its flag', 'judge', "pq.pqpkh_script(3, vault.owner[1:]), flags,", "pq.pqpkh_script(3, vault.owner[1:]), flags | {'PQ_BONSAI'},"),
+        ('scheme 3 is never valid in the bytes of a vault', 'judge', "pq.pqpkh_script(3, vault.owner[1:]), flags,", "pq.pqpkh_script(3, vault.owner[1:]), flags - {'PQ_BONSAI'},"),
+        ('a set signs ALL', 'judge', "branch_id, v.SET_SIGHASH)", "branch_id, v.SIGHASH_ALL)"),
+        ('a set signs nothing but its message head', 'judge', "tx.vin[i].prevout.serialize(), digest)", "tx.vin[i].prevout.serialize(), bytes(32))"),
         ('ANYONECANPAY like ALL', 'judge', "        if hashtype & 0x80:\n", "        if False:\n"),
         ('the ordinary message without hashYugen', 'judge', "        if hashtype & 0x80:\n", "        fields.pop('hashYugen', 0)\n        if hashtype & 0x80:\n"),
         ('an outpoint may be there twice', 'judge', "< len(tx.vin) else ''", "< 0 else ''"),

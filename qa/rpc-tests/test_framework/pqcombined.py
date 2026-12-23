@@ -12,8 +12,8 @@ rules: each input goes to the reference model of its feature, and this file adds
     Bonsai              contrib/bonsai-vectors/check.py           OP_CHECKPQSIG with scheme 3
 
 What is written here, because no model has it: the scheme-3 leader, one ordinary message for all three models
-(shielded parts, Yugen, ANYONECANPAY), the owner path of a vault, P2PKH and P2SH(P2PK) signatures, and the sigops of a whole
-transaction. Judge(changes) loads the models from their source, so that a test can change one rule at a time.
+(shielded parts, Yugen, ANYONECANPAY), the owner path and the set-signed path of a vault, P2PKH and P2SH(P2PK) signatures, and
+the sigops and the amounts of a whole transaction. Judge(changes) loads the models from their source, so that a test can change one rule at a time.
 An input that no model covers raises an exception. The judge never guesses a verdict.
 """
 
@@ -44,6 +44,7 @@ MULTISIG_HASH = 'OP_CHECKPQMULTISIG policy does not match the output'
 MULTISIG_KEY = 'OP_CHECKPQMULTISIG key not in the policy or out of order'
 MULTISIG_SIG = 'OP_CHECKPQMULTISIG signature invalid'
 UNSATISFIED_LOCKTIME = 'Locktime requirement not satisfied'
+SETSIG = 'OP_CHECKSETSIG or OP_CHECKSETDORMANT failed'
 
 
 def read_multisig_file(name):
@@ -98,6 +99,26 @@ def is_p2sh(script):
 
 def is_p2pk(script):
     return len(script) == 35 and script[0] == 0x21 and script[34] == 0xAC
+
+
+def vault_shape(script):
+    """The fields of a script with the bytes of a vault, whatever scheme its owner slot has. v.parse_vault gives them only for the
+    template: owner scheme 1 or 2 (quantum specification §2.1a, R3)."""
+    ops = v.get_ops(bytes(script)) or []
+    if len(ops) != 45 or not v._matches_skeleton(script, v._V_SKELETON):
+        return None
+    numbers = [v._num_field(*ops[i]) for i in (2, 19, 40, 23)]
+    try:
+        params = v.VaultParams(ops[0][1], ops[10][1], ops[1][1], *numbers[:3], bytes([numbers[3]]) + ops[22][1])
+        return params if v.vault_script_unchecked(params) == bytes(script) else None
+    except (v.VaultError, TypeError, ValueError):       # a field of another size or kind
+        return None
+
+
+def runs_scheme3(script):
+    """A coin whose spend can run OP_CHECKPQSIG with scheme 3: an address, or a script with the bytes of a vault."""
+    vault = vault_shape(script)
+    return bytes(script)[-2:] == b'\x53\xc2' or bool(vault) and vault.owner[0] == 3
 
 
 class _NotTheSharedByte(Exception):
@@ -198,6 +219,12 @@ class Judge(object):
         value, spk = spent[i]
         if tx.nLockTime >= v.LOCKTIME_THRESHOLD or tx.nLockTime < vault.owner_height or tx.vin[i].nSequence == 0xFFFFFFFF:
             raise self.sh.ScriptFail(UNSATISFIED_LOCKTIME)
+        if vault.owner[0] == 3:
+            error = self.bz.evaluate(bytes(tx.vin[i].scriptSig)[:-1], pq.pqpkh_script(3, vault.owner[1:]), flags,
+                                     lambda hashtype: self.ordinary_digest(tx, i, spk, value, branch_id, hashtype))
+            if error:
+                raise self.sh.ScriptFail(error)
+            return
 
         def check(scheme, pk, sig):
             return pq.verify(scheme, pk, sig[:-1], self.ordinary_digest(tx, i, spk, value, branch_id, sig[-1]))
@@ -206,7 +233,20 @@ class Judge(object):
         if not self.sh._truthy(stack[-1]):
             raise self.sh.ScriptFail(self.sh.EVAL_FALSE)
 
-    def _check_input(self, tx, i, spent, role, branch_id, flags):
+    def _vault_set(self, tx, i, spent, vault, pushes, branch_id, flags, sets):
+        """Selector 1: OP_CHECKSETSIG (upgrade plan §15.2). The set signs this input and every output, not the other inputs."""
+        if 'VAULT' not in flags:
+            raise self.sh.ScriptFail(self.sh.BAD_OPCODE)
+        value, spk = spent[i]
+        known = {s['setId']: s for s in sets}.get(vault.set_id.hex())
+        k = known['unlockThreshold'] if known else 0
+        digest = self.ordinary_digest(tx, i, spk, value, branch_id, v.SET_SIGHASH)
+        message = v.set_sig_msg_raw(vault.set_id, v.ROLE_UNLOCK, tx.vin[i].prevout.serialize(), digest)
+        signers = {v.recover_compact(sig, message) for sig in pushes[-k:]} if 0 < k <= len(pushes) else set()
+        if not k or len(signers) != k or not signers <= {bytes.fromhex(m) for m in known['members']}:
+            raise self.sh.ScriptFail(SETSIG)
+
+    def _check_input(self, tx, i, spent, role, branch_id, flags, sets):
         spk, script_sig = bytes(spent[i][1]), bytes(tx.vin[i].scriptSig)
         redeem = last_push(script_sig) if is_p2sh(spk) else b''
         if script_sig and self.sh.pq_coin_scheme(spk) == 3:
@@ -215,9 +255,12 @@ class Judge(object):
             return self._legacy(tx, i, spent, redeem, branch_id, flags)
         if redeem or 0xC3 in _ops(spk) | _ops(script_sig):
             return self._multisig(tx, i, spent, branch_id, flags)
-        vault, selector = v.parse_vault(spk), v.parse_selector(script_sig)
+        vault, selector = vault_shape(spk), v.parse_selector(script_sig)
         if vault and selector and selector[0] == v.SEL_OWNER:
             self._vault_owner(tx, i, spent, vault, selector[1], branch_id, flags)
+            return ''
+        if vault and selector and selector[0] == v.SEL_UNLOCK:
+            self._vault_set(tx, i, spent, vault, selector[1], branch_id, flags, sets)
             return ''
         self.sh._check_input(tx, i, spent, role, branch_id, flags)
         return ''
@@ -227,18 +270,18 @@ class Judge(object):
     def roles(self, tx, spent):
         return self.sh.roles(tx, spent)
 
-    def check_inputs(self, tx, spent, branch_id, flags):
-        """The ScriptErrorString of each input, '' for success."""
+    def check_inputs(self, tx, spent, branch_id, flags, sets=()):
+        """The ScriptErrorString of each input, '' for success. ``sets``: the signer sets that the chain has, as in the file."""
         assert set(flags) <= FLAGS, flags
         out, flags = [], frozenset(flags)
         for i, role in enumerate(self.roles(tx, spent)):
             try:
-                out.append(self._check_input(tx, i, spent, role, branch_id, flags))
+                out.append(self._check_input(tx, i, spent, role, branch_id, flags, sets))
             except self.sh.ScriptFail as e:
                 out.append(str(e))
         return out
 
-    def inputs_standard(self, tx, spent):
+    def inputs_standard(self, tx, spent, sets=()):
         """AreInputsStandard on a line that has scheme 3. The coins that pqshared.py does not judge are judged here, and stand as
         ordinary P2PKH inputs when it judges the rest."""
         tx, spent = tx.copy(), list(spent)
@@ -252,9 +295,13 @@ class Judge(object):
             elif is_p2sh(spk):                          # P2SH(P2PK) only: a post-quantum redeem script never is standard
                 good = pushes is not None and len(pushes) == 2 and is_p2pk(pushes[-1])
             elif vault:
-                size = {1: 16 + 1 + 1 + 1, 2: 2 + 1 + 2 + 1}[vault.owner[0]]
-                selector = v.parse_selector(script_sig)
-                good = len(script_sig) <= 9000 and selector is not None and len(selector[1]) <= size
+                selector, pushes = v.parse_selector(script_sig) or (None, [])
+                if selector == v.SEL_UNLOCK:
+                    k = {s['setId']: s['unlockThreshold'] for s in sets}.get(vault.set_id.hex(), len(pushes))
+                    good = 0 < len(pushes) <= k and all(len(p) == v.SET_SIG_SIZE for p in pushes)
+                else:
+                    size = {1: 16 + 1 + 1 + 1, 2: 2 + 1 + 2 + 1, 3: 16 + 1 + 1 + 1}[vault.owner[0]]
+                    good = len(script_sig) <= 9000 and selector == v.SEL_OWNER and len(pushes) <= size
             elif self.sh.pq_coin_scheme(spk) is None and not v.is_p2pkh(spk):
                 good = False                            # a bare script
             else:
@@ -286,16 +333,43 @@ class Judge(object):
         """What the mempool compares with MAX_STANDARD_TX_SIGOPS."""
         return self.ordinary_sig_ops(tx, spent) + self.pq_sig_ops(tx, spent)
 
-    def relay_refusal(self, tx, spent):
-        """The reject text of the mempool's two checks on inputs that pass their scripts, in its order; '' if it has none."""
-        if not self.inputs_standard(tx, spent):
+    def relay_refusal(self, tx, spent, sets=()):
+        """AreInputsStandard, then the sigop limit, and nothing else: the reject text of the first that refuses, or ''."""
+        if not self.inputs_standard(tx, spent, sets):
             return 'bad-txns-nonstandard-inputs'
         return 'bad-txns-too-many-sigops' if self.sig_ops(tx, spent) > MAX_STANDARD_TX_SIGOPS else ''
 
     @staticmethod
-    def transaction_refusal(tx):
-        """CheckTransaction, for the one rule that matters here: an outpoint may be there once."""
-        return 'bad-txns-inputs-duplicate' if len({t.prevout.serialize() for t in tx.vin}) < len(tx.vin) else ''
+    def is_standard_tx(tx):
+        """IsStandardTx, which relay asks before it knows the coins: its reason, or ''. For the output scripts of the vectors."""
+        for txin in tx.vin:
+            if len(txin.scriptSig) > 9000:
+                return 'scriptsig-size'
+            if not pqshared.is_push_only(txin.scriptSig):
+                return 'scriptsig-not-pushonly'
+        for out in tx.vout:
+            script = bytes(out.scriptPubKey)
+            scheme = pqshared.pq_coin_scheme(script)
+            bare = len(script) == 37 and script[:2] == b'\x51\x21' and script[-2:] == b'\x51\xae'    # 1-of-1 OP_CHECKMULTISIG
+            if not (scheme or bare or v.is_p2pkh(script) or v.template_shape(script) in ('V', 'I')):
+                raise NotImplementedError('an output %s' % script.hex())
+            spend = 43 + {1: 7938, 2: 1577, 3: 7902}[scheme] if scheme else 148
+            if out.nValue < 3 * (100 * (len(out.serialize()) + spend) // 1000):
+                return 'dust'
+        return ''
+
+    @staticmethod
+    def fee(tx, spent):
+        """What the transparent and Sapling parts leave. The value that a Yugen transfer moves is not read."""
+        assert not tx.joinsplits
+        return sum(value for value, _spk in spent) + tx.valueBalance - sum(out.nValue for out in tx.vout)
+
+    @classmethod
+    def transaction_refusal(cls, tx, spent):
+        """Two rules on the whole transaction: an outpoint may be there once (CheckTransaction), and the outputs may not be more than
+        the inputs (CheckTxInputs)."""
+        double = 'bad-txns-inputs-duplicate' if len({t.prevout.serialize() for t in tx.vin}) < len(tx.vin) else ''
+        return double or ('bad-txns-in-belowout' if cls.fee(tx, spent) < 0 else '')
 
     @staticmethod
     def no_deposit_refusal(tx):
