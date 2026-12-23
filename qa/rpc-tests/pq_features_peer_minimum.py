@@ -24,9 +24,10 @@ getblockchaininfo.pqfeatures (doc/pqready.md, "The post-quantum features of 6.25
 
 import os
 import subprocess
+import threading
 import time
 
-from test_framework.mininode import NetworkThread, NodeConn, NodeConnCB, msg_ping
+from test_framework.mininode import NodeConn, NodeConnCB, asyncore, mininode_socket_map, msg_ping
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     PQREADY_BRANCH_ID, assert_equal, assert_start_raises_init_error, connect_nodes, initialize_chain_clean, nuparams,
@@ -52,19 +53,36 @@ def wait_for(what, condition, seconds=30):
     raise AssertionError('not reached in %d s: %s' % (seconds, what))
 
 
+class Network(threading.Thread):
+    """Serves every mininode of this test, until the process ends."""
+
+    # Held while a connection is made: Linux reports a socket polled before connect() as hung up, and mininode closes it.
+    lock = threading.Lock()
+
+    def run(self):
+        while True:
+            with Network.lock:
+                for conn in list(mininode_socket_map.values()):
+                    if conn.disconnect:
+                        conn.handle_close()
+                asyncore.loop(0.1, use_poll=True, map=mininode_socket_map, count=1)
+            time.sleep(0.01)   # lets a waiting Peer take the lock
+
+
 class Peer(NodeConnCB):
     """A mininode that advertises one protocol version, and what the node said and did to it."""
 
-    network = None   # serves every mininode; it ends when the last one closes
+    network = None
 
     def __init__(self, node, index, version):
         NodeConnCB.__init__(self)
         self.create_callback_map()
         self.rejects, self.closed, self.ready = [], False, False
-        self.conn = NodeConn('127.0.0.1', p2p_port(index), node, self, 'regtest', version)
-        if Peer.network is None or not Peer.network.is_alive():
-            Peer.network = NetworkThread()
+        if Peer.network is None:
+            Peer.network = Network(daemon=True)
             Peer.network.start()
+        with Network.lock:
+            self.conn = NodeConn('127.0.0.1', p2p_port(index), node, self, 'regtest', version)
 
     def on_verack(self, conn, message):
         self.ready = True
