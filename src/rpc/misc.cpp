@@ -95,7 +95,7 @@ UniValue getinfo(const UniValue& params, bool fHelp)
     obj.pushKV("version", CLIENT_VERSION);
     obj.pushKV("build", FormatFullVersion());
     obj.pushKV("subversion", strSubVersion);
-    obj.pushKV("protocolversion", PROTOCOL_VERSION);
+    obj.pushKV("protocolversion", AdvertisedProtocolVersion(Params().GetConsensus()));
 #ifdef ENABLE_WALLET
     if (pwalletMain) {
         obj.pushKV("walletversion", pwalletMain->GetVersion());

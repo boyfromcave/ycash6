@@ -11,7 +11,7 @@
    "fee_zat": 255600,
    "value_balance_zat": 0,
    "amount_zat": null,
-   "scheme": "SLH-DSA-SHA2-128s",
+   "scheme": "FN-DSA-512",
    "nullifiers": [
     "555efafb1c39665ba26a6531f1e1b1f0ad64d3c24ea16672b646af92b7eec96b",
     "036ba90f08eedfe7e9de8ea03bc3b68547e08c3bcd6fbd8fce5a369ddeb1699a"
@@ -37,7 +37,7 @@
    "fee_zat": 555600,
    "value_balance_zat": 0,
    "amount_zat": null,
-   "scheme": "SLH-DSA-SHA2-128s",
+   "scheme": "FN-DSA-512",
    "nullifiers": [
     "0393e007f9fa0fb5d639ef958e41cfd0767977c9617b1f9527273d40a48d1819",
     "430686e94c3a3f9b3c760c1d9f852782d55edcd4c232d4ed5db6a2edaac35f0b"
@@ -63,7 +63,7 @@
    "fee_zat": 255600,
    "value_balance_zat": -150000000,
    "amount_zat": 149744400,
-   "scheme": "SLH-DSA-SHA2-128s",
+   "scheme": "FN-DSA-512",
    "nullifiers": [
     "f44d20ce1439a64a6557192718e1817c078fe3fa98c88699dfd78f6d9357404f",
     "54e46043c01623cf7ad0bc17448e6a5cf651dd831d7d1cf6c4e8dddbc6309eb3"
@@ -89,7 +89,7 @@
    "fee_zat": 255600,
    "value_balance_zat": 200000000,
    "amount_zat": 200000000,
-   "scheme": "SLH-DSA-SHA2-128s",
+   "scheme": "FN-DSA-512",
    "nullifiers": [
     "5c583d446c218c5ead46f2b918cadd69916b73c7acac9f307cfdf764a766d5d4",
     "e513aab9fa0e5563a4f3731e466e0c9a01c27ee75780a8a18b703229e7ac3d99"
@@ -132,7 +132,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 0,
      "amount_zat": null,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "bbf6486fec68e4d75002cf58b216976ee6ea6a9f7e442401058dd2b84cd924d7",
       "af997e97121bc4376a643f8a1788c6ec9c1326b1aedd257a1d6ec9a77f614d18"
@@ -152,7 +152,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 0,
      "amount_zat": null,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "61816a73ff6bac64bdc265cce88114d147c4a4ce184d15c65d4b57a68b0b48a8",
       "f6b09dcbe0efbd0e4b0c89e6b1be5316dd6bd23ff1efc17c1590fe3373e3ad30"
@@ -172,7 +172,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 0,
      "amount_zat": null,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "a1615e40eefd58d0a9d413ce84562a678174e47183ad6f0d83d12f44229aba0f",
       "46c48293ccb0d4bb1105f3e221110e63116737438f2f12938c3b22adf1096fde"
@@ -216,7 +216,7 @@
      "fee_zat": 100000,
      "value_balance_zat": -3500000,
      "amount_zat": 3400000,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "652586cc0ccd4446d1b0e465c2888e63e92052415bac710f6efbfd6b13339411",
       "9ce2d9236457f86b64bae8737755609f77421b1ec5ed3f4543ebe097367560c4"
@@ -257,7 +257,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 400000,
      "amount_zat": 400000,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "0c3fb3e460b67459fdb11509305ed9b59c4e8ab72895a1a488422b583b257458",
       "5f80e8ec80b08d6cf7a9d14b8afbe5537995e49bc5cf92690b9f5dd73591fa33"
@@ -283,7 +283,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 0,
      "amount_zat": null,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "e05a22c526605448f78759825fac1de4dd12a7c6ec8ea2e4d4f725eb6b2be03a",
       "088e984ee4c360743cd1000a5252e191333d89a40aae25667ea162354352ca34"
@@ -349,7 +349,7 @@
      "fee_zat": 100000,
      "value_balance_zat": -3500000,
      "amount_zat": 3400000,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "652586cc0ccd4446d1b0e465c2888e63e92052415bac710f6efbfd6b13339411",
       "9ce2d9236457f86b64bae8737755609f77421b1ec5ed3f4543ebe097367560c4"
@@ -390,7 +390,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 400000,
      "amount_zat": 400000,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "0c3fb3e460b67459fdb11509305ed9b59c4e8ab72895a1a488422b583b257458",
       "5f80e8ec80b08d6cf7a9d14b8afbe5537995e49bc5cf92690b9f5dd73591fa33"
@@ -416,7 +416,7 @@
      "fee_zat": 100000,
      "value_balance_zat": 0,
      "amount_zat": null,
-     "scheme": "SLH-DSA-SHA2-128s",
+     "scheme": "FN-DSA-512",
      "nullifiers": [
       "e05a22c526605448f78759825fac1de4dd12a7c6ec8ea2e4d4f725eb6b2be03a",
       "088e984ee4c360743cd1000a5252e191333d89a40aae25667ea162354352ca34"
@@ -448,7 +448,7 @@
    "fee_zat": 255600,
    "value_balance_zat": -150000000,
    "amount_zat": 149744400,
-   "scheme": "SLH-DSA-SHA2-128s",
+   "scheme": "FN-DSA-512",
    "nullifiers": [
     "f44d20ce1439a64a6557192718e1817c078fe3fa98c88699dfd78f6d9357404f",
     "54e46043c01623cf7ad0bc17448e6a5cf651dd831d7d1cf6c4e8dddbc6309eb3"

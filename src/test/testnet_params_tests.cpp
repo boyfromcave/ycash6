@@ -15,6 +15,7 @@
 #include "chainparams.h"
 #include "chainparamsbase.h"
 #include "consensus/upgrades.h"
+#include "net.h"
 #include "pow.h"
 #include "script/script.h"
 #include "test/test_bitcoin.h"
@@ -740,6 +741,9 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
     }
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQCoinbaseProtocolVersion, 0);
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::REGTEST).GetConsensus().nPQCoinbaseProtocolVersion, 0);
+    // The value of the version message and of `protocolversion` in getinfo and getnetworkinfo.
+    BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(fast), 270300);
+    BOOST_CHECK_EQUAL(AdvertisedProtocolVersion(Params(CBaseChainParams::MAIN).GetConsensus()), 270200);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

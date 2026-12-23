@@ -81,6 +81,14 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         assert_equal(bitcoind_processes[i].wait(), 0)
         del bitcoind_processes[i]
 
+    def logged(self, i, needle, count=1):
+        """Exactly `count` lines with `needle`. The node writes its log asynchronously: a line can reach the file after
+        the RPC that caused it has answered, so wait for it, then assert the exact number."""
+        self.wait_for(lambda: len(self.log(i, needle)) >= count, '%d log line(s) of node %d with %r' % (count, i, needle))
+        lines = self.log(i, needle)
+        assert_equal(len(lines), count)
+        return lines
+
     def coinbase_out(self, node, height):
         vout = node.getblock(node.getblockhash(height), 2)['tx'][0]['vout']
         assert_equal(len(vout), 1)
@@ -121,7 +129,7 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         assert pq.parse_pqpkh(hex_str_to_bytes(spk['hex'])), spk
         for h in range(STEP2, upto + 1):
             assert_equal(self.coinbase_out(node, h), spk)
-        assert_equal(len(self.log(i, 'this wallet now mines to its new post-quantum address')), 1)
+        self.logged(i, 'this wallet now mines to its new post-quantum address')
         return spk['addresses'][0]
 
     def refused(self, fn, parts, label):
@@ -180,7 +188,7 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         cb.deserialize(BytesIO(hex_str_to_bytes(woke['coinbasetxn']['data'])))
         assert_equal(len(cb.vout), 1)
         assert pq.parse_pqpkh(bytes(cb.vout[0].scriptPubKey)), bytes_to_hex_str(cb.vout[0].scriptPubKey)
-        assert_equal(len(self.log(1, 'this wallet now mines to its new post-quantum address')), 1)
+        self.logged(1, 'this wallet now mines to its new post-quantum address')
         print('    the poll held at tip %d answered at tip %d with a template for %d paying the wallet\'s post-quantum address' % (STEP2 - 2, STEP2 - 1, STEP2))
         node.generate(2)
         assert_equal(self.coinbase_out(node, STEP2)['hex'], bytes_to_hex_str(cb.vout[0].scriptPubKey))
@@ -217,9 +225,8 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         warnings = 0
         for kind, address in (('P2PKH', taddr), ('Sapling', zaddr)):
             node = self.start(3, ['-mineraddress=%s' % address])
-            warned = self.log(3, 'Warning: -mineraddress is not a post-quantum address. From height %d' % STEP2)
-            assert len(warned) == warnings + 1, 'no start-up warning for a %s -mineraddress below step 2' % kind
-            warnings = len(warned)
+            warnings += 1                  # one start-up warning for each -mineraddress below step 2
+            self.logged(3, 'Warning: -mineraddress is not a post-quantum address. From height %d' % STEP2, warnings)
             if node.getblockcount() < STEP2 - 4:
                 node.generate(STEP2 - 4 - node.getblockcount())
             assert_equal(node.getblockcount(), STEP2 - 4)
@@ -351,7 +358,7 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), 0)
         self.stop(node, 6)
         node = self.start(6, ['-mineraddress=%s' % slh, '-gen=1', '-genproclimit=1'])
-        assert_equal(len(self.log(6, 'Warning: -mineraddress is a post-quantum address, which a coinbase pays from height %d' % PQ_H)), 1)
+        self.logged(6, 'Warning: -mineraddress is a post-quantum address, which a coinbase pays from height %d' % PQ_H)
         waiting = 'ZcashMiner: waiting: pq-coinbase-miner-address: the post-quantum -mineraddress is paid from height %d' % PQ_H
         self.wait_for(lambda: len(self.log(6, waiting)) >= 1, 'the built-in miner waits below PQREADY')
         assert_equal(node.getblockcount(), 0)
@@ -361,7 +368,7 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
         connect_nodes(node, 7)
         self.wait_height(node, PQ_H)
         assert_equal(self.coinbase_out(node, PQ_H)['hex'], slh_spk)
-        assert_equal(len(self.log(6, 'ZcashMiner: the mining address is accepted again')), 1)
+        self.logged(6, 'ZcashMiner: the mining address is accepted again')
         assert_equal(self.log(6, 'ZcashMiner runtime error'), [])
         print('    node 7 brought the tip to %d; node 6\'s built-in miner mined block %d to %s' % (PQ_H - 1, PQ_H, slh))
         self.wait_height(peer, PQ_H)
@@ -395,7 +402,7 @@ class PQReadyMiningLiveTest(BitcoinTestFramework):
             scripts.append(bytes(cb.vout[0].scriptPubKey))
         assert pq.parse_pqpkh(scripts[0]), bytes_to_hex_str(scripts[0])
         assert_equal(scripts[0], scripts[1])
-        assert_equal(len(self.log(7, 'this wallet now mines to its new post-quantum address')), 1)
+        self.logged(7, 'this wallet now mines to its new post-quantum address')
         node.generate(1)
         assert_equal(self.coinbase_out(node, STEP2)['hex'], bytes_to_hex_str(scripts[0]))
         print('    both templates pay one new post-quantum address; one log line; block %d pays it' % STEP2)

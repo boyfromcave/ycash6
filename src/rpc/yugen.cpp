@@ -354,6 +354,8 @@ std::string YugenRefusalCode(const std::string& reason)
         {"bad-yugen-bundle-anchor-root", "anchor-window"},
         {"bad-yugen-bundle-expiry", "anchor-window"},
         {"tx-expiring-soon", "anchor-window"},
+        // expired at the next block: a deposit the wallet kept retrying past its expiry is stale, not malformed
+        {"tx-overwinter-expired", "anchor-window"},
         {"bad-yugen-nullifier-spent", "spent"},
         {"bad-yugen-bundle-deposit-missing", "spent"},
         {"bad-txns-inputs-missingorspent", "spent"},
@@ -683,7 +685,8 @@ static void PushYugenTransfer(UniValue& o, const yugen::Transfer& t, const Yugen
     if (t.valueBalance < 0) o.pushKV("amount_zat", -t.valueBalance - (int64_t)t.Fee());
     else if (t.valueBalance > 0) o.pushKV("amount_zat", t.valueBalance);
     else o.pushKV("amount_zat", NullUniValue);
-    o.pushKV("scheme", (t.flags & yugen::SCHEME2) ? "FN-DSA-512" : "SLH-DSA-SHA2-128s");
+    // Scheme 0x01, Falcon-512 (yugen-spec §5.1), the only one enabled: SCHEME2 is reserved and no valid transfer sets it.
+    o.pushKV("scheme", "FN-DSA-512");
     UniValue nfs(UniValue::VARR);
     for (const auto& nf : t.nf) nfs.push_back(HexStr(nf.begin(), nf.end()));
     o.pushKV("nullifiers", nfs);
