@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
+# This header: Copyright (c) 2026 The Ycash developers. The code below it is the Bonsai authors'.
+#
 # The Python verifier of Bonsai (ZPQ-B2SB-160), the test oracle for post-quantum scheme 0x03.
 # Copied from https://github.com/valargroup/bonsai, host/verify.py, tag zpq-blake2-160-v0.4.0
 # (commit 59e93709de8ea62b3c11ec6251fa40c044c924e6), under the Apache License, Version 2.0; the
