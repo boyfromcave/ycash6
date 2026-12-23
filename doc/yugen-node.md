@@ -942,9 +942,9 @@ kogany's `yugen_rpc_decode_vector` check it, rpc `yugen_bundle_vb` the node's fi
 Every transfer, a leaf's (in the object itself) and each bundled one (in `records`), has:
 `fee_class`, `fee_zat` (§2, `LEAFFEE` included), `value_balance_zat`, `amount_zat` (what crosses
 the pool's edge where public: a deposit's credit to the pool, `-value_balance - fee`; a withdrawal's
-payout, `value_balance`; null for a shielded transfer), `scheme` (`"SLH-DSA-SHA2-128s"` or
-`"FN-DSA-512"`, flag `SCHEME2`), `nullifiers` (both, hex as stored, as `gettransferstatus` takes
-them), `anchor_slot`, `anchor_height` (§8.2 at the containing block's height, or at the next
+payout, `value_balance`; null for a shielded transfer), `scheme` (always
+`"FN-DSA-512"`: Yugen accounts sign with Falcon-512; flag `SCHEME2` is reserved and clear),
+`nullifiers` (both, hex as stored, as `gettransferstatus` takes them), `anchor_slot`, `anchor_height` (§8.2 at the containing block's height, or at the next
 block's for a pooled transaction; null from `decoderawtransaction`), `packages`, `memos`.
 
 A leaf: `{"kind": "leaf-transfer" | "leaf-deposit" | "leaf-withdrawal" | "leaf-canary",

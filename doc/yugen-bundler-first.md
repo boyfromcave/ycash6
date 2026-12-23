@@ -271,7 +271,7 @@ explicit table (`YugenRefusalCode`, kogany `refusal_code`); a reason not in it i
 | malformed           | -26   | decode, structure, size, reserved flags, any other reason  | Malformed               |
 | wrong-route         | -26   | LEAFFEE/route mismatch, not a deposit on route deposit     | WrongRoute              |
 | fee-too-low         | -26   | fee below the class or admission rule                      | FeeTooLow               |
-| anchor-window       | -26   | anchor outside the window / expiring soon                  | AnchorWindow            |
+| anchor-window       | -26   | anchor outside the window / expiring or expired            | AnchorWindow            |
 | spent               | -26   | a nullifier spent on chain, or an input missing or spent   | Spent                   |
 | conflict            | -26   | conflicts with the mempool (nullifier or input)            | Conflict                |
 | duplicate           | -27   | the transaction is already in the mempool                  | Conflict                |
