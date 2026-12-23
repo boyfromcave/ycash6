@@ -24,6 +24,7 @@ Regtest with -regtestshieldcoinbase, PQREADY at 5, step 1 at 10, step 2 at 20.
 """
 
 import os
+import time
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
@@ -70,6 +71,17 @@ class PQReadyMiningKeyTest(BitcoinTestFramework):
         with open(os.path.join(self.options.tmpdir, 'node%d' % i, 'regtest', 'debug.log'), encoding='utf-8', errors='replace') as f:
             return [l for l in f if 'this wallet now mines to its new post-quantum address' in l]
 
+    def logged_once(self, i):
+        """The one log line of the mining address. The node writes its log asynchronously: the line can reach the file
+        after the RPC that caused it has answered, so wait for it, then assert that it is the only one."""
+        deadline = time.time() + 120
+        while not self.log_lines(i):
+            assert time.time() < deadline, 'node %d logged no new mining address' % i
+            time.sleep(0.25)
+        lines = self.log_lines(i)
+        assert_equal(len(lines), 1)
+        return lines[0]
+
     def run_node(self, i, prefix):
         node = self.nodes[i]
         print('== node %d (%s)' % (i, prefix))
@@ -86,9 +98,8 @@ class PQReadyMiningKeyTest(BitcoinTestFramework):
         assert_equal(spk['hex'][-4:], {'rqf': '52c2', 'rqs': '51c2'}[prefix])
         for h in (STEP2 + 1, STEP2 + 2):
             assert_equal(self.coinbase_out(node, h), spk)
-        lines = self.log_lines(i)
-        assert_equal(len(lines), 1)
-        assert address in lines[0], lines[0]
+        line = self.logged_once(i)
+        assert address in line, line
         assert_equal(node.validateaddress(address)['ismine'], True)
         print('    blocks %d to %d: %s, made once and logged' % (STEP2, STEP2 + 2, address))
 
