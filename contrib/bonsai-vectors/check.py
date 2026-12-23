@@ -211,9 +211,12 @@ def check_spends(doc):
 def check_addresses(doc):
     for a in doc['invalid_addresses']:
         raw = base58check_decode(a['address'])
-        known = raw is not None and len(raw) == 35 and raw[:3].hex() in VERSIONS.values()
+        known = raw is not None and len(raw) == 35 and raw[:3].hex() == VERSIONS[a['network']]
         assert not known and decode_pq_address(a['address']) is None, a
         assert a['reason'] != 'reserved-yed' or a['address'][:3] in ('ybb', 'ytb', 'yrb')
+        if a['reason'].startswith('network-'):      # a good address, of another network
+            other = a['reason'].split('-')[1]
+            assert other != a['network'] and raw[:3].hex() == VERSIONS[other] and a['address'][:3] == PREFIXES[other]
     return len(doc['invalid_addresses'])
 
 

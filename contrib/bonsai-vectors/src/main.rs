@@ -396,6 +396,16 @@ fn spends(keys: &[Key]) -> Vec<Value> {
         }));
     }
     add(Spend::new(
+        "hash-type-single-no-output",
+        "SIGHASH_SINGLE on input 1 of a transaction with one output: ZIP-243 puts 32 zero bytes for the outputs",
+        key,
+    )
+    .resigned(|s| {
+        middle(s);
+        s.tx.outputs.truncate(1);
+        s.hash_type = 3;
+    }));
+    add(Spend::new(
         "hash-type-undefined",
         "hash type 0x04 without STRICTENC: valid by consensus, as for the other schemes",
         key,
@@ -422,6 +432,14 @@ fn spends(keys: &[Key]) -> Vec<Value> {
     };
     add(Spend::new("count-not-minimal", "the chunk count pushed as 01 10: valid by consensus", key)
         .bent(OK, non_minimal));
+    let scheme_pushed_as_data = |s: &mut Spend| {
+        // 20 <keyHash> 01 03 c2: the same stack element as OP_3, but not a TX_PQPKH.
+        s.spent[0].1.splice(33..34, [1, SCHEME]);
+        assert_eq!(s.spent[0].1.len(), 36);
+        s.script_sig = script_sig(&s.signature(key, CONTEXT), &key.pk);
+    };
+    add(Spend::new("scheme-not-minimal", "the scheme pushed as 01 03 in the output: valid by consensus", key)
+        .bent(OK, scheme_pushed_as_data));
     add(Spend::new(
         "not-executed",
         "a scheme-3 check in a branch that is not taken is not looked at, with or without the flag",
@@ -557,13 +575,22 @@ fn spends(keys: &[Key]) -> Vec<Value> {
             s.flags.push("MINIMALDATA");
         },
     ));
+    add(Spend::new(
+        "scheme-not-minimal-minimaldata",
+        "the scheme pushed as 01 03 in the output, with MINIMALDATA",
+        key,
+    )
+    .bent(MINIMALDATA, |s| {
+        scheme_pushed_as_data(s);
+        s.flags.push("MINIMALDATA");
+    }));
     rows
 }
 
 fn invalid_addresses(key: &Key) -> Vec<Value> {
     let hash = key.key_hash();
     let mut rows = Vec::new();
-    for (network, version, reserved) in NETWORKS {
+    for (i, (network, version, reserved)) in NETWORKS.into_iter().enumerate() {
         let mut add = |reason: &str, address: String| {
             rows.push(json!({"network": network, "reason": reason, "address": address}))
         };
@@ -575,6 +602,9 @@ fn invalid_addresses(key: &Key) -> Vec<Value> {
         add("truncated", base58check(&[&version[..], &hash[..31]].concat()));
         add("extended", base58check(&[&version[..], &hash, &[0]].concat()));
         add("unknown-version", base58check(&[&next[..], &hash].concat()));
+        for (_, (other, version, _)) in NETWORKS.iter().enumerate().filter(|(j, _)| *j != i) {
+            add(&format!("network-{other}"), base58check(&[&version[..], &hash].concat()));
+        }
     }
     rows
 }
