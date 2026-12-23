@@ -179,6 +179,50 @@ class Mutants(unittest.TestCase):
                     print('%s: %d rows, e.g. %s' % (name, len(rows), rows[0]))
 
 
+class Parse(unittest.TestCase):
+    """Tx.parse is strict: a transaction with a byte missing or left over is none."""
+    @staticmethod
+    def wrong(module):
+        """What ``module`` does not refuse with ValueError."""
+        out = []
+
+        def refuse(name, raw):
+            try:
+                module.Tx.parse(raw)
+            except ValueError:
+                return
+            except Exception as e:
+                name += ' (%s)' % type(e).__name__
+            out.append(name)
+        for part in ('spends', 'outputs', 'joinsplits', 'yugen', 'all'):
+            tx, _spent = gen.make_tx([(A, 1), (B, 2)], sh.YUGEN_VERSION_GROUP_ID if part in ('yugen', 'all') else sh.SAPLING_VERSION_GROUP_ID)
+            if part in ('spends', 'outputs', 'all'):
+                gen.add_sapling(tx, part != 'outputs', 0 if part == 'spends' else 2)
+            if part in ('joinsplits', 'all'):
+                gen.add_joinsplit(tx)
+            if part in ('yugen', 'all'):
+                gen.add_yugen(tx)
+            raw = tx.serialize()
+            assert module.Tx.parse(raw).serialize() == raw
+            for size in range(len(raw)):
+                refuse('%s: %d of %d bytes' % (part, size, len(raw)), raw[:size])
+            refuse(part + ': a byte more', raw + b'\0')
+        # the number of inputs in three bytes
+        refuse('a length that is not minimal', raw[:8] + b'\xfd\x02\x00' + raw[9:])
+        for at in (-1, -2, -3):                             # no spends, outputs or joinsplits, but a count of one
+            plain = bytearray(gen.make_tx([(A, 1)])[0].serialize())
+            plain[at] = 1
+            refuse('a count without its description, %d' % at, bytes(plain))
+        return out
+
+    def test_strict(self):
+        self.assertEqual(self.wrong(sh), [])
+
+    def test_mutants(self):
+        for old in ("if len(data) != size:", "if tx.serialize() != raw:"):
+            self.assertTrue(self.wrong(Mutants.load([(old, 'if False:')])), old)
+
+
 class Groups(unittest.TestCase):
     def roles(self, coins, sigs, **attrs):
         tx, spent = gen.make_tx([(s, 1000) for s in coins])
