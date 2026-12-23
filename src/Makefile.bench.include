@@ -22,6 +22,9 @@ bench_bench_bitcoin_SOURCES = \
   bench/lockedpool.cpp \
   bench/perf.cpp \
   bench/perf.h \
+  bench/pq_bonsai.cpp \
+  bench/pq_forms.cpp \
+  bench/pq_shared.cpp \
   bench/prevector_destructor.cpp
 
 bench_bench_bitcoin_CPPFLAGS = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(EVENT_CLFAGS) $(EVENT_PTHREADS_CFLAGS) -I$(builddir)/bench/
