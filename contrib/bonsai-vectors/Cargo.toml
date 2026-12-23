@@ -1,0 +1,19 @@
+[package]
+name = "bonsai-vectors"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+description = "Writes src/test/data/pq_bonsai_vectors.json, the Ycash test vectors of post-quantum scheme 0x03"
+
+[workspace]
+
+[dependencies]
+# Exactly 0.4.0: key and signature lengths do not tell the revisions of the scheme apart.
+zpq-blake2-160 = "=0.4.0"
+blake2b_simd = "1"
+blake2s_simd = "1"
+hex = "0.4"
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
