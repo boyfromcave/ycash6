@@ -20,7 +20,7 @@ addresses in two steps:
 - **Step 2** is a later height. From step 2, every coinbase output that carries value must pay a PQ address. Coinbase
   payouts to legacy transparent addresses and to Sapling addresses end.
 
-A third height, the **Sapling no-deposit height** (`W`, never below step 2), ends deposits into Sapling: from `W`
+A third height, the **Sapling no-deposit height** (`W`, never below step 2; called withdraw-only up to 6.25.0-beta6), ends deposits into Sapling: from `W`
 no transaction may add value to the Sapling pool (`bad-txns-sapling-no-deposit`). For a pool this means miner
 payouts from the pool wallet go to transparent, post-quantum or Yugen addresses from `W`, not to Sapling (`ys1…`)
 addresses; the wallet refuses a payout to a Sapling address by name. Sapling notes the pool already holds can still be

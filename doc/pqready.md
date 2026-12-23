@@ -2,7 +2,7 @@
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
 branch IDs below are proposed values. The fast testnet (testnet-yb-fast) compiles the coinbase rule's step heights, 527,008 and
-535,072, and the Sapling no-deposit height 536,224; no other public network has any of them.
+535,072, and the Sapling no-deposit height (called withdraw-only up to 6.25.0-beta6) 536,224; no other public network has any of them.
 This note covers the slot and the gating split in this node.
 The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change in Yugen's
 scope (no-deposit, at a height of its own) is doc/yugen-node.md, "Sapling no-deposit".

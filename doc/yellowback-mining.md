@@ -362,7 +362,7 @@ getcoinbasetemplatefor "address" {"previousblockhash": "<hex>", "txids": ["<hex>
   uses `z_shieldcoinbase` from its address (ECC or, since beta4, post-quantum) to a Sapling address;
   a post-quantum miner may also `z_sendmany` the exact amount (`doc/yellowback-rpc.md`, "A post-quantum miner shields its coinbase"; for a pool and its
   miners, "A reward paid to a post-quantum address" below). A reward paid to a Sapling address needs
-  neither. From step 2 no coinbase pays Sapling, and from the Sapling no-deposit height (`W`, set by a
+  neither. From step 2 no coinbase pays Sapling, and from the Sapling no-deposit height (called withdraw-only up to 6.25.0-beta6; `W`, set by a
   release, never below step 2) no transaction adds value to Sapling: a pool pays its miners at transparent,
   post-quantum or Yugen addresses then, and a reward is not shielded into Sapling (it needs no shielding from
   step 2). Upgrade before `W` (doc/yugen-node.md, "Sapling no-deposit").

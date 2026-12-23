@@ -1746,7 +1746,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     // coin can only be spent into Sapling, so closing Sapling earlier would strand it), and it is not
     // below the Yugen height (below it Sapling is the only shielded destination; decided by the Yellowback
     // lead architect on 2026-12-13, W = Y and W = B allowed: workspace
-    // docs/plans/pqready/decision-sapling-no-deposit-2026-12-13.md). Yugen requires Vault, Vault PQREADY,
+    // docs/plans/pqready/, the decision record of that day). Yugen requires Vault, Vault PQREADY,
     // PQREADY Sapling (above), so Sapling is active wherever this height is.
     {
         const bool fRegtest = chainparams.NetworkIDString() == "regtest";
@@ -2627,7 +2627,8 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
                     const int ndNow = chainparams.GetConsensus().nSaplingNoDepositHeight;
                     int ndStored = never;
-                    const bool recorded = pblocktree->ReadSaplingNoDepositHeight(ndStored);
+                    bool fromOldKey = false;
+                    const bool recorded = pblocktree->ReadSaplingNoDepositHeight(ndStored, fromOldKey);
                     if (ndStored != ndNow && !fReindex) {
                         int tipHeight;
                         {
@@ -2650,8 +2651,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                             break;
                         }
                     }
-                    // Written when it differs; a datadir with no record on a network with no height gets none.
-                    if (ndStored != ndNow && !pblocktree->WriteSaplingNoDepositHeight(ndNow)) {
+                    // Written when it differs, or when it was read from the key of releases up to 6.25.0-beta6; a datadir
+                    // with no record on a network with no height gets none.
+                    if ((ndStored != ndNow || fromOldKey) && !pblocktree->WriteSaplingNoDepositHeight(ndNow)) {
                         strLoadError = _("Error writing the Sapling no-deposit height to the block database");
                         break;
                     }

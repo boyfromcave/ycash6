@@ -4,10 +4,22 @@ release-notes at release time)
 Notable changes
 ===============
 
+Next release (beta7), changes since 6.25.0-beta6
+------------------------------------------------
+
+- **"Sapling withdraw-only" is now called "Sapling no-deposit".** Only names change: no height, verdict, score or
+  branch ID does. `getblockchaininfo` has `saplingNoDeposit` in place of `saplingWithdrawOnly` (the same `height` and
+  `nextblock`), the reject reason is `bad-txns-sapling-no-deposit` in place of `bad-txns-sapling-withdraw-only`, and
+  the regtest option is `-saplingnodepositheight` in place of `-saplingwithdrawonlyheight`. The old names are not kept:
+  a program that reads the field or the reason must know the new one, and the old option is ignored. Log lines and
+  refusal texts say "Sapling no-deposit". A data directory of 6.25.0-beta6 opens without `-reindex`, and
+  6.25.0-beta6 opens it again afterwards. A data directory (or a snapshot) first made by this release whose chain has
+  reached the height is refused by 6.25.0-beta6.
+
 Next release (PQREADY), changes since 6.24.1-beta6
 -------------------------------------------------
 
-- **Sapling no-deposit from its own height.** From a height `W` set by a release, value may leave the Sapling
+- **Sapling no-deposit from its own height** (called withdraw-only up to 6.25.0-beta6). From a height `W` set by a release, value may leave the Sapling
   pool and may not enter it: a transaction whose Sapling value balance is negative is invalid
   (`bad-txns-sapling-no-deposit`). Sapling notes keep working: they can be sent to transparent, post-quantum,
   Yugen or other Sapling addresses, with Sapling change. What ends at `W`: sends from transparent or

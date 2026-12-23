@@ -9,6 +9,7 @@
 #include "chainparamsbase.h"
 #include "consensus/upgrades.h"
 #include "test/test_bitcoin.h"
+#include "txdb.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -74,6 +75,44 @@ BOOST_AUTO_TEST_CASE(sapling_no_deposit_above_every_checkpoint)
             net.first << ": highest checkpoint " << cps.rbegin()->first << " is not below W " << w);
     }
     BOOST_CHECK_GE(withW, 1);   // the fast testnet
+}
+
+// The block tree's record of W (txdb.cpp; the changed-height guard of init.cpp). Releases up to 6.25.0-beta6 wrote
+// it under OLD_KEY. It is read where the current key is absent, reported so that the caller writes the current
+// one, and never changed: such a release still finds its own record.
+BOOST_AUTO_TEST_CASE(sapling_no_deposit_height_record_old_key)
+{
+    const auto OLD_KEY = std::make_pair('F', std::string("saplingwithdrawonlyheight"));
+    CBlockTreeDB db(1 << 20, true);
+    int height = 7, old = 0;
+    bool fromOldKey = true;
+    // Neither key: no record, `height` untouched.
+    BOOST_CHECK(!db.ReadSaplingNoDepositHeight(height, fromOldKey));
+    BOOST_CHECK(!fromOldKey);
+    BOOST_CHECK_EQUAL(height, 7);
+
+    // The old key only.
+    BOOST_REQUIRE(db.Write(OLD_KEY, 536224));
+    BOOST_CHECK(db.ReadSaplingNoDepositHeight(height, fromOldKey));
+    BOOST_CHECK(fromOldKey);
+    BOOST_CHECK_EQUAL(height, 536224);
+
+    // The current key is written beside it, and is the one read from then on, whatever the old one says.
+    for (int now : {536224, 600000}) {
+        BOOST_REQUIRE(db.WriteSaplingNoDepositHeight(now));
+        BOOST_CHECK(db.ReadSaplingNoDepositHeight(height, fromOldKey));
+        BOOST_CHECK(!fromOldKey);
+        BOOST_CHECK_EQUAL(height, now);
+        BOOST_CHECK(db.Read(OLD_KEY, old));
+        BOOST_CHECK_EQUAL(old, 536224);
+    }
+
+    // The current key only (a directory first made by this release): the old one is not written.
+    CBlockTreeDB fresh(1 << 20, true);
+    BOOST_REQUIRE(fresh.WriteSaplingNoDepositHeight(536224));
+    BOOST_CHECK(fresh.ReadSaplingNoDepositHeight(height, fromOldKey));
+    BOOST_CHECK(!fromOldKey);
+    BOOST_CHECK(!fresh.Exists(OLD_KEY));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

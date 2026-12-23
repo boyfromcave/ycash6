@@ -1245,6 +1245,9 @@ height (spec §5.6) and a counter whose dummy nullifier the node reports mined o
 
 ## Sapling no-deposit (PQREADY plan PQ-D8, PQ-D13, N-6)
 
+(The rule was called withdraw-only up to 6.25.0-beta6; only the name and the names made from it
+changed, no height and no verdict.)
+
 From a height of its own, `nSaplingNoDepositHeight`, value may leave the Sapling pool and may not
 enter it. The rule belongs to YUGEN's scope (PQ-D8) but is no upgrade: a height, with no branch ID and
 no epoch, like the two steps of the PQREADY coinbase rule (doc/pqready.md). It is unset on every
@@ -1341,7 +1344,8 @@ the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at
   (`src/main.cpp`).
 - Start-up (`src/init.cpp`): rule 5; regtest sets the height with `-saplingnodepositheight=<h>`
   (refused on other networks). The block tree records the height the chain was validated under
-  (`saplingnodepositheight`, beside the coinbase heights' record): where it differs and the chain
+  (`saplingnodepositheight`, beside the coinbase heights' record; where that key is absent, the key of
+  releases up to 6.25.0-beta6 is read, the new one is written, and the old one stays as it is): where it differs and the chain
   holds a block at or above the smaller of the old and new heights, or there is no record and the chain
   reaches the height, the node refuses to start and names `-reindex`. Not a consensus rule.
 - Mempool: `CTxMemPool::removeSaplingDeposits` (`src/txmempool.cpp`), called from `ConnectTip` at the
@@ -1382,7 +1386,8 @@ the rule directly (the vectors' schedule sets `W` alone, which rule 5 refuses at
 - `-migration` (Sprout to Sapling): makes and sends no batch whose block is at or above `W`, logged once;
   Sprout funds leave with `z_sendmany` to a transparent or post-quantum address.
 - Tests: `src/gtest/test_sapling_no_deposit.cpp` (rules 1 to 3, the sign's boundary, the mempool removal
-  with a descendant, and the shared vectors), `qa/rpc-tests/sapling_no_deposit.py` (before, at and after
+  with a descendant, and the shared vectors), `src/test/sapling_no_deposit_params_tests.cpp` (the compiled heights and the record's
+  two keys), `qa/rpc-tests/sapling_no_deposit.py` (before, at and after
   `W`, the boundary in both mempools, the wallet refusals including a unified address, the Yugen account and
   a post-quantum coinbase, a real Sapling change note, the stranding test with step 2, a reorg across `W`,
   and three bundled deposits into Yugen after `W`: from the Sapling withdrawal's transparent coin, from a
