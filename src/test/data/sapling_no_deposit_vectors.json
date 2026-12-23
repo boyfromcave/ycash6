@@ -1,8 +1,8 @@
 {
-  "format": "ycash-sapling-withdraw-only-vectors-1",
-  "about": "Sapling withdraw-only (doc/yugen-node.md, cross-line contract rule 1): each case is a raw v4 Sapling transaction, its valueBalanceSapling field as serialized (zatoshi; spends minus outputs), and the rule's verdict at heights withdrawOnlyHeight-1, withdrawOnlyHeight and withdrawOnlyHeight+1, the same in a block and in the mempool. The verdict is this rule's alone: the inputs are not real coins and the Sapling anchors are test trees, so only a contextual transaction check (ycashd ContextualCheckTransaction) applies. With no withdraw-only height every case is valid at every height. Proofs and signatures are made under consensusBranchId at those heights. Schedule assumed: regtest with Overwinter and Sapling active and no later upgrade at heights 19 to 21 (consensusBranchId 76b809bb, the Sapling epoch), and the withdraw-only height set alone, with no step 2 or Yugen height. Cross-line contract rule 5 refuses that schedule at start-up, so a replay calls the rule directly (a contextual check at the given height) rather than starting a node with it.",
+  "format": "ycash-sapling-no-deposit-vectors-1",
+  "about": "Sapling no-deposit (doc/yugen-node.md, cross-line contract rule 1): each case is a raw v4 Sapling transaction, its valueBalanceSapling field as serialized (zatoshi; spends minus outputs), and the rule's verdict at heights noDepositHeight-1, noDepositHeight and noDepositHeight+1, the same in a block and in the mempool. The verdict is this rule's alone: the inputs are not real coins and the Sapling anchors are test trees, so only a contextual transaction check (ycashd ContextualCheckTransaction) applies. With no no-deposit height every case is valid at every height. Proofs and signatures are made under consensusBranchId at those heights. Schedule assumed: regtest with Overwinter and Sapling active and no later upgrade at heights 19 to 21 (consensusBranchId 76b809bb, the Sapling epoch), and the no-deposit height set alone, with no step 2 or Yugen height. Cross-line contract rule 5 refuses that schedule at start-up, so a replay calls the rule directly (a contextual check at the given height) rather than starting a node with it.",
   "network": "regtest",
-  "withdrawOnlyHeight": 20,
+  "noDepositHeight": 20,
   "consensusBranchId": "76b809bb",
   "cases": [
     {
@@ -20,12 +20,12 @@
         {
           "height": 20,
           "valid": false,
-          "reason": "bad-txns-sapling-withdraw-only"
+          "reason": "bad-txns-sapling-no-deposit"
         },
         {
           "height": 21,
           "valid": false,
-          "reason": "bad-txns-sapling-withdraw-only"
+          "reason": "bad-txns-sapling-no-deposit"
         }
       ]
     },
@@ -44,12 +44,12 @@
         {
           "height": 20,
           "valid": false,
-          "reason": "bad-txns-sapling-withdraw-only"
+          "reason": "bad-txns-sapling-no-deposit"
         },
         {
           "height": 21,
           "valid": false,
-          "reason": "bad-txns-sapling-withdraw-only"
+          "reason": "bad-txns-sapling-no-deposit"
         }
       ]
     },

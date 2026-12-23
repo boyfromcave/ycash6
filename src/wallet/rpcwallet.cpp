@@ -7447,7 +7447,7 @@ private:
         p.push_back(0);
         p.push_back(ValueFromAmount(YUGEN_SAPLING_HOP_FEE));
         p.push_back("AllowRevealedSenders");
-        // The call may refuse the Sapling leg (Sapling withdraw-only, when the boundary passed while the withdrawal
+        // The call may refuse the Sapling leg (Sapling no-deposit, when the boundary passed while the withdrawal
         // waited for its bundle; doc/yugen-node.md): the withdrawal is done either way, so say where the coins are.
         std::string opid;
         try {
@@ -7544,9 +7544,9 @@ static UniValue YugenAccountSendMany(const UniValue& params)
         LOCK(cs_main);
         if (!Params().GetConsensus().NetworkUpgradeActive(chainActive.Height() + 1, Consensus::UPGRADE_YUGEN))
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Yugen is not active for the next block");
-        // Sapling withdraw-only (doc/yugen-node.md): the Sapling leg of Yugen -> Sapling adds value to Sapling.
-        if (k == AsyncRPCOperation_yugenaccount::TO_SAPLING && IsSaplingWithdrawOnlyActive(Params().GetConsensus(), chainActive.Height() + 1))
-            throw JSONRPCError(RPC_INVALID_PARAMETER, SaplingWithdrawOnlyMessage(Params().GetConsensus(), amount));
+        // Sapling no-deposit (doc/yugen-node.md): the Sapling leg of Yugen -> Sapling adds value to Sapling.
+        if (k == AsyncRPCOperation_yugenaccount::TO_SAPLING && IsSaplingNoDepositActive(Params().GetConsensus(), chainActive.Height() + 1))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, SaplingNoDepositMessage(Params().GetConsensus(), amount));
     }
     UniValue ctx(UniValue::VOBJ);
     ctx.pushKV("fromaddress", params[0]);
@@ -7763,10 +7763,10 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
         }
     }
 
-    // Sapling withdraw-only (doc/yugen-node.md): a from address that holds no Sapling notes (ANY_TADDR, a
+    // Sapling no-deposit (doc/yugen-node.md): a from address that holds no Sapling notes (ANY_TADDR, a
     // transparent or post-quantum address) can only add value to Sapling by paying a Sapling address. Refused
     // here; a send from a Sapling address is checked on its selected notes before any proof (ApproveAndBuild).
-    if (IsSaplingWithdrawOnlyActive(chainparams.GetConsensus(), nextBlockHeight)) {
+    if (IsSaplingNoDepositActive(chainparams.GetConsensus(), nextBlockHeight)) {
         const bool senderHasNoSapling = !sender.has_value() || examine(sender.value(), match {
             [](const CKeyID&) { return true; },
             [](const CScriptID&) { return true; },
@@ -7778,7 +7778,7 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
                 toSapling += r.GetAmount();
         }
         if (senderHasNoSapling && toSapling > 0) {
-            throw JSONRPCError(RPC_INVALID_PARAMETER, SaplingWithdrawOnlyMessage(chainparams.GetConsensus(), toSapling));
+            throw JSONRPCError(RPC_INVALID_PARAMETER, SaplingNoDepositMessage(chainparams.GetConsensus(), toSapling));
         }
     }
 
@@ -8132,8 +8132,8 @@ static UniValue ShieldPQCoinbase(
             ThrowInputSelectionError(err, selector, strategy);
         })
         .value();
-    // Sapling withdraw-only: shielding into Sapling adds value to it (doc/yugen-node.md).
-    if (auto refusal = effects.SaplingWithdrawOnlyRefusal(Params().GetConsensus(), chainActive.Height() + 1)) {
+    // Sapling no-deposit: shielding into Sapling adds value to it (doc/yugen-node.md).
+    if (auto refusal = effects.SaplingNoDepositRefusal(Params().GetConsensus(), chainActive.Height() + 1)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, refusal.value());
     }
     auto merge = new AsyncRPCOperation_mergetoaddress(*pwalletMain, strategy, effects, contextInfo);
@@ -8286,15 +8286,15 @@ UniValue z_shieldcoinbase(const UniValue& params, bool fHelp)
     if (!destaddress.has_value()) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, unknown address format: ") + destStr);
     }
-    // Sapling withdraw-only (doc/yugen-node.md): shielding transparent coinbase into Sapling adds its value to
+    // Sapling no-deposit (doc/yugen-node.md): shielding transparent coinbase into Sapling adds its value to
     // the pool. From step 2, which is never above this height, coinbase needs no shielding (doc/pqready.md).
-    if (IsSaplingWithdrawOnlyActive(consensus, nextBlockHeight) &&
+    if (IsSaplingNoDepositActive(consensus, nextBlockHeight) &&
         std::holds_alternative<libzcash::SaplingPaymentAddress>(destaddress.value())) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
-            "Sapling withdraw-only: from height %d no transaction may add value to the Sapling pool, so coinbase is not "
-            "shielded into Sapling (bad-txns-sapling-withdraw-only). Coinbase needs no shielding from that height: spend it "
+            "Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, so coinbase is not "
+            "shielded into Sapling (bad-txns-sapling-no-deposit). Coinbase needs no shielding from that height: spend it "
             "with z_sendmany or sendtoaddress.",
-            consensus.nSaplingWithdrawOnlyHeight));
+            consensus.nSaplingNoDepositHeight));
     }
 
     std::optional<CAmount> nFee;
@@ -8930,8 +8930,8 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
             ThrowInputSelectionError(err, ztxoSelector.value(), strategy);
         })
         .value();
-    // Sapling withdraw-only: a merge into Sapling of more than the Sapling notes it spends (doc/yugen-node.md).
-    if (auto refusal = effects.SaplingWithdrawOnlyRefusal(Params().GetConsensus(), chainActive.Height() + 1)) {
+    // Sapling no-deposit: a merge into Sapling of more than the Sapling notes it spends (doc/yugen-node.md).
+    if (auto refusal = effects.SaplingNoDepositRefusal(Params().GetConsensus(), chainActive.Height() + 1)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, refusal.value());
     }
 

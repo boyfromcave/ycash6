@@ -2,13 +2,13 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-// Sapling withdraw-only (doc/yugen-node.md, "Sapling withdraw-only"; PQREADY plan PQ-D8, PQ-D13):
+// Sapling no-deposit (doc/yugen-node.md, "Sapling no-deposit"; PQREADY plan PQ-D8, PQ-D13):
 // one vector per numbered rule of the cross-line contract, and the shared boundary vectors
-// src/test/data/sapling_withdraw_only_vectors.json (raw transactions, heights and verdicts that kogany
+// src/test/data/sapling_no_deposit_vectors.json (raw transactions, heights and verdicts that kogany
 // checks byte-identical and replays). To write that file again (it changes only with the rule; the
 // proofs are randomised, so every run gives new bytes):
-//   SAPLING_WITHDRAW_ONLY_VECTORS_WRITE=src/test/data/sapling_withdraw_only_vectors.json \
-//     src/ycash-gtest --gtest_filter=SaplingWithdrawOnly.WriteSharedVectors
+//   SAPLING_NO_DEPOSIT_VECTORS_WRITE=src/test/data/sapling_no_deposit_vectors.json \
+//     src/ycash-gtest --gtest_filter=SaplingNoDeposit.WriteSharedVectors
 
 #include "chainparams.h"
 #include "consensus/params.h"
@@ -16,7 +16,7 @@
 #include "consensus/validation.h"
 #include "core_io.h"
 #include "main.h"
-#include "test/data/sapling_withdraw_only_vectors.json.h"
+#include "test/data/sapling_no_deposit_vectors.json.h"
 #include "transaction_builder.h"
 #include "txmempool.h"
 #include "gtest/utils.h"
@@ -30,9 +30,9 @@
 
 namespace {
 
-const int W = 20;   // the withdraw-only height of these vectors
+const int W = 20;   // the no-deposit height of these vectors
 
-struct WithdrawOnlyTxs {
+struct NoDepositTxs {
     CTransaction deposit;      // transparent -> Sapling: value balance negative
     CTransaction withdraw;     // Sapling -> transparent, Sapling change: value balance positive
     CTransaction transfer;     // Sapling -> Sapling, Sapling change: value balance = fee
@@ -42,7 +42,7 @@ struct WithdrawOnlyTxs {
     CTransaction vbPlusOne;    // Sapling 40000 + transparent 9999 -> Sapling 39999, fee 10000: value balance +1
 };
 
-WithdrawOnlyTxs BuildTxs()
+NoDepositTxs BuildTxs()
 {
     CBasicKeyStore keystore;
     CKey tsk = AddTestCKeyToKeyStore(keystore);
@@ -53,7 +53,7 @@ WithdrawOnlyTxs BuildTxs()
     auto pa = extfvk.DefaultAddress();
     auto ovk = extfvk.fvk.ovk;
 
-    WithdrawOnlyTxs r;
+    NoDepositTxs r;
     {
         auto b = TransactionBuilder(Params(), W - 1, std::nullopt, SaplingMerkleTree::empty_root(), &keystore);
         b.AddTransparentInput(COutPoint(uint256S("1234"), 0), tscript, 50000);
@@ -103,14 +103,14 @@ WithdrawOnlyTxs BuildTxs()
     return r;
 }
 
-class SaplingWithdrawOnly : public ::testing::Test {
+class SaplingNoDeposit : public ::testing::Test {
 protected:
     void SetUp() override {
         LoadProofParameters();
         RegtestActivateSapling();
     }
     void TearDown() override {
-        UpdateRegtestSaplingWithdrawOnlyHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+        UpdateRegtestSaplingNoDepositHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
         RegtestDeactivateSapling();
     }
 };
@@ -123,23 +123,23 @@ bool Check(const CTransaction& tx, int height, bool isMined, CValidationState& s
 } // namespace
 
 // Rule 1 and 2: from W a transaction with a negative Sapling value balance is invalid, with
-// bad-txns-sapling-withdraw-only; DoS 100 in a block. In the mempool the refusal scores no peer
+// bad-txns-sapling-no-deposit; DoS 100 in a block. In the mempool the refusal scores no peer
 // (DoS 0) at any height from W: a peer a block behind W relays a deposit honestly.
-TEST_F(SaplingWithdrawOnly, DepositRefusedFromTheHeight)
+TEST_F(SaplingNoDeposit, DepositRefusedFromTheHeight)
 {
     auto txs = BuildTxs();
     ASSERT_LT(txs.deposit.GetValueBalanceSapling(), 0);
-    UpdateRegtestSaplingWithdrawOnlyHeight(W);
+    UpdateRegtestSaplingNoDepositHeight(W);
 
     for (int h : {W, W + 1, W + 15}) {
         CValidationState mined, pool;
         EXPECT_FALSE(Check(txs.deposit, h, true, mined)) << h;
-        EXPECT_EQ(mined.GetRejectReason(), "bad-txns-sapling-withdraw-only");
+        EXPECT_EQ(mined.GetRejectReason(), "bad-txns-sapling-no-deposit");
         int dos = 0;
         EXPECT_TRUE(mined.IsInvalid(dos));
         EXPECT_EQ(dos, 100);
         EXPECT_FALSE(Check(txs.deposit, h, false, pool)) << h;
-        EXPECT_EQ(pool.GetRejectReason(), "bad-txns-sapling-withdraw-only");
+        EXPECT_EQ(pool.GetRejectReason(), "bad-txns-sapling-no-deposit");
         dos = -1;
         EXPECT_TRUE(pool.IsInvalid(dos));
         EXPECT_EQ(dos, 0);
@@ -147,34 +147,34 @@ TEST_F(SaplingWithdrawOnly, DepositRefusedFromTheHeight)
 }
 
 // Rule 3: below W (and with no height at all) a deposit is valid as before.
-TEST_F(SaplingWithdrawOnly, DepositValidBelowTheHeightOrWithoutOne)
+TEST_F(SaplingNoDeposit, DepositValidBelowTheHeightOrWithoutOne)
 {
     auto txs = BuildTxs();
     for (int h : {1, W - 1}) {
         CValidationState s;
         EXPECT_TRUE(Check(txs.deposit, h, true, s)) << s.GetRejectReason();
     }
-    UpdateRegtestSaplingWithdrawOnlyHeight(W);
+    UpdateRegtestSaplingNoDepositHeight(W);
     for (int h : {1, W - 1}) {
         CValidationState s;
         EXPECT_TRUE(Check(txs.deposit, h, true, s)) << s.GetRejectReason();
     }
-    UpdateRegtestSaplingWithdrawOnlyHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateRegtestSaplingNoDepositHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     CValidationState s;
     EXPECT_TRUE(Check(txs.deposit, W + 1, true, s)) << s.GetRejectReason();
-    EXPECT_FALSE(IsSaplingWithdrawOnlyActive(Params().GetConsensus(), 1000000));
+    EXPECT_FALSE(IsSaplingNoDepositActive(Params().GetConsensus(), 1000000));
 }
 
 // Rule 4: Sapling spends with Sapling outputs the spends cover (change, a Sapling-to-Sapling
 // payment), and transactions with no Sapling part, stay valid from W.
-TEST_F(SaplingWithdrawOnly, WithdrawalsTransfersAndTransparentValid)
+TEST_F(SaplingNoDeposit, WithdrawalsTransfersAndTransparentValid)
 {
     auto txs = BuildTxs();
     ASSERT_GT(txs.withdraw.GetValueBalanceSapling(), 0);
     ASSERT_GT(txs.withdraw.GetSaplingOutputsCount(), 0);   // Sapling change
     ASSERT_GE(txs.transfer.GetValueBalanceSapling(), 0);
     ASSERT_EQ(txs.transparent.GetValueBalanceSapling(), 0);
-    UpdateRegtestSaplingWithdrawOnlyHeight(W);
+    UpdateRegtestSaplingNoDepositHeight(W);
     for (const CTransaction* tx : {&txs.withdraw, &txs.transfer, &txs.transparent}) {
         for (int h : {W - 1, W, W + 1}) {
             for (bool isMined : {true, false}) {
@@ -186,19 +186,19 @@ TEST_F(SaplingWithdrawOnly, WithdrawalsTransfersAndTransparentValid)
 }
 
 // The height predicate.
-TEST_F(SaplingWithdrawOnly, Predicate)
+TEST_F(SaplingNoDeposit, Predicate)
 {
     const auto& c = Params().GetConsensus();
-    EXPECT_FALSE(IsSaplingWithdrawOnlyActive(c, 0));
-    UpdateRegtestSaplingWithdrawOnlyHeight(W);
-    EXPECT_FALSE(IsSaplingWithdrawOnlyActive(Params().GetConsensus(), W - 1));
-    EXPECT_TRUE(IsSaplingWithdrawOnlyActive(Params().GetConsensus(), W));
-    EXPECT_TRUE(IsSaplingWithdrawOnlyActive(Params().GetConsensus(), W + 1));
+    EXPECT_FALSE(IsSaplingNoDepositActive(c, 0));
+    UpdateRegtestSaplingNoDepositHeight(W);
+    EXPECT_FALSE(IsSaplingNoDepositActive(Params().GetConsensus(), W - 1));
+    EXPECT_TRUE(IsSaplingNoDepositActive(Params().GetConsensus(), W));
+    EXPECT_TRUE(IsSaplingNoDepositActive(Params().GetConsensus(), W + 1));
 }
 
 // Rule 6 (mempool): removeSaplingDeposits takes out exactly the transactions with a negative
 // Sapling value balance (the boundary call in ConnectTip; removeForReorg calls it from W).
-TEST_F(SaplingWithdrawOnly, MempoolRemovesDepositsOnly)
+TEST_F(SaplingNoDeposit, MempoolRemovesDepositsOnly)
 {
     auto txs = BuildTxs();
     const uint32_t branch = CurrentEpochBranchId(W, Params().GetConsensus());
@@ -216,27 +216,27 @@ TEST_F(SaplingWithdrawOnly, MempoolRemovesDepositsOnly)
 }
 
 // Rule 1 at the sign's boundary: vb = 0 with Sapling outputs is valid, vb = -1 is not, vb = +1 is.
-TEST_F(SaplingWithdrawOnly, SignBoundary)
+TEST_F(SaplingNoDeposit, SignBoundary)
 {
     auto txs = BuildTxs();
     ASSERT_EQ(txs.vbZero.GetValueBalanceSapling(), 0);
     ASSERT_GT(txs.vbZero.GetSaplingOutputsCount(), 0u);
     ASSERT_EQ(txs.vbMinusOne.GetValueBalanceSapling(), -1);
     ASSERT_EQ(txs.vbPlusOne.GetValueBalanceSapling(), 1);
-    UpdateRegtestSaplingWithdrawOnlyHeight(W);
+    UpdateRegtestSaplingNoDepositHeight(W);
     for (bool isMined : {true, false}) {
         for (int h : {W - 1, W, W + 1}) {
             CValidationState z, m, p;
             EXPECT_TRUE(Check(txs.vbZero, h, isMined, z)) << h << " " << z.GetRejectReason();
             EXPECT_TRUE(Check(txs.vbPlusOne, h, isMined, p)) << h << " " << p.GetRejectReason();
             EXPECT_EQ(Check(txs.vbMinusOne, h, isMined, m), h < W) << h;
-            if (h >= W) EXPECT_EQ(m.GetRejectReason(), "bad-txns-sapling-withdraw-only");
+            if (h >= W) EXPECT_EQ(m.GetRejectReason(), "bad-txns-sapling-no-deposit");
         }
     }
 }
 
 // Rule 6 (mempool): a deposit's descendant goes with it; an unrelated transaction stays.
-TEST_F(SaplingWithdrawOnly, MempoolRemovesADepositWithItsChild)
+TEST_F(SaplingNoDeposit, MempoolRemovesADepositWithItsChild)
 {
     auto txs = BuildTxs();
     const uint32_t branch = CurrentEpochBranchId(W, Params().GetConsensus());
@@ -278,7 +278,7 @@ UniValue VectorCase(const char* name, const CTransaction& tx, const char* note)
         const bool valid = !(h >= W && tx.GetValueBalanceSapling() < 0);
         k.pushKV("height", h);
         k.pushKV("valid", valid);
-        if (!valid) k.pushKV("reason", "bad-txns-sapling-withdraw-only");
+        if (!valid) k.pushKV("reason", "bad-txns-sapling-no-deposit");
         checks.push_back(k);
     }
     c.pushKV("checks", checks);
@@ -287,29 +287,29 @@ UniValue VectorCase(const char* name, const CTransaction& tx, const char* note)
 
 } // namespace
 
-// Writes src/test/data/sapling_withdraw_only_vectors.json (see the head of this file); does nothing unless
-// SAPLING_WITHDRAW_ONLY_VECTORS_WRITE names the file.
-TEST_F(SaplingWithdrawOnly, WriteSharedVectors)
+// Writes src/test/data/sapling_no_deposit_vectors.json (see the head of this file); does nothing unless
+// SAPLING_NO_DEPOSIT_VECTORS_WRITE names the file.
+TEST_F(SaplingNoDeposit, WriteSharedVectors)
 {
-    const char* path = std::getenv("SAPLING_WITHDRAW_ONLY_VECTORS_WRITE");
+    const char* path = std::getenv("SAPLING_NO_DEPOSIT_VECTORS_WRITE");
     if (path == nullptr) return;
     auto txs = BuildTxs();
     UniValue doc(UniValue::VOBJ);
-    doc.pushKV("format", "ycash-sapling-withdraw-only-vectors-1");
+    doc.pushKV("format", "ycash-sapling-no-deposit-vectors-1");
     doc.pushKV("about",
-        "Sapling withdraw-only (doc/yugen-node.md, cross-line contract rule 1): each case is a raw v4 Sapling "
+        "Sapling no-deposit (doc/yugen-node.md, cross-line contract rule 1): each case is a raw v4 Sapling "
         "transaction, its valueBalanceSapling field as serialized (zatoshi; spends minus outputs), and the rule's "
-        "verdict at heights withdrawOnlyHeight-1, withdrawOnlyHeight and withdrawOnlyHeight+1, the same in a block "
+        "verdict at heights noDepositHeight-1, noDepositHeight and noDepositHeight+1, the same in a block "
         "and in the mempool. The verdict is this rule's alone: the inputs are not real coins and the Sapling "
         "anchors are test trees, so only a contextual transaction check (ycashd ContextualCheckTransaction) "
-        "applies. With no withdraw-only height every case is valid at every height. Proofs and signatures are "
+        "applies. With no no-deposit height every case is valid at every height. Proofs and signatures are "
         "made under consensusBranchId at those heights. Schedule assumed: regtest with Overwinter and Sapling active "
         "and no later upgrade at heights 19 to 21 (consensusBranchId 76b809bb, the Sapling epoch), and the "
-        "withdraw-only height set alone, with no step 2 or Yugen height. Cross-line contract rule 5 refuses that "
+        "no-deposit height set alone, with no step 2 or Yugen height. Cross-line contract rule 5 refuses that "
         "schedule at start-up, so a replay calls the rule directly (a contextual check at the given height) rather "
         "than starting a node with it.");
     doc.pushKV("network", "regtest");
-    doc.pushKV("withdrawOnlyHeight", W);
+    doc.pushKV("noDepositHeight", W);
     doc.pushKV("consensusBranchId", strprintf("%08x", CurrentEpochBranchId(W, Params().GetConsensus())));
     UniValue cases(UniValue::VARR);
     cases.push_back(VectorCase("deposit", txs.deposit, "transparent 50000 -> Sapling 40000, fee 10000"));
@@ -328,15 +328,15 @@ TEST_F(SaplingWithdrawOnly, WriteSharedVectors)
 // The shared vectors: every case decodes, its value balance and Sapling counts are as recorded, and
 // ContextualCheckTransaction gives the recorded verdict at each height, in a block and in the mempool;
 // with no height every case is valid.
-TEST_F(SaplingWithdrawOnly, SharedVectors)
+TEST_F(SaplingNoDeposit, SharedVectors)
 {
     UniValue doc;
-    ASSERT_TRUE(doc.read(std::string(json_tests::sapling_withdraw_only_vectors,
-                                     json_tests::sapling_withdraw_only_vectors + sizeof(json_tests::sapling_withdraw_only_vectors))));
+    ASSERT_TRUE(doc.read(std::string(json_tests::sapling_no_deposit_vectors,
+                                     json_tests::sapling_no_deposit_vectors + sizeof(json_tests::sapling_no_deposit_vectors))));
     ASSERT_TRUE(doc.isObject());
-    ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-withdraw-only-vectors-1");
+    ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-no-deposit-vectors-1");
     ASSERT_EQ(doc["network"].get_str(), "regtest");
-    const int w = doc["withdrawOnlyHeight"].get_int();
+    const int w = doc["noDepositHeight"].get_int();
     ASSERT_EQ(w, W);
     ASSERT_EQ(doc["consensusBranchId"].get_str(), strprintf("%08x", CurrentEpochBranchId(W, Params().GetConsensus())));
     const UniValue& cases = doc["cases"];
@@ -357,7 +357,7 @@ TEST_F(SaplingWithdrawOnly, SharedVectors)
         sawPositive |= vb > 0;
         const UniValue& checks = c["checks"];
         ASSERT_EQ(checks.size(), 3u) << name;
-        UpdateRegtestSaplingWithdrawOnlyHeight(w);
+        UpdateRegtestSaplingNoDepositHeight(w);
         for (size_t k = 0; k < checks.size(); k++) {
             const int h = checks[k]["height"].get_int();
             const bool valid = checks[k]["valid"].get_bool();
@@ -368,7 +368,7 @@ TEST_F(SaplingWithdrawOnly, SharedVectors)
                 if (!valid) EXPECT_EQ(s.GetRejectReason(), checks[k]["reason"].get_str()) << name << " " << h;
             }
         }
-        UpdateRegtestSaplingWithdrawOnlyHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+        UpdateRegtestSaplingNoDepositHeight(Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
         for (int h : {w - 1, w, w + 1}) {
             CValidationState s;
             EXPECT_TRUE(Check(tx, h, true, s)) << name << " " << h << " " << s.GetRejectReason();
@@ -380,15 +380,15 @@ TEST_F(SaplingWithdrawOnly, SharedVectors)
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The second shared vector file, src/test/data/sapling_withdraw_only_vectors_2.json (format
-// ycash-sapling-withdraw-only-vectors-2): the cases the first file cannot hold, because they need a
+// The second shared vector file, src/test/data/sapling_no_deposit_vectors_2.json (format
+// ycash-sapling-no-deposit-vectors-2): the cases the first file cannot hold, because they need a
 // schedule rule 5 accepts (Yugen, step 2 and W set together) and checks before this rule's. Each
 // line records its own reject reason where they differ (contract rule 7). To write it again:
-//   SAPLING_WITHDRAW_ONLY_VECTORS_2_WRITE=src/test/data/sapling_withdraw_only_vectors_2.json \
-//     src/ycash-gtest --gtest_filter=SaplingWithdrawOnlyV2.WriteSharedVectors
+//   SAPLING_NO_DEPOSIT_VECTORS_2_WRITE=src/test/data/sapling_no_deposit_vectors_2.json \
+//     src/ycash-gtest --gtest_filter=SaplingNoDepositV2.WriteSharedVectors
 // ---------------------------------------------------------------------------------------------------
 
-#include "test/data/sapling_withdraw_only_vectors_2.json.h"
+#include "test/data/sapling_no_deposit_vectors_2.json.h"
 #include "crypto/pq/scheme.h"
 #include "primitives/yugen.h"
 #include "vault/template.h"
@@ -409,13 +409,13 @@ void SetV2Schedule(bool withW)
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, V2_VAULT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, V2_YUGEN);
     UpdateRegtestPQCoinbaseHeights(V2_STEP1, V2_STEP2);
-    UpdateRegtestSaplingWithdrawOnlyHeight(withW ? W : Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateRegtestSaplingNoDepositHeight(withW ? W : Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
 }
 
 void ClearV2Schedule()
 {
     const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
-    UpdateRegtestSaplingWithdrawOnlyHeight(never);
+    UpdateRegtestSaplingNoDepositHeight(never);
     UpdateRegtestPQCoinbaseHeights(never, never);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_YUGEN, never);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_VAULT, never);
@@ -423,7 +423,7 @@ void ClearV2Schedule()
     RegtestDeactivateCanopy();
 }
 
-class SaplingWithdrawOnlyV2 : public ::testing::Test {
+class SaplingNoDepositV2 : public ::testing::Test {
 protected:
     void SetUp() override {
         LoadProofParameters();
@@ -461,7 +461,7 @@ std::vector<V2Case> BuildV2Cases()
     auto pa = extfvk.DefaultAddress();
     auto ovk = extfvk.fvk.ovk;
     const int h = W - 1;   // every transaction is built (and signed) for the block at W - 1
-    const std::string WO = "bad-txns-sapling-withdraw-only";
+    const std::string ND = "bad-txns-sapling-no-deposit";
     std::vector<V2Case> cases;
 
     // 1. A coinbase with a Sapling output (decryptable under the all-zero ovk, ZIP 212 as Canopy asks).
@@ -521,8 +521,8 @@ std::vector<V2Case> BuildV2Cases()
             "the bundle is a deposit's, so its binding signature is not over this transaction",
             HexOf(m), false, true, true,
             {false, false, false}, {false, false, false},
-            {"bad-yugen-tx-shielded-parts", WO, WO},
-            {"bad-yugen-tx-shielded-parts", "SaplingWithdrawOnly", "SaplingWithdrawOnly"}});
+            {"bad-yugen-tx-shielded-parts", ND, ND},
+            {"bad-yugen-tx-shielded-parts", "SaplingNoDeposit", "SaplingNoDeposit"}});
     }
 
     // A YED vault output (the vault template, tag YED\0, a post-quantum owner).
@@ -548,7 +548,7 @@ std::vector<V2Case> BuildV2Cases()
             "transparent 50000 -> YED vault 10000 + Sapling 30000, fee 10000 (vb -30000)",
             EncodeHexTx(b.Build().GetTxOrThrow()), false, true, true,
             {true, false, false}, {true, true, true},
-            {"", WO, WO}, {"", "SaplingWithdrawOnly", "SaplingWithdrawOnly"}});
+            {"", ND, ND}, {"", "SaplingNoDeposit", "SaplingNoDeposit"}});
     }
 
     // 4. A vault/YED transaction funded from Sapling with Sapling change (vb > 0).
@@ -615,17 +615,17 @@ std::string YcashdVerdict(const CTransaction& tx, int height, bool isMined)
 
 } // namespace
 
-// Writes src/test/data/sapling_withdraw_only_vectors_2.json; does nothing unless
-// SAPLING_WITHDRAW_ONLY_VECTORS_2_WRITE names the file.
-TEST_F(SaplingWithdrawOnlyV2, WriteSharedVectors)
+// Writes src/test/data/sapling_no_deposit_vectors_2.json; does nothing unless
+// SAPLING_NO_DEPOSIT_VECTORS_2_WRITE names the file.
+TEST_F(SaplingNoDepositV2, WriteSharedVectors)
 {
-    const char* path = std::getenv("SAPLING_WITHDRAW_ONLY_VECTORS_2_WRITE");
+    const char* path = std::getenv("SAPLING_NO_DEPOSIT_VECTORS_2_WRITE");
     if (path == nullptr) return;
     UniValue doc(UniValue::VOBJ);
-    doc.pushKV("format", "ycash-sapling-withdraw-only-vectors-2");
+    doc.pushKV("format", "ycash-sapling-no-deposit-vectors-2");
     doc.pushKV("about",
-        "Sapling withdraw-only (doc/yugen-node.md, cross-line contract rules 1, 4 and 7), the cases "
-        "ycash-sapling-withdraw-only-vectors-1 cannot hold: a coinbase with a Sapling output, a Yugen-group v4 "
+        "Sapling no-deposit (doc/yugen-node.md, cross-line contract rules 1, 4 and 7), the cases "
+        "ycash-sapling-no-deposit-vectors-1 cannot hold: a coinbase with a Sapling output, a Yugen-group v4 "
         "transaction, vault/YED transactions, a value balance that is not 0 with no Sapling spend or output, and "
         "a value balance of exactly 0 with a Sapling output and no spend. The first file stays as it is; this one "
         "adds to it. The schedule is one the start-up refusals (rule 5) accept, so the full transaction checks "
@@ -633,9 +633,9 @@ TEST_F(SaplingWithdrawOnlyV2, WriteSharedVectors)
         "ContextualCheckTransaction at the height (in a block, and in the mempool unless the case is a coinbase); "
         "on kogany the parse, for a coinbase the block verifier's PQ coinbase and decryption rules, then the "
         "transaction verifier's quick checks and the Yugen check, in that order. No proof or signature is "
-        "verified, and the inputs are not real coins. Each check gives the verdict at withdrawOnlyHeight-1, "
-        "withdrawOnlyHeight and withdrawOnlyHeight+1 (the same on both lines), the verdict with the same schedule "
-        "and no withdraw-only height (validWithoutW), and where a case is invalid each line's first reason "
+        "verified, and the inputs are not real coins. Each check gives the verdict at noDepositHeight-1, "
+        "noDepositHeight and noDepositHeight+1 (the same on both lines), the verdict with the same schedule "
+        "and no no-deposit height (validWithoutW), and where a case is invalid each line's first reason "
         "(ycashd: the reject reason, or parse:<the parser's message>; kogany: the TransactionError variant, a Yugen "
         "reject reason, or parse:<the SerializationError>). "
         "parses says whether each line's parser accepts the bytes; valueBalanceSapling, saplingSpends and "
@@ -652,9 +652,9 @@ TEST_F(SaplingWithdrawOnlyV2, WriteSharedVectors)
     sched.pushKV("yugen", V2_YUGEN);
     sched.pushKV("pqCoinbaseStep1", V2_STEP1);
     sched.pushKV("pqCoinbaseStep2", V2_STEP2);
-    sched.pushKV("saplingWithdrawOnly", W);
+    sched.pushKV("saplingNoDeposit", W);
     doc.pushKV("schedule", sched);
-    doc.pushKV("withdrawOnlyHeight", W);
+    doc.pushKV("noDepositHeight", W);
     doc.pushKV("consensusBranchId", strprintf("%08x", CurrentEpochBranchId(W, Params().GetConsensus())));
     UniValue cases(UniValue::VARR);
     for (const auto& v : BuildV2Cases()) {
@@ -704,15 +704,15 @@ TEST_F(SaplingWithdrawOnlyV2, WriteSharedVectors)
 
 // The second file: every case decodes (ycashd parses them all), its fields are as recorded, and
 // ycashd's verdict and first reason at each height are the file's, in a block and (but for the
-// coinbase) in the mempool; without a withdraw-only height the verdict is validWithoutW.
-TEST_F(SaplingWithdrawOnlyV2, SharedVectors)
+// coinbase) in the mempool; without a no-deposit height the verdict is validWithoutW.
+TEST_F(SaplingNoDepositV2, SharedVectors)
 {
     UniValue doc;
-    ASSERT_TRUE(doc.read(std::string(json_tests::sapling_withdraw_only_vectors_2,
-                                     json_tests::sapling_withdraw_only_vectors_2 + sizeof(json_tests::sapling_withdraw_only_vectors_2))));
-    ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-withdraw-only-vectors-2");
+    ASSERT_TRUE(doc.read(std::string(json_tests::sapling_no_deposit_vectors_2,
+                                     json_tests::sapling_no_deposit_vectors_2 + sizeof(json_tests::sapling_no_deposit_vectors_2))));
+    ASSERT_EQ(doc["format"].get_str(), "ycash-sapling-no-deposit-vectors-2");
     ASSERT_EQ(doc["network"].get_str(), "regtest");
-    ASSERT_EQ(doc["withdrawOnlyHeight"].get_int(), W);
+    ASSERT_EQ(doc["noDepositHeight"].get_int(), W);
     const UniValue& sched = doc["schedule"];
     const auto& c0 = Params().GetConsensus();
     EXPECT_EQ(sched["pqready"].get_int(), c0.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight);
@@ -721,7 +721,7 @@ TEST_F(SaplingWithdrawOnlyV2, SharedVectors)
     EXPECT_EQ(sched["canopy"].get_int(), c0.vUpgrades[Consensus::UPGRADE_CANOPY].nActivationHeight);
     EXPECT_EQ(sched["pqCoinbaseStep1"].get_int(), c0.nPQCoinbaseHeight);
     EXPECT_EQ(sched["pqCoinbaseStep2"].get_int(), c0.nPQCoinbaseOnlyHeight);
-    EXPECT_EQ(sched["saplingWithdrawOnly"].get_int(), c0.nSaplingWithdrawOnlyHeight);
+    EXPECT_EQ(sched["saplingNoDeposit"].get_int(), c0.nSaplingNoDepositHeight);
     ASSERT_EQ(doc["consensusBranchId"].get_str(), strprintf("%08x", CurrentEpochBranchId(W, c0)));
     const UniValue& cases = doc["cases"];
     std::vector<std::string> names;

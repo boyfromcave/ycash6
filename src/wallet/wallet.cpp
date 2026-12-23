@@ -2374,18 +2374,18 @@ void CWallet::RunSaplingMigration(int blockHeight) {
     if (!fSaplingMigrationEnabled) {
         return;
     }
-    // Sapling withdraw-only (doc/yugen-node.md): a migration transaction moves Sprout value into Sapling, which
+    // Sapling no-deposit (doc/yugen-node.md): a migration transaction moves Sprout value into Sapling, which
     // no transaction may do from the height. No batch is made whose target block is at or above it, and none is
     // sent into it; logged once. Sprout funds leave through z_sendmany to a transparent or post-quantum address.
     {
         const Consensus::Params& consensus = Params().GetConsensus();
         const int batchHeight = blockHeight % 100 == 95 ? blockHeight + 5 : blockHeight + 1;
-        if (IsSaplingWithdrawOnlyActive(consensus, batchHeight)) {
+        if (IsSaplingNoDepositActive(consensus, batchHeight)) {
             static std::atomic<bool> fLogged{false};
             if (!fLogged.exchange(true)) {
-                LogPrintf("Sapling withdraw-only: the Sprout to Sapling migration (-migration) stops from height %d; "
+                LogPrintf("Sapling no-deposit: the Sprout to Sapling migration (-migration) stops from height %d; "
                           "move Sprout funds with z_sendmany to a transparent or post-quantum address\n",
-                          consensus.nSaplingWithdrawOnlyHeight);
+                          consensus.nSaplingNoDepositHeight);
             }
             pendingSaplingMigrationTxs.clear();
             return;

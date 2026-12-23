@@ -2,10 +2,10 @@
 
 Status: in development on `upgrade/pqready`. No public network has a PQREADY height of its own; the
 branch IDs below are proposed values. The fast testnet (testnet-yb-fast) compiles the coinbase rule's step heights, 527,008 and
-535,072, and the Sapling withdraw-only height 536,224; no other public network has any of them.
+535,072, and the Sapling no-deposit height 536,224; no other public network has any of them.
 This note covers the slot and the gating split in this node.
 The coinbase rule that belongs to PQREADY is "The coinbase rule" below. Sapling's change in Yugen's
-scope (withdraw-only, at a height of its own) is doc/yugen-node.md, "Sapling withdraw-only".
+scope (no-deposit, at a height of its own) is doc/yugen-node.md, "Sapling no-deposit".
 
 ## Order
 
@@ -122,7 +122,7 @@ Mining rewards move to post-quantum addresses in two steps, each at a height of 
 `docs/plans/pqready/decision-coinbase-to-pq-2026-12-12.md`). The heights are consensus parameters,
 `nPQCoinbaseHeight` and `nPQCoinbaseOnlyHeight` (`src/consensus/params.h`), not upgrades: no branch
 ID, no epoch. **Only the fast testnet has them: step 1 at 527,008, step 2 at 535,072**
-(`CTestNetFastParams`, PQ-D29; with the Sapling withdraw-only height 536,224, doc/yugen-node.md).
+(`CTestNetFastParams`, PQ-D29; with the Sapling no-deposit height 536,224, doc/yugen-node.md).
 Mainnet, testnet-yb-slow, testnet-legacy and regtest's compiled parameters have neither. A network with no step 2 height never
 enforces step 2. The span between the two is the grace period.
 
@@ -401,9 +401,9 @@ of both, so a fast-testnet node that runs an older release past step 1 is in tha
 into a shielded pool, and Yugen refuses coinbase coins as deposit inputs (`src/yugen/state.cpp`),
 so that pool is Sapling. If Sapling stopped taking deposits before step 2, or on a network with no
 step 2 height, legacy transparent coinbase would have no valid spend until step 2. The schedule
-rule for that work, already the decided order: **Sapling's withdraw-only height is not below the
+rule for that work, already the decided order: **Sapling's no-deposit height is not below the
 step 2 height, and requires one.** The node refuses to start otherwise (doc/yugen-node.md, "Sapling
-withdraw-only", rule 5).
+no-deposit", rule 5).
 
 **The wallet.** Before step 1 a post-quantum address's mature coinbase is shielded with
 `z_shieldcoinbase` from that address (or `z_sendmany` to shielded recipients with no change). From

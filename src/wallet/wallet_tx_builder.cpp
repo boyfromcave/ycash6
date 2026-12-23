@@ -351,7 +351,7 @@ WalletTxBuilder::GetChangeAddress(
     // Determine the account we're sending from.
     auto sendFromAccount = wallet.FindAccountForSelector(selector).value_or(ZCASH_LEGACY_ACCOUNT);
 
-    // Sapling withdraw-only (doc/yugen-node.md): from the height, change is kept out of Sapling where the selected
+    // Sapling no-deposit (doc/yugen-node.md): from the height, change is kept out of Sapling where the selected
     // Sapling notes might not cover the Sapling payments and the change (the bound leaves out the fee, so it errs
     // towards transparent change), and a transparent change pool is allowed: transparent change is always valid,
     // Sapling change there could be a deposit. Only a source that can hold transparent coins and Sapling notes
@@ -360,7 +360,7 @@ WalletTxBuilder::GetChangeAddress(
     bool steerChangeFromSapling = false;
     {
         AssertLockHeld(cs_main);
-        if (IsSaplingWithdrawOnlyActive(params.GetConsensus(), chainActive.Height() + 1)) {
+        if (IsSaplingNoDepositActive(params.GetConsensus(), chainActive.Height() + 1)) {
             // Payments::Total() already counts the post-quantum payments (AddPQPayment adds them to the transparent total).
             const CAmount changeBound = spendable.Total() - resolvedPayments.Total();
             steerChangeFromSapling = spendable.GetSaplingTotal() < resolvedPayments.GetSaplingTotal() + changeBound;
@@ -456,8 +456,8 @@ WalletTxBuilder::GetChangeAddress(
     auto changeAddressForZUFVK = [&](
             const ZcashdUnifiedFullViewingKey& zufvk,
             const std::set<ReceiverType>& receiverTypes) {
-        // Withdraw-only steering first; a key with no transparent part falls back to the usual pools (a Sapling
-        // change that is then refused by name, SaplingWithdrawOnlyRefusal).
+        // No-deposit steering first; a key with no transparent part falls back to the usual pools (a Sapling
+        // change that is then refused by name, SaplingNoDepositRefusal).
         auto addr = steerChangeFromSapling ? zufvk.GetChangeAddress(getAllowedChangePools(receiverTypes, true)) : std::nullopt;
         if (!addr.has_value()) addr = zufvk.GetChangeAddress(getAllowedChangePools(receiverTypes, false));
         assert(addr.has_value());
@@ -502,7 +502,7 @@ WalletTxBuilder::GetChangeAddress(
                     fvk.GetKnownReceiverTypes());
         },
         [&](const AccountZTXOPattern& acct) -> tl::expected<ChangeAddress, AddressResolutionError> {
-            // An account makes no transparent change (GenerateChangeAddressForAccount), so withdraw-only steering
+            // An account makes no transparent change (GenerateChangeAddressForAccount), so no-deposit steering
             // does not apply; accounts need NU5, which Ycash does not activate.
             return wallet.GenerateChangeAddressForAccount(
                     acct.GetAccountId(),
@@ -1344,21 +1344,21 @@ bool TransactionEffects::InvolvesOrchard() const
     return spendable.GetOrchardTotal() > 0 || payments.HasOrchardRecipient();
 }
 
-std::string SaplingWithdrawOnlyMessage(const Consensus::Params& consensus, CAmount added)
+std::string SaplingNoDepositMessage(const Consensus::Params& consensus, CAmount added)
 {
     return strprintf(
-        "Sapling withdraw-only: from height %d no transaction may add value to the Sapling pool, and this one "
-        "would add %s (bad-txns-sapling-withdraw-only). Send to a transparent, post-quantum or Yugen address; "
+        "Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, and this one "
+        "would add %s (bad-txns-sapling-no-deposit). Send to a transparent, post-quantum or Yugen address; "
         "Sapling notes can still be spent, with Sapling change.",
-        consensus.nSaplingWithdrawOnlyHeight, FormatMoney(added));
+        consensus.nSaplingNoDepositHeight, FormatMoney(added));
 }
 
-std::optional<std::string> TransactionEffects::SaplingWithdrawOnlyRefusal(const Consensus::Params& consensus, int nextHeight) const
+std::optional<std::string> TransactionEffects::SaplingNoDepositRefusal(const Consensus::Params& consensus, int nextHeight) const
 {
-    if (!IsSaplingWithdrawOnlyActive(consensus, nextHeight)) return std::nullopt;
+    if (!IsSaplingNoDepositActive(consensus, nextHeight)) return std::nullopt;
     const CAmount added = payments.GetSaplingTotal() - spendable.GetSaplingTotal();
     if (added <= 0) return std::nullopt;
-    return SaplingWithdrawOnlyMessage(consensus, added);
+    return SaplingNoDepositMessage(consensus, added);
 }
 
 TransactionBuilderResult TransactionEffects::ApproveAndBuild(
@@ -1380,8 +1380,8 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
 
     int nextBlockHeight = chain.Height() + 1;
 
-    // Sapling withdraw-only: refused here, before any proof is made.
-    if (auto refusal = SaplingWithdrawOnlyRefusal(params.GetConsensus(), nextBlockHeight)) {
+    // Sapling no-deposit: refused here, before any proof is made.
+    if (auto refusal = SaplingNoDepositRefusal(params.GetConsensus(), nextBlockHeight)) {
         return TransactionBuilderResult(refusal.value());
     }
 

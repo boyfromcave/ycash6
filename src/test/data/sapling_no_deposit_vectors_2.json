@@ -1,6 +1,6 @@
 {
-  "format": "ycash-sapling-withdraw-only-vectors-2",
-  "about": "Sapling withdraw-only (doc/yugen-node.md, cross-line contract rules 1, 4 and 7), the cases ycash-sapling-withdraw-only-vectors-1 cannot hold: a coinbase with a Sapling output, a Yugen-group v4 transaction, vault/YED transactions, a value balance that is not 0 with no Sapling spend or output, and a value balance of exactly 0 with a Sapling output and no spend. The first file stays as it is; this one adds to it. The schedule is one the start-up refusals (rule 5) accept, so the full transaction checks run, not the rule alone: on ycashd CheckTransactionWithoutProofVerification and then ContextualCheckTransaction at the height (in a block, and in the mempool unless the case is a coinbase); on kogany the parse, for a coinbase the block verifier's PQ coinbase and decryption rules, then the transaction verifier's quick checks and the Yugen check, in that order. No proof or signature is verified, and the inputs are not real coins. Each check gives the verdict at withdrawOnlyHeight-1, withdrawOnlyHeight and withdrawOnlyHeight+1 (the same on both lines), the verdict with the same schedule and no withdraw-only height (validWithoutW), and where a case is invalid each line's first reason (ycashd: the reject reason, or parse:<the parser's message>; kogany: the TransactionError variant, a Yugen reject reason, or parse:<the SerializationError>). parses says whether each line's parser accepts the bytes; valueBalanceSapling, saplingSpends and saplingOutputs are the fields as serialized.",
+  "format": "ycash-sapling-no-deposit-vectors-2",
+  "about": "Sapling no-deposit (doc/yugen-node.md, cross-line contract rules 1, 4 and 7), the cases ycash-sapling-no-deposit-vectors-1 cannot hold: a coinbase with a Sapling output, a Yugen-group v4 transaction, vault/YED transactions, a value balance that is not 0 with no Sapling spend or output, and a value balance of exactly 0 with a Sapling output and no spend. The first file stays as it is; this one adds to it. The schedule is one the start-up refusals (rule 5) accept, so the full transaction checks run, not the rule alone: on ycashd CheckTransactionWithoutProofVerification and then ContextualCheckTransaction at the height (in a block, and in the mempool unless the case is a coinbase); on kogany the parse, for a coinbase the block verifier's PQ coinbase and decryption rules, then the transaction verifier's quick checks and the Yugen check, in that order. No proof or signature is verified, and the inputs are not real coins. Each check gives the verdict at noDepositHeight-1, noDepositHeight and noDepositHeight+1 (the same on both lines), the verdict with the same schedule and no no-deposit height (validWithoutW), and where a case is invalid each line's first reason (ycashd: the reject reason, or parse:<the parser's message>; kogany: the TransactionError variant, a Yugen reject reason, or parse:<the SerializationError>). parses says whether each line's parser accepts the bytes; valueBalanceSapling, saplingSpends and saplingOutputs are the fields as serialized.",
   "network": "regtest",
   "schedule": {
     "overwinter": 1,
@@ -13,9 +13,9 @@
     "yugen": 16,
     "pqCoinbaseStep1": 12,
     "pqCoinbaseStep2": 20,
-    "saplingWithdrawOnly": 20
+    "saplingNoDeposit": 20
   },
-  "withdrawOnlyHeight": 20,
+  "noDepositHeight": 20,
   "consensusBranchId": "59474e30",
   "cases": [
     {
@@ -83,8 +83,8 @@
           "valid": false,
           "validWithoutW": false,
           "reason": {
-            "ycashd": "bad-txns-sapling-withdraw-only",
-            "kogany": "SaplingWithdrawOnly"
+            "ycashd": "bad-txns-sapling-no-deposit",
+            "kogany": "SaplingNoDeposit"
           }
         },
         {
@@ -92,8 +92,8 @@
           "valid": false,
           "validWithoutW": false,
           "reason": {
-            "ycashd": "bad-txns-sapling-withdraw-only",
-            "kogany": "SaplingWithdrawOnly"
+            "ycashd": "bad-txns-sapling-no-deposit",
+            "kogany": "SaplingNoDeposit"
           }
         }
       ]
@@ -121,8 +121,8 @@
           "valid": false,
           "validWithoutW": true,
           "reason": {
-            "ycashd": "bad-txns-sapling-withdraw-only",
-            "kogany": "SaplingWithdrawOnly"
+            "ycashd": "bad-txns-sapling-no-deposit",
+            "kogany": "SaplingNoDeposit"
           }
         },
         {
@@ -130,8 +130,8 @@
           "valid": false,
           "validWithoutW": true,
           "reason": {
-            "ycashd": "bad-txns-sapling-withdraw-only",
-            "kogany": "SaplingWithdrawOnly"
+            "ycashd": "bad-txns-sapling-no-deposit",
+            "kogany": "SaplingNoDeposit"
           }
         }
       ]

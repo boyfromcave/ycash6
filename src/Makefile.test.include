@@ -56,8 +56,8 @@ JSON_TEST_FILES = \
   test/data/pq_vectors.json \
   test/data/pq_wallet_vectors.json \
   test/data/pq_address_vectors.json \
-  test/data/sapling_withdraw_only_vectors.json \
-  test/data/sapling_withdraw_only_vectors_2.json \
+  test/data/sapling_no_deposit_vectors.json \
+  test/data/sapling_no_deposit_vectors_2.json \
   test/data/unified_addrs.json \
   test/data/unified_full_viewing_keys.json \
   test/data/zip0244.json \
@@ -119,7 +119,7 @@ BITCOIN_TESTS =\
   test/reverselock_tests.cpp \
   test/rpc_tests.cpp \
   test/sanity_tests.cpp \
-  test/sapling_withdraw_only_params_tests.cpp \
+  test/sapling_no_deposit_params_tests.cpp \
   test/scheduler_tests.cpp \
   test/script_P2SH_tests.cpp \
   test/script_P2PKH_tests.cpp \

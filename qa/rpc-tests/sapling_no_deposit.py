@@ -4,7 +4,7 @@
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 """
-Sapling withdraw-only (doc/yugen-node.md, "Sapling withdraw-only"; PQREADY plan PQ-D8, PQ-D13, N-6):
+Sapling no-deposit (doc/yugen-node.md, "Sapling no-deposit"; PQREADY plan PQ-D8, PQ-D13, N-6):
 from its own height W no transaction may add value to the Sapling pool (a negative Sapling value
 balance); Sapling notes are still spent, with Sapling change, to any address.
 
@@ -16,12 +16,12 @@ coinbase shielding rule on (-regtestshieldcoinbase), -checkmempool=1.
   the boundary  with the next block W-1 a deposit and a withdrawal are in both mempools; block W-1 is
                 mined without them: when it connects the deposit leaves both mempools (the next block
                 is W) and the withdrawal stays and is mined in W
-  from W        the deposit is refused by the mempool and in a block (bad-txns-sapling-withdraw-only);
+  from W        the deposit is refused by the mempool and in a block (bad-txns-sapling-no-deposit);
                 z_sendmany from a transparent address to Sapling, z_shieldcoinbase into Sapling and
                 z_mergetoaddress into Sapling are refused by the wallet at the call, naming the rule;
                 Sapling to Sapling, Sapling to transparent with Sapling change, and Sapling to a
                 post-quantum address are accepted and mined; the stranding test: a legacy coinbase coin
-                made before step 2 is spent to a transparent output; getblockchaininfo.saplingWithdrawOnly
+                made before step 2 is spent to a transparent output; getblockchaininfo.saplingNoDeposit
                 the operation refuses a unified address recipient whose receiver is Sapling (from a
                 transparent address), and z_sendmany from the Yugen account (node 1, the account engine) to
                 Sapling is refused at the call; the Sapling change of the withdrawal is a real note
@@ -38,7 +38,7 @@ coinbase shielding rule on (-regtestshieldcoinbase), -checkmempool=1.
 The Yugen verifier helper must be at src/yugen-leafverify or $YUGEN_LEAFVERIFY, and the account engine at
 src/yewd-yugen or $YEWD_YUGEN (node 1; it makes one address, no proof).
 
-    ZCASHD=<ycashd> python qa/rpc-tests/sapling_withdraw_only.py --portseed=<n> --tmpdir=<dir>
+    ZCASHD=<ycashd> python qa/rpc-tests/sapling_no_deposit.py --portseed=<n> --tmpdir=<dir>
 """
 
 import hashlib
@@ -69,14 +69,14 @@ FEE = 100000
 YUGEN_BRANCH_ID = 0x59474E30
 YUGEN_ACT = 32
 STEP2, W = 200, 230
-RULE = 'bad-txns-sapling-withdraw-only'
-WALLET_RULE = 'Sapling withdraw-only'
+RULE = 'bad-txns-sapling-no-deposit'
+WALLET_RULE = 'Sapling no-deposit'
 HELPER = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 ENGINE = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 ARGS = list(YCASH_UPGRADE_ARGS) + [
     nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, YUGEN_ACT), '-yugenverifier=' + HELPER,
     '-yugenteststubproofs', '-regtestshieldcoinbase', '-pqcoinbaseonlyheight=%d' % STEP2,
-    '-saplingwithdrawonlyheight=%d' % W, '-checkmempool=1',
+    '-saplingnodepositheight=%d' % W, '-checkmempool=1',
 ]
 CHANGE = 10000000   # the change each bundled deposit returns to its coin's script (0.1 YEC)
 
@@ -160,7 +160,7 @@ def unified_sapling_address(zaddr, hrp='uregtest'):
     return bech32m_encode(hrp, f4jumble(body))
 
 
-class SaplingWithdrawOnlyTest(BitcoinTestFramework):
+class SaplingNoDepositTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.num_nodes = 2
@@ -219,7 +219,7 @@ class SaplingWithdrawOnlyTest(BitcoinTestFramework):
         return None
 
     def info(self):
-        return self.n0.getblockchaininfo().get('saplingWithdrawOnly')
+        return self.n0.getblockchaininfo().get('saplingNoDeposit')
 
     def helper(self, *args):
         out = subprocess.run([HELPER] + list(args), capture_output=True, text=True, timeout=600)
@@ -430,4 +430,4 @@ class SaplingWithdrawOnlyTest(BitcoinTestFramework):
 
 
 if __name__ == '__main__':
-    SaplingWithdrawOnlyTest().main()
+    SaplingNoDepositTest().main()

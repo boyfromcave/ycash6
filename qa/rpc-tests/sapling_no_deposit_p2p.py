@@ -4,22 +4,22 @@
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 """
-A Sapling deposit refused at the withdraw-only height scores no peer (doc/yugen-node.md, "Sapling
-withdraw-only", rule 1): the height has no branch ID and no protocol version, so a peer whose tip is a
+A Sapling deposit refused at the no-deposit height scores no peer (doc/yugen-node.md, "Sapling
+no-deposit", rule 1): the height has no branch ID and no protocol version, so a peer whose tip is a
 block behind it relays deposits honestly.
 
 Regtest: Vault 16, Yugen 32, step 2 150, W 170. Node 0 (the peer a block behind) makes twelve
 transparent -> Sapling deposits with the next block at W - 1, where they are valid and in its mempool.
 Node 1 (not linked to node 0) is fed node 0's blocks up to W - 2 and mines block W - 1 itself, so its
 next block is W. A P2P probe relays the
-twelve deposits to node 1: each is refused (a `reject` message naming bad-txns-sapling-withdraw-only),
+twelve deposits to node 1: each is refused (a `reject` message naming bad-txns-sapling-no-deposit),
 none enters node 1's mempool, and the probe stays connected with ban score 0. At DoS 10 per refusal the
 eleventh would have banned it.
 
 The Yugen verifier helper must be at src/yugen-leafverify or $YUGEN_LEAFVERIFY (Yugen must be active at
 or below W; no Yugen transaction is made).
 
-    ZCASHD=<ycashd> python qa/rpc-tests/sapling_withdraw_only_p2p.py --portseed=<n> --tmpdir=<dir>
+    ZCASHD=<ycashd> python qa/rpc-tests/sapling_no_deposit_p2p.py --portseed=<n> --tmpdir=<dir>
 """
 
 import time
@@ -39,11 +39,11 @@ from yugen_strip import PROTO, msg_rawtx
 YUGEN_BRANCH_ID = 0x59474E30
 STEP2, W = 150, 170
 DEPOSITS = 12
-RULE = 'bad-txns-sapling-withdraw-only'
+RULE = 'bad-txns-sapling-no-deposit'
 ARGS = list(YCASH_UPGRADE_ARGS) + [
     nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
     '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify'),
-    '-pqcoinbaseonlyheight=%d' % STEP2, '-saplingwithdrawonlyheight=%d' % W,
+    '-pqcoinbaseonlyheight=%d' % STEP2, '-saplingnodepositheight=%d' % W,
 ]
 
 
@@ -57,7 +57,7 @@ class Probe(TestNode):
         self.rejects.append(message)
 
 
-class SaplingWithdrawOnlyP2PTest(BitcoinTestFramework):
+class SaplingNoDepositP2PTest(BitcoinTestFramework):
     def __init__(self):
         super().__init__()
         self.num_nodes = 2
@@ -136,4 +136,4 @@ class SaplingWithdrawOnlyP2PTest(BitcoinTestFramework):
 
 
 if __name__ == '__main__':
-    SaplingWithdrawOnlyP2PTest().main()
+    SaplingNoDepositP2PTest().main()

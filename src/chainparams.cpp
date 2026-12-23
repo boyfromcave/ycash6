@@ -697,10 +697,10 @@ public:
         // already mined stays valid. Mainnet, the other testnet profiles and regtest keep NO_ACTIVATION_HEIGHT.
         consensus.nPQCoinbaseHeight = 527008;
         consensus.nPQCoinbaseOnlyHeight = 535072;
-        // Sapling withdraw-only on the fast testnet only (PQ-D8, PQ-D13; doc/yugen-node.md, "Sapling withdraw-only"):
+        // Sapling no-deposit on the fast testnet only (PQ-D8, PQ-D13; doc/yugen-node.md, "Sapling no-deposit"):
         // step 2 + 1,152 blocks (one day at 75 s), a multiple of 16. Not below step 2 nor Yugen (init.cpp), and
         // above the highest checkpoint (cross-line contract rule 1). The other networks keep NO_ACTIVATION_HEIGHT.
-        consensus.nSaplingWithdrawOnlyHeight = 536224;
+        consensus.nSaplingNoDepositHeight = 536224;
         // RC-3 (PQ-D26, the lead architect 2026-12-13): from step 1 this network disconnects peers below the PQ
         // coinbase protocol version, which a node of this release advertises here (and only here).
         consensus.nPQCoinbaseProtocolVersion = PQ_COINBASE_PROTOCOL_VERSION;
@@ -1103,8 +1103,8 @@ public:
         consensus.nPQCoinbaseOnlyHeight = step2Height;
     }
 
-    void SetRegTestSaplingWithdrawOnlyHeight(int height) {
-        consensus.nSaplingWithdrawOnlyHeight = height;
+    void SetRegTestSaplingNoDepositHeight(int height) {
+        consensus.nSaplingNoDepositHeight = height;
     }
 
     void SetRegTestYugenPoolCap(const std::vector<std::pair<int, int64_t>>& schedule) {
@@ -1325,9 +1325,9 @@ void UpdateRegtestPQCoinbaseHeights(int step1Height, int step2Height)
     regTestParams.SetRegTestPQCoinbaseHeights(step1Height, step2Height);
 }
 
-void UpdateRegtestSaplingWithdrawOnlyHeight(int height)
+void UpdateRegtestSaplingNoDepositHeight(int height)
 {
-    regTestParams.SetRegTestSaplingWithdrawOnlyHeight(height);
+    regTestParams.SetRegTestSaplingNoDepositHeight(height);
 }
 
 bool ParseYugenPoolCap(const std::string& arg, std::vector<std::pair<int, int64_t>>& schedule)
