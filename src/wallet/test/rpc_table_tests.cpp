@@ -54,6 +54,9 @@ const std::set<std::string> ROWS_NOT_REGISTERED_IN_THIS_BUILD = {
 #ifndef ENABLE_MINING
     "getgenerate", "setgenerate", "generate",
 #endif
+    // The Falcon multisig RPCs: a package that registers one takes its name off this list.
+    "pqmultisig_create", "pqmultisig_newkey", "pqmultisig_getkey", "pqmultisig_import", "pqmultisig_list",
+    "pqmultisig_newtx", "pqmultisig_decode", "pqmultisig_sign", "pqmultisig_combine", "pqmultisig_finalize",
 };
 
 // Sets yellowback::g_yellowbackLive for one scope and restores it on every
@@ -164,6 +167,8 @@ BOOST_AUTO_TEST_CASE(every_table_row_names_a_registered_method)
         BOOST_CHECK_MESSAGE(registered.count(name) == 1,
             name + " has a row in src/rpc/common.h but no registered method");
     }
+    for (const std::string& name : ROWS_NOT_REGISTERED_IN_THIS_BUILD)
+        BOOST_CHECK_MESSAGE(rpcCvtTable.count(name) == 1, name + " has no row in src/rpc/common.h");
     for (const auto& [name, reason] : REGISTERED_WITHOUT_ROW) {
         BOOST_CHECK_MESSAGE(registered.count(name) == 1,
             name + " is allowlisted but no longer registered; drop it from REGISTERED_WITHOUT_ROW");
