@@ -45,5 +45,7 @@ All byte strings are lower-case hex, in the order of the bytes on the wire or in
   - `signer` names the key that made the scriptSig honestly. Signing is deterministic, so a signer must reproduce these bytes. It is
     null in every other row, also in `second-counter`, which is valid for consensus but which a signer must never make.
   - A node without the scheme runs each row without `PQ_BONSAI`: an accepted row with that flag then gives the scheme error.
-- `invalid_addresses`: `network`, `reason`, `address`. A decoder for `network` refuses them. `reserved-yed` are the `ybb`,
+  `addressesNeedBonsaiHeight`: the three addresses decode only on a chain that has a Bonsai height, there at every block height.
+- `invalid_addresses`: `network`, `bonsaiHeight`, `reason`, `address`. A decoder for `network` refuses them: the rows with `bonsaiHeight`
+  `any` always, the rows with `none` on a chain without a Bonsai height (`chain` names it). `reserved-yed` are the `ybb`,
   `ytb` and `yrb` forms; `network-<other>` is a good address of another network.

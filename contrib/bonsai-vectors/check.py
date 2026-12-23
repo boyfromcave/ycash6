@@ -208,11 +208,24 @@ def check_spends(doc):
     return sum(s['result'] == '' for s in doc['spends']), len(names)
 
 
+def decode(address, network, has_height):
+    """The key hash of a Bonsai address on a network, or None. Without a Bonsai height there is none."""
+    raw = base58check_decode(address)
+    if not has_height or raw is None or len(raw) != 35 or raw[:3].hex() != VERSIONS[network]:
+        return None
+    return raw[3:].hex()
+
+
 def check_addresses(doc):
+    for k in doc['keys']:
+        assert k['addressesNeedBonsaiHeight'] is True
+        for network, address in k['addresses'].items():
+            assert decode(address, network, True) == k['keyhash'] and decode(address, network, False) is None
     for a in doc['invalid_addresses']:
         raw = base58check_decode(a['address'])
-        known = raw is not None and len(raw) == 35 and raw[:3].hex() == VERSIONS[a['network']]
-        assert not known and decode_pq_address(a['address']) is None, a
+        good = decode(a['address'], a['network'], True) is not None
+        assert good == (a['bonsaiHeight'] == 'none') == (a['reason'] == 'no-bonsai-height'), a
+        assert decode(a['address'], a['network'], False) is None and decode_pq_address(a['address']) is None, a
         assert a['reason'] != 'reserved-yed' or a['address'][:3] in ('ybb', 'ytb', 'yrb')
         if a['reason'].startswith('network-'):      # a good address, of another network
             other = a['reason'].split('-')[1]

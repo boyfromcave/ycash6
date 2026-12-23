@@ -10,4 +10,5 @@ paths = ['''^src/test/data/[^/]+_vectors\.json$''']
 
 [[allowlists]]
 description = "pq_bonsai_kat.json: the signature library's published known-answer test keys, copied unchanged; never keys of a live network."
+targetRules = ["generic-api-key"]
 paths = ['''^src/test/data/pq_bonsai_kat\.json$''']

@@ -147,6 +147,7 @@ impl Key {
             "keyhash": hex::encode(self.key_hash()),
             "script": hex::encode(self.script()),
             "addresses": addresses,
+            "addressesNeedBonsaiHeight": true,
         })
     }
 }
@@ -592,7 +593,7 @@ fn invalid_addresses(key: &Key) -> Vec<Value> {
     let mut rows = Vec::new();
     for (i, (network, version, reserved)) in NETWORKS.into_iter().enumerate() {
         let mut add = |reason: &str, address: String| {
-            rows.push(json!({"network": network, "reason": reason, "address": address}))
+            rows.push(json!({"network": network, "bonsaiHeight": "any", "reason": reason, "address": address}))
         };
         let good = base58check(&[&version[..], &hash].concat());
         let last = if good.ends_with('2') { '3' } else { '2' };
@@ -605,6 +606,18 @@ fn invalid_addresses(key: &Key) -> Vec<Value> {
         for (_, (other, version, _)) in NETWORKS.iter().enumerate().filter(|(j, _)| *j != i) {
             add(&format!("network-{other}"), base58check(&[&version[..], &hash].concat()));
         }
+    }
+    // Good addresses, on the chains without a Bonsai height: refused there, and only there.
+    for (chain, (network, version, _)) in
+        ["mainnet", "slow testnet", "regtest without -pqbonsaiheight"].iter().zip(NETWORKS)
+    {
+        rows.push(json!({
+            "network": network,
+            "bonsaiHeight": "none",
+            "chain": chain,
+            "reason": "no-bonsai-height",
+            "address": base58check(&[&version[..], &hash].concat()),
+        }));
     }
     rows
 }
