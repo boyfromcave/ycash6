@@ -1061,7 +1061,9 @@ What a user does:
   '{"onetime": true}'` -> the one-time form (short address + a fresh single-payer payment request).
 - `z_getbalance <yq address> (minconf inZat)`: spendable notes (under the wallet anchor); minconf 0
   adds pending ones. `z_gettotalbalance`: `yugen` (in `total`), `yugen_pending`,
-  `yugen_outgoing_pending` (queued payments to short addresses), `yugen_error` if the engine failed.
+  `yugen_outgoing_pending` (queued payments to short addresses), `yugen_error` if the engine failed, and
+  whether these amounts are all of it: `yugen_status`, `yugen_scanned_height`, `yugen_last_sync`,
+  `yugen_sync_incomplete` (N-A6).
 - `z_listaddresses` lists the account's addresses; `z_listunspent` adds rows with `"pool": "yugen"`
   (a filter of Yugen addresses lists only them; a mixed filter is refused);
   `z_listreceivedbyaddress <yq address>` lists every note with `memo` (hex) and `memoStr`;
@@ -1182,13 +1184,107 @@ at a random point in [2^24, 2^31). Fixed in the engine (yew yugen/seedsafe): the
 height (spec §5.6) and a counter whose dummy nullifier the node reports mined or pending
 (`gettransferstatus`) is skipped, so ycashd no longer randomises `dummy_counter` (`next_change` still is).
 
+### Decision N-A6: the account is made and scanned without a call; an unfinished scan is not a balance
+**The account.** Once Yugen is active at the node's tip, the background thread (`ThreadScheduledSync`) makes the account
+of every wallet with a recovery phrase (N-A2); for a locked wallet, at the next `walletpassphrase`. It writes the Yugen
+seed record (N-A5) and the state file, no other key or key counter, and lists no address until one is asked for. An
+older release reads both. A state file without its seed in `wallet.dat` is taken over if it is the phrase's own account.
+
+**The scan** holds no lock and runs one engine process at a time, in steps of `-yugenscanchunk` blocks (default 1,000, 1 to
+100,000; `yugen_getinfo` shows the engine the chain up to the step's end). A step that takes over 30 s halves the next one;
+one that takes 300 s is stopped and repeated with a quarter of the blocks. A stop or crash loses at most one step. The first
+session with the mailbox hosts follows at once; later ones keep Y-16's schedule and delay.
+
+**The state against the chain.** Before every engine run and every answer ycashd compares `yugenwallet/wallet.json` with its
+own note tree: the tree size after each scanned block, the commitments in order, each note against the leaf at its place,
+each spend. The result does not depend on how the file came to be (a run that failed after it saved, a crash, an older
+release, a reorganisation, a copy). A state that differs is not final; it goes back to the fork if no Yugen output was
+scanned above it, else the account is scanned again from the activation height, as with `-rescan`. An engine that keeps
+block hashes goes back by itself where it sees the fork. A state of another wallet file (`seed_fp`) is never shown, changed
+or scanned.
+
+**What ycashd adds to the state file.** The pinned engine marks a note as spent only when it reads the block with the spend;
+a note the hosts name later stays unspent. ycashd marks it from its own nullifier set after each run and in each answer.
+A note beyond the scanned blocks (the hosts can be ahead) is not shown.
+
+**Outgoing tags.** The engine finds the change of the account's own payments by their outgoing tags (spec §7.5) and tries 20
+beyond its counter of the period of 8,064 blocks, which a restored wallet does not have. Before each run ycashd derives the
+account's tags (`src/wallet/yugentags.h`), looks for them in the blocks the engine is about to read, up to 4,096 beyond the
+last one found, and sets the counter. So all change is found, and no tag on the chain is used again after a restore.
+
+**One-time addresses.** A state does not list the one-time addresses given out before a restore or by a copy of the wallet.
+So the first scan of an account (not of a new wallet's), of every state an earlier release made, and each `-rescan` also
+tries numbers 0 to 19 of the current day (spec §9.3, SPEC-62) and 0 to 39 of every earlier one, and 20 beyond the last paid
+one of a day (after a restore, that day's new addresses start at 20 or higher). They are listed only while the scan is at the
+7 days in which they can be paid (440 at a time if no higher number was paid, about 14 us each per output). Addresses the
+wallet issued itself, and paid ones, always stay listed. `ycashd-firstscan.txt` holds the progress, `ycashd-gap.txt` the
+numbers ycashd listed.
+
+Not found by a restore: a payment to a one-time address after 20 or more unpaid ones of the same day (40 for the first of a
+past day); one made more than 7 days after the address was given out (the engine's sender refuses it). A copy of the whole
+data directory counts as scanned: start it once with `-rescan`.
+
+**`z_gettotalbalance`** adds four fields; `last_sync` and `sync_incomplete` are the engine's names.
+
+| field | value |
+|---|---|
+| `yugen_status` | see below |
+| `yugen_scanned_height` | the chain is scanned for the account up to this block, or null |
+| `yugen_last_sync` | the hosts of `-yugenhosts` are read up to this block, or null |
+| `yugen_sync_incomplete` | why the amounts may not be all (text); null with `complete` and `inactive` |
+
+| `yugen_status` | meaning |
+|---|---|
+| `inactive` | Yugen is not active yet and nothing was scanned; the amounts (0) are final |
+| `no_account` | no account yet, or the state file is another wallet's; the amounts are 0 and say nothing |
+| `locked` | the wallet is locked, and the account is not made or not scanned to the tip; the amounts are as of the last scan and may be wrong after a reorganisation |
+| `scanning` | the same in an unlocked wallet, which goes on by itself: the first scan, blocks or a host session still to be read, a state that does not hold the node's chain, or the node more than 3 blocks behind its headers |
+| `incomplete` | as `complete`, but without `-yugenhosts`: payments to a short address are not found |
+| `complete` | the state holds the node's chain to at most 3 blocks below the tip, and the hosts are read to the last 16-block boundary |
+
+A client takes only `complete` and `inactive` for a balance. After every 16th block the status is `scanning` until the
+session with the hosts has run (about a minute). A session reads at most 1,536 blocks and there is one per 16 blocks: after a
+month offline the status is `scanning` for about 8 hours. The pinned engine reads the packages from the first host only: one
+that this host leaves out is not noticed, and the status is `complete`.
+
+**`z_getbalance`** of a Yugen address gives an amount with `complete`, `incomplete` and `inactive`, and between a 16-block
+boundary and its session if the hosts were read to the boundary before; payments to the short address of the last 32 blocks
+can be missing then. Else it fails (-4, "the balance is not known yet"), also in a locked wallet more than 3 blocks behind.
+
+A note spent by a transaction in the mempool, or by a transfer this node still follows, is not spendable, whatever the state
+file says. Its change is counted once the payment is mined: until then the amounts, `yugen_pending` too, are lower by the
+whole note, also with `complete`.
+
+**Waiting.** An RPC call waits about 10 s for a running engine call and runs a scan of its own for at most 10 s; longer scans
+are the background thread's. At most half of `-rpcthreads` wait, further calls do not: the balance and list calls answer from
+the last state, `z_getnewaddress "yugen"` fails (-4, busy). The engine's calls into the node have an HTTP worker of their
+own. A payment from the account is refused until the account is scanned. The lists (`z_listunspent`, `listtransactions`, ...)
+do not say that they are unfinished: the newest rows can be missing. When the engine fails, the amounts are the last known
+ones, with `yugen_error`.
+
+**Backups.** Every dump of a wallet with an account has the `yugenseed=` line, marked `unused=1` if nobody can have an address
+of it. An import with another Yugen seed takes the place of such an account only: the wallet's phrase was made in this data
+directory (`ycashd-unused.txt`, removed before the first engine call that is not a scan), no address was given out, and the
+finished scan found no note. Otherwise the wallet keeps its account, imports and scans for everything else, and reports the
+other account as not imported (no error if its line says `unused=1`: that is as of the dump, so import an old dump of a wallet
+used since into a new wallet). A copy of the data directory made before the first use
+passes for unused until its scan finds a payment. `importwallet` of a file with that line, and `encryptwallet`, wait up to a
+minute for a running engine call (they fail at once, with nothing changed, while half of the RPC threads wait already);
+`importwallet` another minute for the scan of an account it may replace.
+
+`listtransactions` and `gettransaction` rows of the account carry `time` (and `blocktime`).
+
+Options not taken: a scan in the node itself (a second implementation of the engine); making the account at the first
+balance call (a read would write keys); a new RPC for the status (balance readers would not see it).
+
 ### Not done / open
 - yewd adopts N-A2 (yew yugen/seedsafe: the signer derives it; shared vector `3a3287aa…d538c` for the phrase
   "abandon x11 about" in yewd-signer, yewd-yugen and qa/rpc-tests/yugen_wallet_encrypted.py). Same addresses
   across yewd and ycashd follow from the same seed; not run end to end through yewd.
+- After a phrase restore, `z_getbalance <old address>` answers "not found" until `z_getnewaddress yugen` returns that
+  address again.
 - `listtransactions` merges Yugen rows by confirmations before from/count paging; `asOfHeight` omits Yugen rows; no
   `listsinceblock`/`z_viewtransaction` rows.
-- `otag_counters` are not randomised on restore (possible otag reuse after a seed-only restore).
 
 
 ## Helper build
