@@ -18,7 +18,7 @@ from test_framework.util import PQREADY_BRANCH_ID, assert_equal, nuparams, signi
 from test_framework import pq
 from test_framework import pqshared
 from test_framework import vault as v
-from test_framework.yellowback_util import YCASH_CANOPY_BRANCH_ID, YCASH_UPGRADE_ARGS, mine_block_raw, wif_to_secret
+from test_framework.yellowback_util import YCASH_CANOPY_BRANCH_ID, YCASH_UPGRADE_ARGS, mine_block_raw, template_coinbase, wif_to_secret
 
 ACTIVATION = 120
 VALUE = 2000000
@@ -144,6 +144,7 @@ class PQSharedBlocksTest(BitcoinTestFramework):
         self.double_spends()
         self.mixed_and_large()
         self.template_with_unconfirmed_coins()
+        self.coinbase_coin()
         self.reorganisation()
 
     def below_activation(self):
@@ -260,6 +261,26 @@ class PQSharedBlocksTest(BitcoinTestFramework):
         assert_equal([t['hash'] for t in n.getblocktemplate()['transactions']], [txid, child])
         self.generate(1)
         assert_equal(n.getblock(n.getbestblockhash())['tx'][1:], [txid, child])
+
+    def coinbase_coin(self):
+        print('A coinbase output and an ordinary coin of one address are one group')
+        n = self.nodes[0]
+        coinbase, template = template_coinbase(n)
+        coinbase.vout[0].scriptPubKey = self.a.spk
+        value = coinbase.vout[0].nValue
+        assert_equal(mine_block_raw(BothNodes(self.nodes), [], coinbase=coinbase, gbt=template)[0], None)
+        txid = n.getblock(n.getbestblockhash())['tx'][0]
+        self.generate(100)
+        coins = self.fund([self.a.spk]) + [((txid, 0), value, self.a.spk)]
+        for order in (coins, coins[::-1]):
+            tx = self.shared(order, self.a)
+            assert_equal([bool(i.scriptSig) for i in tx.vin], [True, False])
+            if order is coins:
+                script = tx.vin[0].scriptSig
+                tx.vin[0].scriptSig = b''
+                assert_equal(self.verdict([tx]), GROUP)
+                tx.vin[0].scriptSig = script
+        assert_equal(self.verdict([tx]), None)
 
     def reorganisation(self):
         print('Below PQREADY the mempool and the template drop a shared spend')

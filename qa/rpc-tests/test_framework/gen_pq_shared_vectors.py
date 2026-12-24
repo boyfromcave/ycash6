@@ -273,6 +273,10 @@ def _scheme_cases(case_, prefix, a, b, other):
     tx, spent = make_tx([(A, 100000, 0xFFFFFFFF), (A, 250000, 0), (A, 5, 0x00400001)])
     share(tx, spent, a)
     case('different sequences', tx, spent, 'LMM', [OK] * 3, True, 20)
+    tx, spent = make_tx([(A, 100000), (A, 250000)])
+    tx.vin[1].prevout = COutPoint(tx.vin[0].prevout.hash, 1)
+    share(tx, spent, a)
+    case('2 outputs of one transaction', tx, spent, 'LM', [OK, OK], True, 20)
     for label, branch in (('Vault', VAULT_BRANCH_ID), ('Yugen', YUGEN_BRANCH_ID)):
         tx, spent = make_tx([(A, 100000), (A, 250000)])
         share(tx, spent, a, branch)
@@ -429,6 +433,26 @@ def _scheme_cases(case_, prefix, a, b, other):
         tx, spent = make_tx([(A, 100000), (stranger.script, 250000)])
         share(tx, spent, a, check=False)
         case('member with ' + label, tx, spent, 'NN', [EVAL_FALSE, PQ_SHARED], False, 40)
+    # One key hash under two schemes is two scripts, so two groups. No key has this hash under the other scheme
+    # (it covers the scheme), so a group of the twin script never verifies.
+    twin = A[:33] + bytes([0x50 + other.scheme]) + A[34:]
+    tx, spent = make_tx([(A, 100000), (twin, 250000)])
+    sign_one(tx, spent, 0, a)
+    case('signed coin, then an empty one of the same key hash and the other scheme', tx, spent, 'NN', [OK, PQ_SHARED], False, 40)
+    tx, spent = make_tx([(twin, 250000), (A, 100000)])
+    sign_one(tx, spent, 1, a)
+    case('empty coin of the same key hash and the other scheme, then a signed one', tx, spent, 'NN', [PQ_SHARED, OK], False, 40)
+    tx, spent = make_tx([(A, 100000), (twin, 250000)])
+    share(tx, spent, a, check=False)
+    case('shared message, then an empty coin of the same key hash and the other scheme', tx, spent, 'NN',
+         [EVAL_FALSE, PQ_SHARED], False, 40)
+    tx, spent = make_tx([(A, 100000), (twin, 90000), (A, 250000), (twin, 80000)])
+    share(tx, spent, a)
+    tx.vin[1].scriptSig = pq.pq_scriptsig(other.pk, raw_sign(other, sh.shared_digest(tx, spent, twin, PQREADY_BRANCH_ID)) + bytes([SHARED]))
+    case('two groups of the same key hash, one of each scheme', tx, spent, 'LLMM', [OK, EVAL_FALSE, OK, OK], True, 40)
+    tx, spent = make_tx([(A, 100000), (A[:32] + bytes([A[32] ^ 1]) + A[33:], 250000)])
+    sign_one(tx, spent, 0, a)
+    case('signed coin, then an empty one whose key hash differs in its last byte', tx, spent, 'NN', [OK, PQ_SHARED], False, 40)
     tx, spent = make_tx([(A, 100000), (A, 250000)])
     sign_one(tx, spent, 1, a)
     case('first input empty, second signed the ordinary way', tx, spent, 'NN', [PQ_SHARED, OK], False, 40)
@@ -472,6 +496,8 @@ def _scheme_cases(case_, prefix, a, b, other):
     for name, script, error, sig_ops in (
             # 01 <scheme> instead of OP_<scheme>, and an unregistered scheme: not PQ coins (§2.1)
             ('coin of the same key with the scheme as a data push', A[:33] + bytes([1, a.scheme, 0xc2]), INVALID_STACK, 20),
+            ('coin of the same key with OP_PUSHDATA1 before the key hash', b'\x4c' + A, INVALID_STACK, 20),
+            ('coin of the same key with OP_NOP after the script', A + b'\x61', INVALID_STACK, 20),
             ('coin of scheme 4', A[:33] + b'\x54\xc2', PQ_SCHEME, 20),
             ('P2SH coin that wraps the same script', v.p2sh_script(A), INVALID_STACK, 0),
             ('vault coin of the same owner', vault, INVALID_STACK, 40),

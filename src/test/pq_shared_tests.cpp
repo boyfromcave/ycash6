@@ -243,7 +243,7 @@ BOOST_AUTO_TEST_CASE(case_vectors)
 {
     const std::map<std::string, PQShareRole> names = {{"NONE", NONE}, {"LEADER", LEADER}, {"MEMBER", MEMBER}};
     const UniValue& cases = Vectors()["cases"];
-    BOOST_REQUIRE_EQUAL(cases.size(), 161U);
+    BOOST_REQUIRE_EQUAL(cases.size(), 177U);
     for (const UniValue& v : cases.getValues()) {
         BOOST_TEST_CONTEXT(v["name"].get_str()) {
             const CTransaction tx = VectorTx(v);
