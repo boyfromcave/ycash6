@@ -1242,9 +1242,11 @@ void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
     // also covers a foreign key a wallet stored with its index before that rule, whenever the wallet can read
     // the secret. A locked wallet trusts the stored index (its keys come from its own derivation or an import
     // made while unlocked).
+    // The lock state is read again after the reads. The timer of walletpassphrase locks without cs_wallet;
+    // unlocking needs cs_wallet, held here.
     if (!IsLocked()) {
         CPQKey key;
-        if (!GetPQKey(id, key) || !IsOwnPQKey(key))
+        if ((!GetPQKey(id, key) || !IsOwnPQKey(key)) && !IsLocked())
             return;
     }
     if (!SetPQIssued(id.scheme, index + 1))
