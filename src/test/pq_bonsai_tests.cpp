@@ -11,6 +11,8 @@
 #include "main.h"
 #include "policy/pqfeatures.h"
 #include "script/interpreter.h"
+#include "streams.h"
+#include "support/cleanse.h"
 #include "test/data/pq_bonsai_kat.json.h"
 #include "test/data/pq_bonsai_vectors.json.h"
 #include "test/test_bitcoin.h"
@@ -27,6 +29,25 @@
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
+
+// bonsai.cpp a second time, as seam::pq, over a bridge whose signer answers what a test sets. Every header that file
+// includes is included above, so here they add nothing.
+namespace seam {
+uint8_t status, fill;
+namespace bonsai {
+bool verify(rust::Slice<const uint8_t>, const std::array<uint8_t, 32>&, rust::Slice<const uint8_t>) { return false; }
+bool keygen(rust::Slice<const uint8_t>, uint8_t, std::array<uint8_t, 40>&) { return false; }
+uint8_t sign(rust::Slice<const uint8_t>, uint8_t, const std::array<uint8_t, 32>&, rust::Slice<uint8_t> out)
+{
+    memset(out.data(), fill, out.size());
+    return status;
+}
+} // namespace bonsai
+namespace pq {
+using namespace ::pq;
+}
+#include "crypto/pq/bonsai.cpp"
+} // namespace seam
 
 BOOST_FIXTURE_TEST_SUITE(pq_bonsai_tests, BasicTestingSetup)
 
@@ -249,7 +270,9 @@ BOOST_AUTO_TEST_CASE(verifier_refuses)
 
     // One bit of the key or of the signature (first and last), or the digest of another transaction.
     for (const char* name : {"key-bit", "key-bit-committed", "signature-bit-first", "signature-bit-last", "changed-output",
-                             "changed-spent-value", "wrong-branch-id"}) {
+                             "changed-spent-value", "wrong-branch-id",
+                             // Only one byte of the root, or one step of one chain, is wrong in these.
+                             "root-first-byte", "root-last-byte", "digit-sum-233-layer-2"}) {
         v.Parts(name, pk2, sig2, digest2);
         BOOST_CHECK_MESSAGE(pk2 != pk || sig2 != sig || digest2 != digest, name);
         BOOST_CHECK_MESSAGE(!pq::BonsaiVerify(pk2, digest2, sig2), name);
@@ -316,8 +339,15 @@ BOOST_AUTO_TEST_CASE(signer_releases_only_what_it_checked)
     BOOST_CHECK_EQUAL(bonsai::test_only_release(In(pk), msg, In(faulty), In(sig), Out(out)), 2);
     // Two equal runs whose signature does not verify.
     BOOST_CHECK_EQUAL(bonsai::test_only_release(In(pk), msg, In(faulty), In(faulty), Out(out)), 2);
-    // Two equal runs that verify with a counter that is not the smallest.
+    // Two equal runs that verify with a counter that is not the smallest, in each layer.
     BOOST_CHECK_EQUAL(bonsai::test_only_release(In(pk), msg, In(second), In(second), Out(out)), 2);
+    for (const char* name : {"second-counter-layer-1", "second-counter-layer-2"}) {
+        v.Parts(name, pk2, sig3, digest2);
+        BOOST_REQUIRE_MESSAGE(pk2 == pk && digest2 == digest && sig3 != sig && sig3 != second, name);
+        BOOST_CHECK_MESSAGE(pq::BonsaiVerify(pk, digest, sig3), name);
+        BOOST_CHECK_MESSAGE(!bonsai::test_only_is_canonical(In(pk), msg, In(YCASH), In(sig3)), name);
+        BOOST_CHECK_EQUAL(bonsai::test_only_release(In(pk), msg, In(sig3), In(sig3), Out(out)), 2);
+    }
     // The signer makes both runs: a bit changed in either one stops the signature.
     const valtype seed = Hex(v.keys.at("hd-0"), "seed");
     BOOST_CHECK_EQUAL(bonsai::test_only_sign(In(seed), 0, msg, In(YCASH), 1, Out(out)), 2);
@@ -337,6 +367,33 @@ BOOST_AUTO_TEST_CASE(signer_releases_only_what_it_checked)
         BOOST_CHECK_EQUAL(bonsai::test_only_release(In(pk), msg, In(sig), In(sig), Out(wrong)), 1);
         BOOST_CHECK(wrong == valtype(n, 0x5a));
     }
+}
+
+// Only status 0 of the signer is a signature. Any other one leaves no bytes, whatever the signer wrote.
+BOOST_AUTO_TEST_CASE(signer_status)
+{
+    const valtype seed(pq::BONSAI_SEED_SIZE, 7);
+    for (int status = 0; status < 256; status++) {
+        for (const uint8_t fill : {0x00, 0x5a}) {
+            seam::status = status;
+            seam::fill = fill;
+            valtype sig{1};
+            std::string error = "x";
+            const bool ok = seam::pq::BonsaiSign(seed, pq::BonsaiMode::REGULAR, uint256(), sig, error);
+            BOOST_CHECK_MESSAGE(ok == (status == 0), status);
+            if (status == 0) {
+                BOOST_CHECK(sig == valtype(SIG, fill) && error.empty());
+            } else {
+                BOOST_CHECK_MESSAGE(sig.empty() && error == "pqbonsai-signer-fault", status);
+            }
+        }
+    }
+    // A seed of another length does not get to the signer.
+    seam::status = 0;
+    valtype sig{1};
+    std::string error;
+    BOOST_CHECK(!seam::pq::BonsaiSign(valtype(59, 7), pq::BonsaiMode::REGULAR, uint256(), sig, error));
+    BOOST_CHECK(sig.empty() && error == "pqbonsai-signer-fault");
 }
 
 BOOST_AUTO_TEST_CASE(bad_keys_and_modes)

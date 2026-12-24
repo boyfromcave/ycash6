@@ -26,7 +26,7 @@ bool BonsaiVerify(const std::vector<unsigned char>& pk, const uint256& msg, cons
 bool BonsaiKeyGen(const std::vector<unsigned char>& seed, BonsaiMode mode, std::vector<unsigned char>& pk)
 {
     pk.clear();
-    std::array<uint8_t, 40> out;
+    std::array<uint8_t, 40> out{};
     if (seed.size() != BONSAI_SEED_SIZE || !bonsai::keygen({seed.data(), seed.size()}, (uint8_t)mode, out)) return false;
     pk.assign(out.begin(), out.end());
     return true;

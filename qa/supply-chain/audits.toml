@@ -3369,7 +3369,9 @@ Read in part: src/trace.rs (the `trace` feature is off here), src/bin/verify.rs 
 Not read: src/tests.rs, tests/, examples/, host/ (Python), the other files of docs/, .github/.
 Its dependency blake2 0.10.6 has its own entry.
 
-Found: `#![forbid(unsafe_code)]`; the library reads no file, environment variable or clock and opens no socket or process.
+Found: `#![forbid(unsafe_code)]`; the library's own code reads no file, environment variable or clock and opens no socket or
+process. Key setup, in both modes, asks std's `available_parallelism` for the number of CPUs, and on Linux that reads files
+under /proc and /sys (the cgroup CPU limit).
 `verify` and `is_canonical` allocate nothing, reject every other key, signature and context length first and then read
 fixed-size fields only. The signer can panic (one-time counter exhausted, a thread that cannot be started), and key setup
 in custody mode starts one thread per CPU. 0.4.0 leaves hash states and full secret digests on the stack unwiped; upstream
