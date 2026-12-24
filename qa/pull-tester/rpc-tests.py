@@ -391,6 +391,8 @@ EXTENDED_SCRIPTS = [
     'yugen_bundle_supersede.py',
     'yugen_leaf_wait.py',
     'yugen_leaf_pool_cap.py',
+    'yugen_wallet_restore.py',        # the account a phrase restore makes and scans by itself (real engine, no proofs)
+    'yugen_wallet_states.py',         # its state file against the chain, imports, a busy engine
     'yugen_wallet_encrypted.py',
     'yugen_wallet_rescan.py',
     'yugen_wallet.py',

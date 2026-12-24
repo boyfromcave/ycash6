@@ -46,7 +46,7 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import VAULT_BRANCH_ID, assert_equal, nuparams, start_node
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import STUB_SCAN, wait_scanned, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
@@ -94,6 +94,7 @@ out({'error': 'stub: unknown mode ' + mode})
 # node it is pointed at (-node), authorised by the credential file (-rpccookiefile); a refusal is its error.
 ENGINE = r'''#!%(py)s
 import base64, json, os, sys, time, urllib.request
+%(scan)s
 d = os.environ['YUGEN_STUB_DIR']
 opts = dict(a[1:].split('=', 1) for a in sys.argv[1:] if a.startswith('-') and '=' in a)
 args = [a for a in sys.argv[1:] if not a.startswith('-')]
@@ -107,6 +108,7 @@ def rpc(m, p):
         return json.loads(urllib.request.urlopen(req, timeout=120).read())
     except urllib.error.HTTPError as e:
         return json.loads(e.read())
+scan()
 if method == 'getaddress':
     print(json.dumps('yqstubaccount0001'))
 elif method in ('send', 'withdraw'):
@@ -117,8 +119,8 @@ elif method in ('send', 'withdraw'):
         sys.exit(1)
     # as the engine's mark_pending: the note it spent is pending under the txid the node answered
     wf = os.path.join(opts['datadir'], 'wallet.json')
-    st = json.load(open(wf)) if os.path.exists(wf) else {}
-    st.setdefault('notes', []).append({'nf': r['result']['nf1'], 'v': 100000, 'pending': r['result']['txid'], 'spent_in': None})
+    st = json.load(open(wf))
+    st['notes'].append({'pos': 1 << 30, 'height': st['scanned'], 'nf': r['result']['nf1'], 'v': 100000, 'pending': r['result']['txid'], 'spent_in': None})
     json.dump(st, open(wf, 'w'))
     print(json.dumps({'txid': r['result']['txid'], 'nf1': r['result']['nf1'], 'node_answer': r['result']}))
 else:
@@ -140,7 +142,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         for name, body in (('builder', BUILDER), ('engine', ENGINE)):
             p = os.path.join(self.stub, name)
             with open(p, 'w') as f:
-                f.write(body % {'py': sys.executable})
+                f.write(body % {'py': sys.executable, 'scan': STUB_SCAN})
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         self.args = list(YCASH_UPGRADE_ARGS) + [
             '-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
@@ -208,6 +210,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         self.wait_wallet(lambda: len(node.listunspent(1, 9999999, [ta])) == 1)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
+        wait_scanned(node)
 
         # a stub deposit (its record holds a leaf transaction the transfers below are made from)
         op = node.z_sendmany(ta, [{'address': DEST, 'amount': Decimal('1')}], 1)

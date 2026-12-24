@@ -42,7 +42,7 @@ from test_framework.util import (
     VAULT_BRANCH_ID, assert_equal, bitcoind_processes, nuparams, start_node, stop_node, wait_bitcoinds,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import STUB_SCAN, wait_scanned, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
@@ -93,11 +93,13 @@ out({'error': 'stub: unknown mode ' + mode})
 
 ENGINE = r'''#!%(py)s
 import json, os, sys, time
+%(scan)s
 d = os.environ['YUGEN_STUB_DIR']
 args = [a for a in sys.argv[1:] if not a.startswith('-')]
 method = args[0]
 open(os.path.join(d, 'engine.log'), 'a').write(json.dumps({'method': method, 't': time.time(),
     'bundlers': os.environ.get('YEWD_YUGEN_BUNDLERS'), 'argv': sys.argv[1:]}) + '\n')
+scan()
 if method == 'getaddress':
     print(json.dumps('yqstubaccount0001'))
 elif method == 'send':
@@ -122,7 +124,7 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         for name, body in (('builder', BUILDER), ('engine', ENGINE)):
             p = os.path.join(self.stub, name)
             with open(p, 'w') as f:
-                f.write(body % {'py': sys.executable})
+                f.write(body % {'py': sys.executable, 'scan': STUB_SCAN})
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         self.args = list(YCASH_UPGRADE_ARGS) + [
             '-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
@@ -202,6 +204,7 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         self.wait_wallet(lambda: len(node.listunspent(1, 9999999, ta)) == 6)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
+        wait_scanned(node)
 
         # 1. two deposits and a transfer, back to back, one async worker, no block in between
         h0 = node.getblockcount()
