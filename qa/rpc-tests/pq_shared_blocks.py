@@ -29,6 +29,7 @@ SCRIPT_FAILED = 'mandatory-script-verify-flag-failed (%s)'
 FALSE = SCRIPT_FAILED % 'Script evaluated without error but finished with a false/empty top stack element'
 OLD_BRANCH = 'old-consensus-branch-id (Expected %08x, found %08x)' % (PQREADY_BRANCH_ID, YCASH_CANOPY_BRANCH_ID)
 GROUP = SCRIPT_FAILED % 'OP_CHECKPQSIG shared signature group not valid'
+NOT_PUSH = SCRIPT_FAILED % pqshared.SIG_PUSHONLY
 BAD_OPCODE = SCRIPT_FAILED % 'Opcode missing or not understood'
 
 
@@ -118,10 +119,17 @@ class PQSharedBlocksTest(BitcoinTestFramework):
         pqshared.sign_group(tx, spent, key.spk, key.scheme, key.pk, key.sk, branch or signing_branch_id(self.nodes[0]), processes=4)
         return tx
 
-    def sign(self, tx, spent, i, key):
+    def script_sig(self, key, msg, last):
+        return pq.pq_scriptsig(key.pk, pq.sign(key.scheme, key.sk, msg, 4) + bytes([last]))
+
+    def sign(self, tx, spent, i, key, last=pq.SIGHASH_ALL):
         """An ordinary signature on input i."""
-        msg = pq.pq_sighash(tx, i, key.spk, spent[i][0], signing_branch_id(self.nodes[0]))
-        tx.vin[i].scriptSig = pq.pq_scriptsig(key.pk, pq.sign(key.scheme, key.sk, msg, 4) + bytes([pq.SIGHASH_ALL]))
+        msg = pqshared.ordinary_digest(tx, i, key.spk, spent[i][0], signing_branch_id(self.nodes[0]), last)
+        tx.vin[i].scriptSig = self.script_sig(key, msg, last)
+
+    def shared_sig(self, tx, spent, key, last=pqshared.SIGHASH_PQ_SHARED):
+        """The scriptSig of a signature over the shared message of `key`'s script."""
+        return self.script_sig(key, pqshared.shared_digest(tx, spent, key.spk, signing_branch_id(self.nodes[0])), last)
 
     def shared(self, coins, key, outputs=None):
         tx, spent = self.spend(coins, outputs)
@@ -140,6 +148,7 @@ class PQSharedBlocksTest(BitcoinTestFramework):
         self.generate(ACTIVATION - 12)
         self.below_activation()
         self.leaders_and_members()
+        self.last_byte_and_strangers()
         self.malformed_groups()
         self.double_spends()
         self.mixed_and_large()
@@ -197,6 +206,36 @@ class PQSharedBlocksTest(BitcoinTestFramework):
         for n in self.nodes:
             shown = n.getblock(n.getbestblockhash(), 2)['tx'][1]
             assert_equal([i['scriptSig'] for i in shown['vin'][1:]], [{'asm': '', 'hex': ''}] * 19)
+
+    def last_byte_and_strangers(self):
+        print('Only the byte 0x11 ends the leader\'s signature, and only a leader signs the shared message')
+        near = self.a.spk[:34] + b'\x61'                       # OP_NOP in place of OP_CHECKPQSIG: anyone can spend it
+        p2sh = v.p2sh_script(self.a.spk)
+        coins = self.fund([self.a.spk, self.b.spk, self.a.spk, near, p2sh, p2sh])
+        tx, spent = self.spend(coins[:5])
+        self.sign(tx, spent, 1, self.b, pqshared.SIGHASH_PQ_SHARED)
+        wrapped = self.script_sig(self.a, pqshared.ordinary_digest(tx, 4, self.a.spk, VALUE, signing_branch_id(self.nodes[0])), pq.SIGHASH_ALL)
+        tx.vin[4].scriptSig = wrapped + v.push(self.a.spk)
+        self.share(tx, spent, self.a)
+        good = [i.scriptSig for i in tx.vin]
+        assert_equal([bool(s) for s in good], [True, True, False, False, True])
+        for i, script, answer in (
+                (0, self.shared_sig(tx, spent, self.a, 0x01), FALSE),
+                (0, self.shared_sig(tx, spent, self.a, 0x91), FALSE),
+                (0, b'\x51\x61' + good[0], NOT_PUSH),
+                (1, self.shared_sig(tx, spent, self.b), FALSE),
+                (4, self.shared_sig(tx, spent, self.a) + v.push(self.a.spk), FALSE)):
+            tx.vin[i].scriptSig = script
+            assert_equal(self.verdict([tx]), answer)
+            tx.vin[i].scriptSig = good[i]
+        # Two P2SH coins of one script form no group, whatever they wrap.
+        two, spent = self.spend(coins[4:])
+        msg = pqshared.shared_digest(two, spent, self.a.spk, signing_branch_id(self.nodes[0]))
+        two.vin[0].scriptSig = self.script_sig(self.a, msg, pqshared.SIGHASH_PQ_SHARED) + v.push(self.a.spk)
+        assert_equal(self.verdict([two]), FALSE)
+        # What is not a push stays allowed where nothing is shared.
+        tx.vin[1].scriptSig = b'\x51\x61' + good[1]
+        assert_equal(self.verdict([tx]), None)
 
     def malformed_groups(self):
         print('A malformed group is refused')

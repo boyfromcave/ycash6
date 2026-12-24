@@ -325,6 +325,39 @@ def _scheme_cases(case_, prefix, a, b, other):
     tx, spent = make_tx([(A, 100000), (long_script(253), 7000), (A, 250000)])
     share(tx, spent, a)
     case('group and a coin with a script of 253 bytes', tx, spent, 'LNM', [OK] * 3, False, 20)
+    # Two scripts of 35 bytes that are one byte away from a post-quantum coin, valid with an empty scriptSig
+    near = (('the same script but OP_NOP in place of OP_CHECKPQSIG', A[:34] + b'\x61'),
+            ('a script of 35 bytes with the last two of a post-quantum coin', b'\x51' + b'\x61' * 31 + b'\x02' + A[33:]))
+    for name, script in near:
+        assert len(script) == 35
+        tx, spent = make_tx([(A, 100000), (A, 250000), (script, 300000)])
+        share(tx, spent, a)
+        case('group and ' + name + ', empty scriptSig', tx, spent, 'LMN', [OK] * 3, False, 20)
+    # Two coins of one script that is no post-quantum coin, a push on the first and nothing on the second: no group.
+    for name, script, error, sig_ops in (
+            near[0] + (OK, 0), near[1] + (OK, 0),
+            ('P2SH of the same script', v.p2sh_script(A), [EVAL_FALSE, INVALID_STACK], 0),
+            ('the same script with the scheme as a data push', A[:33] + bytes([1, a.scheme, 0xc2]), INVALID_STACK, 40),
+            ('the same script with OP_PUSHDATA1 before the key hash', b'\x4c' + A, INVALID_STACK, 40),
+            ('the same script with OP_NOP after it', A + b'\x61', INVALID_STACK, 40),
+            ('the same key hash and scheme 4', A[:33] + b'\x54\xc2', PQ_SCHEME, 40)):
+        tx, spent = make_tx([(ANYONE, 7000), (script, 100000), (script, 250000)])
+        tx.vin[1].scriptSig = b'\x51'
+        case('2 coins, ' + name, tx, spent, 'NNN', [OK] + (error if isinstance(error, list) else [error] * 2), False, sig_ops)
+    # Only the leader signs the shared message; another signature of the transaction keeps the ordinary one.
+    tx, spent = make_tx([(A, 100000), (B, 90000), (A, 250000)])
+    share(tx, spent, a)
+    sign_one(tx, spent, 1, b, hashtype=SHARED)
+    name = 'group and a coin of another address signed the ordinary way with byte 0x11'
+    case(name, tx, spent, 'LNM', [OK] * 3, True, 40)
+    case(name + ', under STRICTENC', tx, spent, 'LNM', [OK, SIG_HASHTYPE, OK], True, 40, flags=BASE + ['STRICTENC'])
+    tx = tx.copy()
+    tx.vin[1].scriptSig = pq.pq_scriptsig(b.pk, raw_sign(b, sh.shared_digest(tx, spent, B, PQREADY_BRANCH_ID)) + bytes([SHARED]))
+    case('group and a coin of another address signed over the shared message', tx, spent, 'LNM', [OK, EVAL_FALSE, OK], True, 40)
+    tx = tx.copy()
+    sign_one(tx, spent, 1, b)
+    tx.vin[1].scriptSig = b'\x51\x61' + tx.vin[1].scriptSig
+    case('group and a signed coin of another address with an opcode that is not a push', tx, spent, 'LNM', [OK] * 3, False, 40)
     yugen, yugen_spent = make_tx([(A, 100000), (A, 250000)], sh.YUGEN_VERSION_GROUP_ID)
     add_yugen(yugen)
     share(yugen, yugen_spent, a, YUGEN_BRANCH_ID)

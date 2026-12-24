@@ -36,6 +36,7 @@ SIG = b'\x51'
 
 # §2.11's table of invalid cases: the end of the row's name, for both schemes unless a list says otherwise.
 REQUIRED_INVALID = [
+    '2 coins, P2SH of the same script', 'group and a coin of another address signed over the shared message',
     'changed value of the leader\'s coin', 'changed value of the member\'s coin', 'changed value of a coin outside the group',
     'changed script of a coin outside the group', 'changed order of the spent coins', 'changed output value',
     'changed output script', 'changed sequence of the leader', 'changed sequence of the member',
@@ -61,6 +62,11 @@ REQUIRED_INVALID = [
     'coin of the same key with the scheme as a data push, empty scriptSig', 'coin of scheme 4, empty scriptSig',
     'first scriptSig is OP_0, second empty', 'v3 transaction, shared signature and an empty input']
 REQUIRED_VALID = [
+    'group and the same script but OP_NOP in place of OP_CHECKPQSIG, empty scriptSig',
+    'group and a script of 35 bytes with the last two of a post-quantum coin, empty scriptSig',
+    '2 coins, the same script but OP_NOP in place of OP_CHECKPQSIG',
+    'group and a coin of another address signed the ordinary way with byte 0x11',
+    'group and a signed coin of another address with an opcode that is not a push',
     '2 coins', '2 outputs of one transaction', '3 coins of equal value', '10 coins of different values', 'different sequences', 'two groups, interleaved',
     'group with P2PKH before', 'group with P2PKH between', 'group with P2PKH after',
     'group and a coin of another address signed alone', '2 coins signed one by one',
@@ -139,6 +145,12 @@ class Mutants(unittest.TestCase):
         ('scheme 4 is a PQ coin', "3: (40, 7812)}", "3: (40, 7812), 4: (1, 1)}"),
         ('one group for a key hash, whatever the scheme', "by_script.setdefault(bytes(script), [])",
          "by_script.setdefault(next((s for s in by_script if s[1:33] == bytes(script)[1:33]), bytes(script)), [])"),
+        ('any first byte', "len(s) == 35 and s[0] == 0x20 and", "len(s) == 35 and"),
+        ('any last byte of the script', "s[34] == 0xC2 and ", ""),
+        ('any script can be a group', "if pq_coin_scheme(script) is None or not any(", "if not any("),
+        ('beside a group 0x11 always means the shared message', "        if role == LEADER:\n            return",
+         "        if role == LEADER or (sig[-1] == SIGHASH_PQ_SHARED and groups(tx, spent)):\n            return"),
+        ('push-only for every input', "if role == LEADER and not is_push_only(script_sig)", "if not is_push_only(script_sig)"),
         ('20 bytes of the key hash compared', "by_script.setdefault(bytes(script), [])",
          "by_script.setdefault(next((s for s in by_script if s[1:21] == bytes(script)[1:21] and s[33:] == bytes(script)[33:]), bytes(script)), [])"),
         ('one coin of each funding transaction', "        by_script.setdefault(bytes(script), [])",
