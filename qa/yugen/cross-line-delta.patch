@@ -38,27 +38,27 @@ index fd558e320..74d2685f8 100644
      def rc_tree(self, name, **kw):
          """An rc-shaped tree: mainnet unset, testnet-yb-fast launched and named, the Vault-era protocol."""
 diff --git a/src/vault/node.cpp b/src/vault/node.cpp
-index ed9caf976..e551d11f5 100644
+index 0ecb48d19..7b5b638fb 100644
 --- a/src/vault/node.cpp
 +++ b/src/vault/node.cpp
-@@ -185,7 +185,7 @@ std::optional<std::string> RecheckPQScripts(const CTransaction& tx, const CCoins
-     if (tx.IsCoinBase() || GetPQSigOpCount(tx, view) == 0) return std::nullopt;
+@@ -188,7 +188,7 @@ std::optional<std::string> RecheckPQScripts(const CTransaction& tx, const CCoins
+     if (GetPQSigOpCount(tx, view) == 0) return std::nullopt;
      // Quantum spec R-A3: OP_CHECKPQSIG is defined over the ZIP-243 sighash of v4 transactions only.
-     // Refuse anything else explicitly rather than compute a ZIP-244 digest from the placeholders below.
+     // Refuse anything else explicitly rather than compute a ZIP-244 digest.
 -    if (tx.nVersionGroupId != SAPLING_VERSION_GROUP_ID) return std::string("non-v4 transaction (R-A3)");
 +    if (tx.nVersionGroupId != SAPLING_VERSION_GROUP_ID && tx.nVersionGroupId != YUGEN_VERSION_GROUP_ID) return std::string("non-v4 transaction (R-A3)");  // Yugen: ZIP-243 + hashYugen (N-TX)
-     // 6.20.0: the precomputed data takes every input's coin; an unknown coin is a placeholder,
-     // inert because only a v4 (ZIP-243) sighash is computed here (checked above).
+     // 6.20.0: the precomputed data takes every input's coin. All are known (checked above).
      std::vector<CTxOut> allPrevOutputs;
-@@ -236,7 +236,7 @@ std::optional<std::string> RecheckTemplateScripts(const CTransaction& tx, const
+     for (const CTxIn& in : tx.vin) {
+@@ -238,7 +238,7 @@ std::optional<std::string> RecheckTemplateScripts(const CTransaction& tx, const
              // Quantum spec R-A3: the vault templates are defined over the ZIP-243 sighash of v4
              // transactions only; refuse anything else explicitly rather than compute a ZIP-244
              // digest from the placeholders below.
 -            if (tx.nVersionGroupId != SAPLING_VERSION_GROUP_ID) return std::string("non-v4 transaction (R-A3)");
 +            if (tx.nVersionGroupId != SAPLING_VERSION_GROUP_ID && tx.nVersionGroupId != YUGEN_VERSION_GROUP_ID) return std::string("non-v4 transaction (R-A3)");  // Yugen: ZIP-243 + hashYugen (N-TX)
              // 6.20.0: the precomputed data takes every input's coin; an unknown coin is a
-             // placeholder, inert because only a v4 (ZIP-243) sighash is computed here.
-             std::vector<CTxOut> allPrevOutputs;
+             // placeholder, inert because only a v4 (ZIP-243) sighash is computed here: a template
+             // input is never in a shared signature group.
 diff --git a/src/yellowback/index.cpp b/src/yellowback/index.cpp
 index 421b84912..4b403fa71 100644
 --- a/src/yellowback/index.cpp

@@ -330,7 +330,7 @@ pair     yellowback_attest             report  W9     # attest
 pair     yellowback_attest_wallet      report  W9     # attest
 pair     yellowback_attest_bond        report  W9     # attest
 pair     yellowback_chainviz           report  W9     # attest
-excluded pq_shared_blocks              not-written: an empty script; the package that writes it settles its group
+excluded pq_shared_blocks              no-shared-signatures: koganyd refuses a shared spend until package SS-10, which settles the group
 excluded pq_shared_relay               not-written: an empty script; the package that writes it settles its group
 excluded signrawtransaction_pq_shared  not-written: an empty script; the package that writes it settles its group
 excluded wallet_pq_shared              not-written: an empty script; the package that writes it settles its group
