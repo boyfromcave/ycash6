@@ -20,6 +20,8 @@ identical src/test/data/yellowback_pq_vectors.json
 identical src/test/data/yellowback_tag_vectors.json
 identical src/test/data/pq_acvp_slhdsa.json
 identical src/test/data/pq_falcon_kat.json
+identical src/test/data/pq_multisig_spends.json
+identical src/test/data/pq_multisig_static.json
 identical qa/rpc-tests/test_framework/yellowback_golden.json
 identical qa/rpc-tests/test_framework/yellowback_model.py
 identical qa/rpc-tests/test_framework/SERIALISATION.md
