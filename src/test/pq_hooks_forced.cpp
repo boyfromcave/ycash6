@@ -4,16 +4,13 @@
 
 // The feature functions of shared signatures, Falcon multisig and Bonsai with every feature switched on. test_pq_hooks
 // links this file in place of the features' own object files, so that its tests see each hook being reached.
-// It defines every function of script/pqshared.cpp, script/pqmultisig.cpp, crypto/pq/bonsai.cpp,
-// policy/pqsharedpolicy.cpp and policy/pqmultisigpolicy.cpp that another file calls: with one missing the linker takes
+// It defines every function of script/pqshared.cpp, script/pqmultisig.cpp and crypto/pq/bonsai.cpp that another file calls: with one missing the linker takes
 // the feature's own file as well and reports duplicate symbols. Add the missing one here.
 
 #include "test/pq_hooks_forced.h"
 
 #include "crypto/pq/bonsai.h"
 #include "hash.h"
-#include "policy/pqmultisigpolicy.h"
-#include "policy/pqsharedpolicy.h"
 #include "script/interpreter.h"
 #include "script/pqmultisig.h"
 
@@ -21,7 +18,7 @@
 
 namespace forced {
 std::vector<CTxOut> relaySpent;
-bool multisigInput = false;
+bool sharedBuilt = true, multisigBuilt = true, bonsaiBuilt = true;
 int prechecks = 0;
 PQShareRole precheckRole = PQShareRole::NONE;
 unsigned int precheckFlags = 0;
@@ -35,12 +32,13 @@ int bonsaiCalls = 0;
 bool bonsaiOk = true;
 } // namespace forced
 
-bool PQSharedBuilt() { return true; }
-bool PQMultisigBuilt() { return true; }
-bool pq::BonsaiBuilt() { return true; }
+bool PQSharedBuilt() { return forced::sharedBuilt; }
+bool PQMultisigBuilt() { return forced::multisigBuilt; }
+bool pq::BonsaiBuilt() { return forced::bonsaiBuilt; }
 
 std::optional<PQSharedData> ComputePQShared(const CTransaction& tx, const std::vector<CTxOut>& spent)
 {
+    forced::relaySpent = spent;
     if (tx.nLockTime != forced::GROUP_LOCKTIME || spent.size() != tx.vin.size()) return std::nullopt;
     PQSharedData d;
     d.roles.assign(tx.vin.size() + 1, PQShareRole::MEMBER);
@@ -92,10 +90,3 @@ bool pq::BonsaiVerify(const std::vector<unsigned char>&, const uint256&, const s
 }
 bool pq::BonsaiKeyGen(const std::vector<unsigned char>&, BonsaiMode, std::vector<unsigned char>&) { return false; }
 bool pq::BonsaiSign(const std::vector<unsigned char>&, BonsaiMode, const uint256&, std::vector<unsigned char>&, std::string&) { return false; }
-
-bool HasPQSharedGroup(const CTransaction& tx, const std::vector<CTxOut>& spent)
-{
-    forced::relaySpent = spent;
-    return tx.nLockTime == forced::RELAY_GROUP_LOCKTIME;
-}
-bool HasPQMultisigInput(const std::vector<CTxOut>&) { return forced::multisigInput; }

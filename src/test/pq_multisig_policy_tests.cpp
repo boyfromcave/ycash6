@@ -15,7 +15,9 @@ BOOST_FIXTURE_TEST_SUITE(pq_multisig_policy_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(not_built)
 {
-    BOOST_CHECK(!HasPQMultisigInput({CTxOut(1, CScript() << std::vector<unsigned char>(32, 1) << OP_2 << OP_CHECKPQMULTISIG)}));
+    CMutableTransaction m;
+    m.vin.resize(1);
+    BOOST_CHECK(!HasPQMultisigInput(CTransaction(m), {CTxOut(1, CScript() << std::vector<unsigned char>(32, 1) << OP_2 << OP_CHECKPQMULTISIG)}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

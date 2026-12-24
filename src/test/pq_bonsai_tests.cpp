@@ -39,7 +39,9 @@ BOOST_AUTO_TEST_CASE(not_built)
     BOOST_CHECK(!pq::BonsaiSign(valtype(pq::BONSAI_SEED_SIZE), pq::BonsaiMode::REGULAR, uint256(), out, error));
     BOOST_CHECK(out.empty() && !error.empty());
     const CScript spk = CScript() << valtype(32, 1) << OP_3 << OP_CHECKPQSIG;
-    BOOST_CHECK(!HasPQBonsaiInput({CTxOut(1, spk)}));
+    CMutableTransaction m;
+    m.vin.resize(1);
+    BOOST_CHECK(!HasPQBonsaiInput(CTransaction(m), {CTxOut(1, spk)}));
     // With a height but without the code the coinbase list stays as it is.
     Consensus::Params p = Params(CBaseChainParams::REGTEST).GetConsensus();
     p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 10;
@@ -49,28 +51,19 @@ BOOST_AUTO_TEST_CASE(not_built)
     BOOST_CHECK(!IsPQCoinbaseSchemeUnusable(p, 10, spk));
 }
 
-BOOST_AUTO_TEST_CASE(scheme_flag_and_sizes)
+BOOST_AUTO_TEST_CASE(refused_with_and_without_the_flag)
 {
-    // The scheme needs both flags. Then 16 signature chunks (15 of 520 bytes, one of 13) and one key chunk.
-    const auto eval = [](size_t sigBytes, size_t pkBytes, unsigned int flags) {
-        const valtype sig(sigBytes, 1), pk(pkBytes, 1);
-        CScript s;
-        int n = 0;
-        for (size_t i = 0; i < sig.size(); i += 520, n++) s << valtype(sig.begin() + i, sig.begin() + std::min(sig.size(), i + 520));
-        s << (int64_t)n << pk << OP_1 << valtype(32, 1) << OP_3 << OP_CHECKPQSIG;
+    // A well-formed check of the scheme fails the script; it does not push false for the OP_NOT.
+    CScript s;
+    for (int i = 0; i < 15; i++) s << valtype(520, 1);
+    s << valtype(13, 1) << OP_16 << valtype(40, 1) << OP_1 << valtype(32, 1) << OP_3 << OP_CHECKPQSIG << OP_NOT;
+    const unsigned int pq = SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_VAULT;
+    for (const unsigned int flags : {pq, pq | SCRIPT_VERIFY_PQ_BONSAI}) {
         std::vector<valtype> stack;
-        ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
-        BOOST_CHECK_EQUAL(EvalScript(stack, s, flags, BaseSignatureChecker(), 1, &err), err == SCRIPT_ERR_OK);
-        if (err == SCRIPT_ERR_OK) BOOST_CHECK(stack.size() == 1 && stack[0].empty());   // false: nothing verifies yet
-        return err;
-    };
-    const unsigned int without = SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_VAULT, with = without | SCRIPT_VERIFY_PQ_BONSAI;
-    BOOST_CHECK_EQUAL(eval(7813, 40, without), SCRIPT_ERR_PQ_SCHEME);
-    BOOST_CHECK_EQUAL(eval(7813, 40, SCRIPT_VERIFY_PQ_BONSAI), SCRIPT_ERR_BAD_OPCODE);
-    BOOST_CHECK_EQUAL(eval(7813, 40, with), SCRIPT_ERR_OK);
-    for (const size_t n : {7812, 7814, 8320}) BOOST_CHECK_EQUAL(eval(n, 40, with), SCRIPT_ERR_PQ_SIZE);
-    BOOST_CHECK_EQUAL(eval(8321, 40, with), SCRIPT_ERR_PQ_CHUNK);
-    for (const size_t n : {39, 41}) BOOST_CHECK_EQUAL(eval(7813, n, with), SCRIPT_ERR_PQ_SIZE);
+        ScriptError err = SCRIPT_ERR_OK;
+        BOOST_CHECK(!EvalScript(stack, s, flags, BaseSignatureChecker(), 1, &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_SCHEME);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
