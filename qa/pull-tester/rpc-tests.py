@@ -299,6 +299,7 @@ BASE_SCRIPTS= [
     'reindex.py',
     'addressindex.py',
     'addressindex_same_block.py',
+    'insight_index_toggle.py',
     'lightwalletd_only.py',
     'yellowback_lightwalletd.py',
     'z_validateaddress_nowallet.py',

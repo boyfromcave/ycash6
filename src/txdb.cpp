@@ -833,6 +833,18 @@ bool CInsightExplorerDB::ReadTimestampBlockIndex(const uint256 &hash, unsigned i
     return true;
 }
 
+bool CInsightExplorerDB::HasEveryBlock(const CChain &chain)
+{
+    boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
+    std::pair<char, CTimestampBlockIndexKey> key;
+    int nBlocks = 0;
+    for (pcursor->Seek(DB_BLOCKHASHINDEX); pcursor->Valid() && pcursor->GetKey(key) && key.first == DB_BLOCKHASHINDEX; pcursor->Next()) {
+        const auto mi = mapBlockIndex.find(key.second.blockHash);
+        if (mi != mapBlockIndex.end() && chain.Contains(mi->second)) ++nBlocks;
+    }
+    return nBlocks >= chain.Height();
+}
+
 bool CInsightExplorerDB::WriteFlag(const std::string &name, bool fValue) {
     return Write(std::make_pair(DB_FLAG, name), fValue ? '1' : '0');
 }
@@ -894,6 +906,20 @@ bool CBlockTreeDB::SaplingNoDepositHeightsDiffer(int &height, int &oldKeyHeight)
     return Read(std::make_pair(DB_FLAG, std::string("saplingnodepositheight")), height) &&
            Read(std::make_pair(DB_FLAG, std::string(OLD_SAPLING_NO_DEPOSIT_HEIGHT_KEY)), oldKeyHeight) &&
            height != oldKeyHeight;
+}
+
+static const char* const INSIGHT_INDEX_STOP_KEY = "insightindexstop";
+
+bool CBlockTreeDB::WriteInsightIndexStop(const uint256 &tip) {
+    return Write(std::make_pair(DB_FLAG, std::string(INSIGHT_INDEX_STOP_KEY)), tip, true);
+}
+
+bool CBlockTreeDB::ReadInsightIndexStop(uint256 &tip) const {
+    return Read(std::make_pair(DB_FLAG, std::string(INSIGHT_INDEX_STOP_KEY)), tip);
+}
+
+bool CBlockTreeDB::EraseInsightIndexStop() {
+    return Erase(std::make_pair(DB_FLAG, std::string(INSIGHT_INDEX_STOP_KEY)), true);
 }
 
 bool CBlockTreeDB::ReadFlag(const std::string &name, bool &fValue) const {
