@@ -13,6 +13,8 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <utility>
@@ -51,6 +53,35 @@ class DiskCoins : public CCoinsViewDB
 public:
     DiskCoins() : CCoinsViewDB(COINS_DB, 1 << 20) {}
 };
+
+/** 2000 transactions of four coins, each with a row in `db`: every coin unspent, some or none. Returns the number of rows. */
+size_t Fill(CInsightExplorerDB& db, std::set<Outpoint>& unspent)
+{
+    std::vector<CAddressUnspentDbEntry> rows;
+    DiskCoins disk;
+    CCoinsViewCache cache(&disk);
+    for (int i = 0; i < 2000; ++i) {
+        const uint256 txid = GetRandHash();
+        CCoins coins;
+        for (size_t n = 0; n < 4; ++n) {
+            const Outpoint o(txid, n);
+            rows.push_back(Created(o, i));
+            coins.vout.push_back(CTxOut());
+            if (i % 3 == 0 || (i % 3 == 1 && n % 2 == 1)) {
+                coins.vout[n] = CTxOut(1000, CScript() << OP_TRUE);
+                unspent.insert(o);
+            }
+        }
+        coins.nHeight = i;
+        coins.nVersion = 1;
+        coins.Cleanup();
+        if (!coins.IsPruned()) *cache.ModifyCoins(txid) = coins;
+    }
+    BOOST_REQUIRE(cache.Flush());
+    BOOST_REQUIRE(db.UpdateAddressUnspentIndex(rows));
+    BOOST_REQUIRE_EQUAL(Listed(db).size(), rows.size());
+    return rows.size();
+}
 
 } // namespace
 
@@ -91,33 +122,8 @@ BOOST_AUTO_TEST_CASE(erase_spent_unspent_rows)
 {
     CInsightExplorerDB db(1 << 20, true);
     std::set<Outpoint> unspent;
-    std::vector<CAddressUnspentDbEntry> rows;
-    {
-        DiskCoins disk;
-        CCoinsViewCache cache(&disk);
-        for (int i = 0; i < 2000; ++i) {
-            // Transactions with every coin unspent, with some and with none.
-            const uint256 txid = GetRandHash();
-            CCoins coins;
-            for (size_t n = 0; n < 4; ++n) {
-                const Outpoint o(txid, n);
-                rows.push_back(Created(o, i));
-                coins.vout.push_back(CTxOut());
-                if (i % 3 == 0 || (i % 3 == 1 && n % 2 == 1)) {
-                    coins.vout[n] = CTxOut(1000, CScript() << OP_TRUE);
-                    unspent.insert(o);
-                }
-            }
-            coins.nHeight = i;
-            coins.nVersion = 1;
-            coins.Cleanup();
-            if (!coins.IsPruned()) *cache.ModifyCoins(txid) = coins;
-        }
-        BOOST_REQUIRE(cache.Flush());
-    }
-    BOOST_REQUIRE(db.UpdateAddressUnspentIndex(rows));
+    const size_t created = Fill(db, unspent);
     BOOST_REQUIRE(db.WriteFlag("insightexplorer", true));
-    BOOST_REQUIRE_EQUAL(Listed(db).size(), rows.size());
     const auto never = [] { return false; };
     size_t erased = 1;
     const auto keepsUnspent = [&] {
@@ -134,7 +140,7 @@ BOOST_AUTO_TEST_CASE(erase_spent_unspent_rows)
     {
         DiskCoins disk;
         BOOST_CHECK(!db.EraseSpentAddressUnspentIndex(disk, never, erased));
-        BOOST_CHECK_EQUAL(Listed(db).size(), rows.size());
+        BOOST_CHECK_EQUAL(Listed(db).size(), created);
     }
     {
         CDBWrapper raw(GetDataDir() / COINS_DB, 1 << 20);
@@ -144,11 +150,11 @@ BOOST_AUTO_TEST_CASE(erase_spent_unspent_rows)
     DiskCoins disk;
     // Stopped at the start and in the middle: no row of an unspent coin goes, and the next check ends the work.
     BOOST_CHECK(!db.EraseSpentAddressUnspentIndex(disk, [] { return true; }, erased));
-    BOOST_CHECK_EQUAL(Listed(db).size(), rows.size());
+    BOOST_CHECK_EQUAL(Listed(db).size(), created);
     int calls = 0;
     BOOST_CHECK(!db.EraseSpentAddressUnspentIndex(disk, [&] { return ++calls > 5; }, erased));
     BOOST_CHECK(erased > 0);
-    BOOST_CHECK_EQUAL(Listed(db).size(), rows.size() - erased);
+    BOOST_CHECK_EQUAL(Listed(db).size(), created - erased);
     BOOST_CHECK(Listed(db).size() > unspent.size());
     BOOST_CHECK(keepsUnspent());
 
@@ -161,6 +167,57 @@ BOOST_AUTO_TEST_CASE(erase_spent_unspent_rows)
     BOOST_CHECK(Listed(db) == unspent);
     bool flag = false;
     BOOST_CHECK(db.ReadFlag("insightexplorer", flag) && flag);
+}
+
+// LevelDB's scan passes over a damaged block of a table without an error, so the coins of that block are missing in it.
+// Their rows stay: the check reads each coin again before its row goes, and stops there.
+BOOST_AUTO_TEST_CASE(damaged_coin_table_erases_no_unspent_row)
+{
+    CInsightExplorerDB db(1 << 20, true);
+    std::set<Outpoint> unspent;
+    Fill(db, unspent);
+    const auto countCoins = [](bool& complete) {
+        DiskCoins disk;
+        size_t n = 0;
+        complete = disk.ForEachCoins([&](const uint256&, const CCoins&) { ++n; return true; });
+        return n;
+    };
+    bool complete = false;
+    const size_t all = countCoins(complete);   // opening the database writes its log to a table
+    BOOST_REQUIRE(complete);
+
+    // Eight bytes in the key of a coin in the middle of the table.
+    auto it = unspent.begin();
+    std::advance(it, unspent.size() / 2);
+    const std::string key(it->first.begin() + 4, it->first.end());
+    int damaged = 0;
+    for (const auto& entry : fs::directory_iterator(GetDataDir() / COINS_DB)) {
+        if (entry.path().extension() != ".ldb") continue;
+        std::fstream file(entry.path().string(), std::ios::in | std::ios::out | std::ios::binary);
+        const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        const size_t at = bytes.find(key);
+        if (at == std::string::npos) continue;
+        file.clear();
+        file.seekp(at);
+        file.write("\0\0\0\0\0\0\0\0", 8);
+        BOOST_REQUIRE(file.good());
+        ++damaged;
+    }
+    BOOST_REQUIRE_EQUAL(damaged, 1);
+    const size_t seen = countCoins(complete);
+    BOOST_REQUIRE(complete);   // no error, and yet
+    BOOST_REQUIRE(seen > 0 && seen < all);
+
+    DiskCoins disk;
+    size_t erased = 0;
+    bool passed = false;
+    try {
+        passed = db.EraseSpentAddressUnspentIndex(disk, [] { return false; }, erased);
+    } catch (const dbwrapper_error&) {
+    }
+    BOOST_CHECK(!passed);
+    const std::set<Outpoint> listed = Listed(db);
+    BOOST_CHECK(std::includes(listed.begin(), listed.end(), unspent.begin(), unspent.end()));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
