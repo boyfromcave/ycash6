@@ -221,6 +221,38 @@ who = "Jack Grigg <jack@electriccoin.co>"
 criteria = "safe-to-deploy"
 delta = "2.3.3 -> 2.4.0"
 
+[[audits.blake2]]
+who = "The Ycash developers"
+criteria = ["safe-to-deploy", "license-reviewed"]
+version = "0.10.6"
+notes = """
+RustCrypto BLAKE2b and BLAKE2s, needed by zpq-blake2-160 (Bonsai). crates.io 0.10.6, SHA-256
+46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe. MIT OR Apache-2.0. No build script.
+
+Read in full: Cargo.toml, CHANGELOG.md, README.md, src/, tests/*.rs, benches/.
+Not read: the upstream repository (the package was not compared with it) and the binary test data.
+Not reviewed here: its dependency digest and what that brings; they were in Cargo.lock and vetted before.
+
+Found: no file, network, environment, process, thread or clock access; no allocation. No branch or index depends on
+message or key bytes. Without the `simd` features the only unsafe code is as_bytes.rs (a view of integers and repr(C)
+groups of four integers as bytes) and its private marker trait `Safe`; both are sound, there is no padding. The `simd`
+features add compiler intrinsics, transmutes and inline assembly, need an old nightly compiler, and are off here.
+States are not wiped.
+
+Limits of the API: `new_with_params` panics if key, output, salt or personalization is too long. The MAC types
+(`Blake2bMac`, `Blake2sMac`) pass it a key, salt or personalization between the real limit and their own, larger limit
+instead of returning an error, and give a non-standard result for an empty key. Do not use the MAC types with lengths
+from outside.
+
+Use by zpq-blake2-160: default features off, so none is on. It uses the plain hashes and the core types with outputs of
+64 (BLAKE2b) and 32 bytes (BLAKE2s), keys of 0, 20 or 40 bytes and personalizations of 0, 8 or 16 bytes, all fixed in its
+code, and no MAC type outside its tests.
+
+Checked by test with these parameters and call forms against Python's hashlib: 10,340 cases, every message length from 0
+to 519 bytes and cuts around the block borders. Also the RFC 7693 examples and the 514 keyed vectors in the package.
+aarch64 only; no big-endian machine, no `simd`, `reset` or `size_opt` feature.
+"""
+
 [[audits.blake2b_simd]]
 who = "Jack Grigg <jack@z.cash>"
 criteria = "safe-to-deploy"
@@ -3335,7 +3367,7 @@ Read in full: Cargo.toml, src/lib.rs, params.rs, hash.rs, fors.rs, wots.rs, veri
 docs/credits.md.
 Read in part: src/trace.rs (the `trace` feature is off here), src/bin/verify.rs (a binary, not built as a dependency).
 Not read: src/tests.rs, tests/, examples/, host/ (Python), the other files of docs/, .github/.
-Not reviewed at all: its dependency blake2 0.10.6, which has an exemption.
+Its dependency blake2 0.10.6 has its own entry.
 
 Found: `#![forbid(unsafe_code)]`; the library reads no file, environment variable or clock and opens no socket or process.
 `verify` and `is_canonical` allocate nothing, reject every other key, signature and context length first and then read
