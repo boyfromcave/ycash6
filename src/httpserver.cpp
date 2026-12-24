@@ -1,5 +1,6 @@
 // Copyright (c) 2015 The Bitcoin Core developers
 // Copyright (c) 2017-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -144,6 +145,9 @@ struct evhttp* eventHTTP = 0;
 static std::vector<CSubNet> rpc_allow_subnets;
 //! Work queue for handling longer requests off the event loop thread
 static WorkQueue<HTTPClosure>* workQueue = 0;
+//! The queue of the requests engineFilter accepts
+static WorkQueue<HTTPClosure>* engineQueue = 0;
+static std::function<bool(HTTPRequest*)> engineFilter;
 //! Handlers for (sub)paths
 std::vector<HTTPPathHandler> pathHandlers;
 //! Bound listening sockets
@@ -258,9 +262,10 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
 
     // Dispatch to worker thread
     if (i != iend) {
+        WorkQueue<HTTPClosure>* const queue = engineFilter && engineFilter(hreq.get()) ? engineQueue : workQueue;
         std::unique_ptr<HTTPWorkItem> item(new HTTPWorkItem(std::move(hreq), path, i->handler));
-        assert(workQueue);
-        if (workQueue->Enqueue(item.get()))
+        assert(queue);
+        if (queue->Enqueue(item.get()))
         {
             item.release(); /* if true, queue took ownership */
         } else {
@@ -411,6 +416,7 @@ bool InitHTTPServer()
     LogPrintf("HTTP: creating work queue of depth %d\n", workQueueDepth);
 
     workQueue = new WorkQueue<HTTPClosure>(workQueueDepth);
+    engineQueue = new WorkQueue<HTTPClosure>(workQueueDepth);
     eventBase = base;
     eventHTTP = http;
     return true;
@@ -432,6 +438,7 @@ bool StartHTTPServer()
     for (int i = 0; i < rpcThreads; i++) {
         g_thread_http_workers.emplace_back(HTTPWorkQueueRun, workQueue);
     }
+    g_thread_http_workers.emplace_back(HTTPWorkQueueRun, engineQueue);
     return true;
 }
 
@@ -448,6 +455,8 @@ void InterruptHTTPServer()
     }
     if (workQueue)
         workQueue->Interrupt();
+    if (engineQueue)
+        engineQueue->Interrupt();
 }
 
 void StopHTTPServer()
@@ -460,6 +469,7 @@ void StopHTTPServer()
         }
         g_thread_http_workers.clear();
         delete workQueue;
+        delete engineQueue;
     }
     if (eventBase) {
         LogPrint("http", "Waiting for HTTP event thread to exit\n");
@@ -676,6 +686,8 @@ HTTPRequest::RequestMethod HTTPRequest::GetRequestMethod()
         break;
     }
 }
+
+void SetHTTPEngineFilter(const std::function<bool(HTTPRequest*)>& isEngine) { engineFilter = isEngine; }
 
 void RegisterHTTPHandler(const std::string &prefix, bool exactMatch, const HTTPRequestHandler &handler)
 {

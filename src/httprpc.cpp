@@ -151,6 +151,19 @@ static bool YugenEngineAuthorized(const std::string& strUserPass)
     return found;
 }
 
+static bool IsYugenEngineHTTP(HTTPRequest* req)
+{
+    {
+        std::lock_guard<std::mutex> g(cs_yugenEngineCreds);
+        if (yugenEngineCreds.empty()) return false;
+    }
+    const auto auth = req->GetHeader("authorization");
+    if (!auth.first || auth.second.substr(0, 6) != "Basic ") return false;
+    std::string b64 = auth.second.substr(6);
+    boost::trim(b64);
+    return YugenEngineAuthorized(DecodeBase64(b64));
+}
+
 static bool RPCAuthorized(const std::string& strAuth, bool& engine)
 {
     engine = false;
@@ -264,6 +277,7 @@ bool StartHTTPRPC()
     if (!InitRPCAuthentication())
         return false;
 
+    SetHTTPEngineFilter(IsYugenEngineHTTP);   // before the first handler: the event loop reads it only after a match
     RegisterHTTPHandler("/", true, HTTPReq_JSONRPC);
 
     assert(EventBase());

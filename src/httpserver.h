@@ -1,5 +1,6 @@
 // Copyright (c) 2015 The Bitcoin Core developers
 // Copyright (c) 2017-2023 The Zcash developers
+// Copyright (c) 2026 The Ycash developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
@@ -40,6 +41,9 @@ typedef std::function<void(HTTPRequest* req, const std::string &)> HTTPRequestHa
  * be invoked.
  */
 void RegisterHTTPHandler(const std::string &prefix, bool exactMatch, const HTTPRequestHandler &handler);
+/** Requests `isEngine` accepts (the wallet's Yugen engine calling back) have a queue and a worker of their own, so that calls
+ * which wait for the engine never keep it from an answer. Runs on the event loop thread: must be quick. */
+void SetHTTPEngineFilter(const std::function<bool(HTTPRequest*)>& isEngine);
 /** Unregister handler for prefix */
 void UnregisterHTTPHandler(const std::string &prefix, bool exactMatch);
 
