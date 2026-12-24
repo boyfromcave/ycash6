@@ -97,6 +97,7 @@ void AsyncRPCOperation_sendmany::main() {
 
     set_state(OperationStatus::EXECUTING);
     start_execution_clock();
+    SendBegins();
 
 #ifdef ENABLE_MINING
     GenerateBitcoins(false, 0, Params());
@@ -128,6 +129,10 @@ void AsyncRPCOperation_sendmany::main() {
     } catch (...) {
         set_error_code(-2);
         set_error_message("unknown error");
+    }
+    if (!txid.has_value() && LockedBeforeCommit()) {
+        set_error_code(RPC_WALLET_UNLOCK_NEEDED);
+        set_error_message(LOCKED_BEFORE_COMMIT);
     }
 
 #ifdef ENABLE_MINING

@@ -495,6 +495,7 @@ BOOST_AUTO_TEST_CASE(lock_during_the_top_up)
         BOOST_REQUIRE(w.EncryptWallet("pass"));
         BOOST_REQUIRE(w.Unlock("pass"));
         const uint32_t next = Counter(w, true);
+        w.nLegacyTKeyProcessedHeight = 7;
         w.nReads = 1 + nRead;   // the first read is GenerateNewKey's own
         CPubKey issued;
         BOOST_CHECK_NO_THROW(issued = w.GenerateNewKey(true));
@@ -504,6 +505,16 @@ BOOST_AUTO_TEST_CASE(lock_during_the_top_up)
         BOOST_CHECK_EQUAL(Counter(w, true), next + 1);
         BOOST_CHECK(!w.HaveKey(SeedKey(true, next + N)));
         BOOST_CHECK(w.fLegacyTKeyLookaheadIncomplete);
+        BOOST_CHECK_EQUAL(w.nLegacyTKeyIncompleteFrom, 7);
+
+        // An unlocked wallet with a short window: a transaction without its keys sets no flag.
+        BOOST_REQUIRE(w.Unlock("pass"));
+        w.ClearLegacyTKeyLookaheadIncomplete();
+        mapArgs["-keypool"] = strprintf("%d", N + 5);
+        BOOST_REQUIRE(w.LegacyTKeyLookaheadShort());
+        BOOST_CHECK(w.NoteKeysUsed(Paying(CScript() << OP_TRUE), 10));
+        BOOST_CHECK(!w.fLegacyTKeyLookaheadIncomplete);
+        mapArgs.erase("-keypool");
     }
     fs::current_path(cwd);
 }

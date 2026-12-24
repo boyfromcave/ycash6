@@ -6467,6 +6467,7 @@ public:
         if (isCancelled()) return;
         set_state(OperationStatus::EXECUTING);
         start_execution_clock();
+        SendBegins();
         bool ok = false;
         try {
             Resolve();
@@ -6478,6 +6479,10 @@ public:
         } catch (const std::exception& e) {
             set_error_code(-1);
             set_error_message(std::string("runtime error: ") + e.what());
+        }
+        if (!ok && LockedBeforeCommit()) {
+            set_error_code(RPC_WALLET_UNLOCK_NEEDED);
+            set_error_message(LOCKED_BEFORE_COMMIT);
         }
         stop_execution_clock();
         set_state(ok ? OperationStatus::SUCCESS : OperationStatus::FAILED);
@@ -6834,6 +6839,7 @@ private:
                 d.hop = KeyIO(Params()).EncodeDestination(hopDest);
             }
             d.created = d.updated = GetTime();
+            CommitBegins();   // the background task submits a recorded deposit again
             YugenDepositAdd(d, true);
             const YugenSubmitResult sr = YugenSubmitDeposit(bundlers, depHex, nf1);
             int h;

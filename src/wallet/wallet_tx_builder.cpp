@@ -1608,7 +1608,6 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
 
     // Build the transaction (Sapling proofs are made here, with no lock held)
     auto result = builder.Build();
-    if (result.IsError() && wallet.IsLocked()) ThrowKeyNotReadable();   // the transparent inputs are signed last
 
     if (result.IsTx() && !pqInputs.empty()) {
         // The post-quantum inputs, signed under the vault flags of the builder's height (beta2 D-2), and the
