@@ -79,6 +79,16 @@ const char* ScriptErrorString(const ScriptError serror)
             return "OP_CHECKPQSIG key, key hash or signature of the wrong size";
         case SCRIPT_ERR_PQ_COUNT:
             return "More than one OP_CHECKPQSIG in a script evaluation";
+        case SCRIPT_ERR_PQ_SHARED:
+            return "OP_CHECKPQSIG shared signature group not valid";
+        case SCRIPT_ERR_PQ_MULTISIG_POLICY:
+            return "OP_CHECKPQMULTISIG policy malformed";
+        case SCRIPT_ERR_PQ_MULTISIG_HASH:
+            return "OP_CHECKPQMULTISIG policy does not match the output";
+        case SCRIPT_ERR_PQ_MULTISIG_KEY:
+            return "OP_CHECKPQMULTISIG key not in the policy or out of order";
+        case SCRIPT_ERR_PQ_MULTISIG_SIG:
+            return "OP_CHECKPQMULTISIG signature invalid";
         case SCRIPT_ERR_PUBKEYTYPE:
             return "Public key is neither compressed or uncompressed";
         case SCRIPT_ERR_UNKNOWN_ERROR:

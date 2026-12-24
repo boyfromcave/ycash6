@@ -27,6 +27,7 @@
 #include "net.h"
 #include "zcash/Note.hpp"
 #include "policy/policy.h"
+#include "policy/pqfeatures.h"
 #include "pow.h"
 #include "primitives/transaction.h"
 #include "random.h"
@@ -98,7 +99,7 @@ bool IsShieldedMinerAddress(const MinerAddress& minerAddr) {
 std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus)
 {
     const auto script = std::get_if<boost::shared_ptr<CReserveScript>>(&minerAddr);
-    const bool pq = script && script->get() && IsPQCoinbaseScript((*script)->reserveScript);
+    const bool pq = script && script->get() && IsPQCoinbaseScript(consensus, nHeight, (*script)->reserveScript);
     if (IsPQCoinbaseStep2Active(consensus, nHeight) && !pq) {
         // What to set, exactly. Without -mineraddress the wallet mines to a post-quantum address of its own from
         // step 2 (CWallet::GetAddressForMining), so that case is a wallet that could not make the key.
@@ -125,7 +126,8 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
         return strprintf("the post-quantum -mineraddress is paid from height %d (the PQREADY upgrade); the next block is %d",
                          pqHeight, nHeight);
     }
-    if (pq && IsPQCoinbaseSchemeInactive(consensus, nHeight, (*script)->reserveScript)) {
+    // A Bonsai address below its height is not `pq`.
+    if (script && script->get() && IsPQCoinbaseSchemeUnusable(consensus, nHeight, (*script)->reserveScript)) {
         return strprintf("the signature scheme of the post-quantum -mineraddress is not active at height %d, so its reward could "
                          "not be spent; use an address of an active scheme (`getnewaddress pqslh` makes an SLH-DSA-SHA2-128s one)",
                          nHeight);
@@ -218,7 +220,7 @@ public:
                 // The PQREADY coinbase rule, step 2: a coinbase output that carries value pays a
                 // post-quantum script, the fund's included (PQ-D12). The fund's script is not one, so
                 // the voluntary output is left out from that height (init.cpp keeps the mandate below it).
-                if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(chainparams.GetFoundersRewardScriptAtHeight(nHeight))) {
+                if (IsPQCoinbaseStep2Active(consensus, nHeight) && !IsPQCoinbaseScript(consensus, nHeight, chainparams.GetFoundersRewardScriptAtHeight(nHeight))) {
                     if (vFoundersReward > 0 && nHeight == consensus.nPQCoinbaseOnlyHeight)
                         LogPrintf("Mining: from height %d a coinbase pays post-quantum addresses only; the development-fund output (-ydf) is left out\n", nHeight);
                     vFoundersReward = 0;
@@ -710,6 +712,10 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     if (IsExpiredTx(iter->GetTx(), nHeight))
         return false;
 
+    // First use of the post-quantum features: after a reorganisation the mempool can hold what older peers refuse.
+    if (PQFeatureRelayRefusal(iter->GetTx(), CCoinsViewMemPool(pcoinsTip, mempool), chainparams.GetConsensus(), nHeight))
+        return false;
+
     // Yugen (spec 0.5.1 §16.2 W3, W5; review H-2): anchors in the window and nullifiers unspent at
     // nHeight, and room in the weight. TEMPLATE_COINBASE_RESERVE (50,000) bytes stay free for the coinbase (N-D20).
     // Review H-2: the record run the template's bundles may add to the coinbase (nYugenRunBytes, an upper
@@ -722,10 +728,11 @@ bool BlockAssembler::TestForBlock(CTxMemPool::txiter iter)
     if (iter->GetTx().IsYugen() && yugen::TemplateRefused(iter->GetTx().GetHash())) return false;
     // The PQREADY coinbase rule, step 2: the record run is coinbase outputs (PQ-D11), so a bundle with a payee
     // script that is not post-quantum has no valid block from that height and stays out of the template.
-    if (IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nHeight) && !yugen::TxRunScriptsAll(iter->GetTx(), IsPQCoinbaseScript)) return false;
-    // From step 1 the same holds for a payee script of a scheme that is not active at nHeight.
+    if (IsPQCoinbaseStep2Active(chainparams.GetConsensus(), nHeight) &&
+        !yugen::TxRunScriptsAll(iter->GetTx(), [&](const CScript& s) { return IsPQCoinbaseScript(chainparams.GetConsensus(), nHeight, s); })) return false;
+    // From step 1 the same holds for a payee script of a scheme that is not active, or not yet used, at nHeight.
     if (IsPQCoinbaseStep1Active(chainparams.GetConsensus(), nHeight) &&
-        !yugen::TxRunScriptsAll(iter->GetTx(), [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(chainparams.GetConsensus(), nHeight, s); })) return false;
+        !yugen::TxRunScriptsAll(iter->GetTx(), [&](const CScript& s) { return !IsPQCoinbaseSchemeUnusable(chainparams.GetConsensus(), nHeight, s); })) return false;
     const unsigned int yugenRunSigOps = yugen::TxRunSigOpsMax(iter->GetTx());
     if (nYugenRunSigOps + yugenRunSigOps > 0 &&
         nBlockSigOps + iter->GetSigOpCount() + nYugenRunSigOps + yugenRunSigOps >= MAX_BLOCK_SIGOPS) return false;

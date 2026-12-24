@@ -314,6 +314,17 @@ static const CRPCConvertTable rpcCvtTable =
     { "yugen_checktransfer",         {{o}, {}} },
     { "yugen_depositstatus",         {{}, {s}} },
     // end yugen
+    // Falcon multisig (doc/yellowback-rpc.md)
+    { "pqmultisig_create",           {{o, o}, {}} },
+    { "pqmultisig_newkey",           {{}, {}} },
+    { "pqmultisig_getkey",           {{s}, {}} },
+    { "pqmultisig_import",           {{s}, {s, o, o, o}} },
+    { "pqmultisig_list",             {{}, {}} },
+    { "pqmultisig_newtx",            {{s, o}, {o}} },
+    { "pqmultisig_decode",           {{s}, {}} },
+    { "pqmultisig_sign",             {{s}, {}} },
+    { "pqmultisig_combine",          {{o}, {}} },
+    { "pqmultisig_finalize",         {{s}, {o}} },
 };
 
 #endif // ZCASH_RPC_COMMON_H

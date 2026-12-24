@@ -22,7 +22,7 @@ src/vault/db.cpp a3914a2e5d661bce428fdf786f9e24dc861487440d1a422cde7d9e9998e6fc1
 # TemplateRun live here, with ZIP-244 PrecomputedTransactionData prevouts and
 # an explicit non-v4 refusal (quantum spec R-A3). Includes logging.h and util/system.h.
 # IsByteLevelActFailure is the same function on both lines; these hashes include it.
-src/vault/node.cpp f7a44eb314d7a7fc12f32df84615cc328ed8d22e9d94fce5d59d29f65e2c0582 70b6eb75d9b672194c0eaee529aa54803cae409a6e78616cb1bc440d3f357f1c
+src/vault/node.cpp 1b5945bc5103f951fd8f05ffc04db41e66b06c68b52510667963db1fba05e80b bda4679b6ce1a665e92b241904c433cf591761e9d0369dad2d4ee1b7be25ef0a
 src/vault/node.h 5ab9e85217a0d6cef5b19a8d6f195323c31aaec18bcd37acda15a4ebae3c1e77 be14006df7c7c7447de4839a80124fd0f452e792f345a7774e11190e91aad7d0
 
 # CCriticalBlock became UniqueLock; ChainTip frontiers are MerkleFrontiers;

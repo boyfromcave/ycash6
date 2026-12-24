@@ -31,6 +31,10 @@ void RegisterYellowbackWalletRPCCommands(CRPCTable &tableRPC);
 void RegisterVaultRPCCommands(CRPCTable &tableRPC);
 /** Register the Yugen read RPCs (yugen_*) */
 void RegisterYugenRPCCommands(CRPCTable &tableRPC);
+/** Register the Falcon multisig RPCs (pqmultisig_*) that need no wallet */
+void RegisterPQMultisigRPCCommands(CRPCTable &tableRPC);
+/** Register the Falcon multisig RPCs that need the wallet (ENABLE_WALLET). Not called yet */
+void RegisterPQMultisigWalletRPCCommands(CRPCTable &tableRPC);
 
 static inline void RegisterAllCoreRPCCommands(CRPCTable &tableRPC)
 {
@@ -43,6 +47,7 @@ static inline void RegisterAllCoreRPCCommands(CRPCTable &tableRPC)
     RegisterYellowbackRPCCommands(tableRPC);
     RegisterVaultRPCCommands(tableRPC);
     RegisterYugenRPCCommands(tableRPC);
+    RegisterPQMultisigRPCCommands(tableRPC);
 }
 
 #endif // BITCOIN_RPC_REGISTER_H

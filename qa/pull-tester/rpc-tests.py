@@ -147,6 +147,27 @@ BASE_SCRIPTS= [
     'pqready_coinbase_tag.py',        # v1 and v2 price tags in the coinbases around step 2
     'pqready_coinbase_scheme.py',     # a coinbase does not pay a registered scheme that is not active (from step 1)
     'pq_features_peer_minimum.py',    # beta7: 270400 and 270300 as peer minimums, the options' refusals, getblockchaininfo.pqfeatures
+    # beta7, still empty: shared signatures, Falcon multisig, Bonsai
+    'pq_shared_blocks.py',
+    'pq_shared_relay.py',
+    'signrawtransaction_pq_shared.py',
+    'wallet_pq_shared.py',
+    'yellowback_pq_shared.py',
+    'pq_shared_cross_line.py',
+    'pq_multisig_policy.py',
+    'pq_multisig_wallet.py',
+    'pq_multisig_sign.py',
+    'pq_multisig_mixed.py',
+    'pq_multisig_update.py',
+    'pq_bonsai_rule.py',
+    'pq_bonsai_history.py',
+    'wallet_pq_bonsai.py',
+    'pq_bonsai_cross_line.py',
+    'pq_bonsai_uses.py',
+    'pq_bonsai_update.py',
+    'pq_index_forms.py',
+    'pq_beta7_mixed.py',
+    'pq_beta7_split.py',
     'pqready_coinbase_heights.py',    # start-up: the changed-height guard (-reindex), the founders' reward schedule rule
     'pqready_mining_live.py',         # a running miner across step 2: one generate call, a long poll, -mineraddress, a locked wallet
     # The vault database prunes its undo records UNDO_KEEP blocks back (audit 07/F-7): 4,100 blocks, restarts.

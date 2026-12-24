@@ -190,7 +190,7 @@ env:
   # wallet_restore_parked_chain joined on 2026-11-18 (beta4 item 2b: a restore on a chain no block extends completes at its header tip, as yewd).
   # pqready_same_height, pqready_then_vault (gap 10) and pqready_vault_reorg joined on 2026-12-12 (PQREADY slot review 2,
   # S-1: the slot's functional scripts ran in no CI job). Their argument variants are the two quoted entries below.
-  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain pqready_same_height pqready_then_vault pqready_vault_reorg pqready_coinbase pqready_coinbase_tag pqready_mining_key pqready_coinbase_scheme pqready_coinbase_heights pqready_mining_live pq_features_peer_minimum
+  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain pqready_same_height pqready_then_vault pqready_vault_reorg pqready_coinbase pqready_coinbase_tag pqready_mining_key pqready_coinbase_scheme pqready_coinbase_heights pqready_mining_live pq_features_peer_minimum pq_shared_blocks pq_shared_relay signrawtransaction_pq_shared wallet_pq_shared yellowback_pq_shared pq_shared_cross_line pq_multisig_policy pq_multisig_wallet pq_multisig_sign pq_multisig_mixed pq_multisig_update pq_bonsai_rule pq_bonsai_history wallet_pq_bonsai pq_bonsai_cross_line pq_bonsai_uses pq_bonsai_update pq_index_forms pq_beta7_mixed pq_beta7_split
   # The PQREADY scripts that take a flag (review 2, S-1): rpc-tests.py registers `<script>.py <flag>` as one entry
   # and matches a bare name to the plain entry only, so each is its own variable, always passed quoted
   # (as STOCK_BASELINE_MINEBLOCK). The last yellowback shard runs both.
@@ -306,7 +306,9 @@ env:
   # payoutScheme, docs/plans/beta4/rpc-contract-delta.md section 4.14).
   # e5a9feb (the workspace's upgrade/pqready, yellowback#91) chains the generator through rpcversion 14 (12 yugen,
   # 13 freemove, 14 pqready, docs/plans/pqready/rpc-contract-delta.md): a title of 14 reads as the pqready line.
-  YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || 'e5a9febfb62f3c3bb63271b2f2a9bad058dcfc85' }}
+  # 69c9f49 (yellowback#109) adds the generator's beta7 line (rpcversion 15: getblockchaininfo.pqfeatures, section 4.18
+  # of the same file; no yed_* shape change).
+  YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || '69c9f49f4e8de5a36d48f65de0376e8f1a69afb8' }}
   # The mixed tier's pins (workspace docs/plans/kogany/ci-design.md; bump by PR, never a branch tip).
   # kogany: upgrade/vault at 33a32a911 (the koganyd identity); its koganyd-bin artifact (any
   # kogany workflow) or, when that has expired or does not exist, a build at this commit (dev
@@ -491,7 +493,7 @@ jobs:
         # runner of this repository, so the shards can use it as is).
         run: |
           # The Yugen helpers (doc/yugen-node.md "Helper build") ride along on the Yugen line.
-          tar czf "$RUNNER_TEMP/node-bin.tgz" src/ycashd src/ycash-cli src/ycash-tx src/test/test_bitcoin \
+          tar czf "$RUNNER_TEMP/node-bin.tgz" src/ycashd src/ycash-cli src/ycash-tx src/test/test_bitcoin src/test/test_pq_hooks \
             qa/pull-tester/tests_config.ini $(ls src/yugen-leafverify src/yugen-sendbuild src/yewd-yugen 2>/dev/null)
           ls -l "$RUNNER_TEMP/node-bin.tgz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -522,7 +524,7 @@ jobs:
       - name: Unit tests (the whole test_bitcoin, P5)
         # Not only yellowback_*: the Phase 3 hooks sit in files that miner_tests, main_tests,
         # mempool_tests and rpc_tests cover.
-        run: src/test/test_bitcoin --log_level=test_suite
+        run: src/test/test_bitcoin --log_level=test_suite && src/test/test_pq_hooks --log_level=test_suite
 
   # yellowback_stratum drives the real pool software (boyfromcave/yolo) and yellowback_chainviz the
   # chain observer (boyfromcave/chain-viz), both at the commits pinned in env. Checked out into
@@ -1403,7 +1405,7 @@ jobs:
           git -C "$RUNNER_TEMP/ws" fetch -q --depth 1 "https://github.com/$YB_WORKSPACE_REPO.git" "$YB_WORKSPACE_COMMIT"
           git -C "$RUNNER_TEMP/ws" checkout -q FETCH_HEAD
           EXTRACT_SPEC_NODE6_DIR="$GITHUB_WORKSPACE" WS="$RUNNER_TEMP/ws" python3 - <<'PY'
-          import difflib, json, os, shutil, sys
+          import difflib, json, os, sys
           sys.path.insert(0, os.path.join(os.environ["WS"], "scripts"))
           import extract_spec as x
           doc = os.path.join(os.environ["GITHUB_WORKSPACE"], "doc", "yellowback-rpc.md")
@@ -1430,28 +1432,10 @@ jobs:
               for v in (13, 14, 15):
                   if "YELLOWBACK_RPC_VERSION = %d;" % v in src:
                       ver = v
-              # The pinned generator (YB_WORKSPACE_COMMIT, through rpcversion 14) names each step's line; the
+              # The pinned generator (YB_WORKSPACE_COMMIT, through rpcversion 15) names each step's line; the
               # bridge below remains for a doc whose title still says the beta4 line's 11.
-              line = {12: "yugen", 13: "freemove", 14: "pqready", 15: "pqready"}[ver]
+              line = {12: "yugen", 13: "freemove", 14: "pqready", 15: "beta7"}[ver]
               bridge = x.doc_line(doc) == "beta4"
-          # A generator whose newest line is rpcversion 14 reads a doc of 15 as that line: generate from the doc
-          # with its title and its yed_getinfo example at 14, then put 15 in the two fields. A generator with a
-          # line of its own for 15 ends this bridge.
-          later = {v: n for n, v, _ in x.LATER_LINES}
-          bridge15 = ver == 15 and 15 not in later
-          if bridge15:
-              text = open(doc, encoding="utf-8").read()
-              for field in ("(`yed_*`), rpcversion %d\n", '"rpcversion": %d,'):
-                  if text.count(field % 15) != 1:
-                      sys.exit("doc/yellowback-rpc.md does not state %r exactly once" % (field % 15))
-                  text = text.replace(field % 15, field % 14)
-              # The generator reads the documents beside it too, so the whole directory is copied.
-              copy = os.path.join(os.environ["RUNNER_TEMP"], "doc-14")
-              shutil.copytree(os.path.dirname(doc), copy, symlinks=True)
-              doc = os.path.join(copy, "yellowback-rpc.md")
-              open(doc, "w", encoding="utf-8").write(text)
-          elif ver == 15:
-              line = later[15]
           if x.doc_line(doc) != line and not bridge:
               sys.exit("doc/yellowback-rpc.md is rpcversion %s; the %s line is rpcversion %d" % (x.rpcdoc_version(doc), line, ver))
           want = x.contract_text(x.read_plan(), x.read_plan_v3(), doc, x.RPCDOC6_REL)
@@ -1461,17 +1445,12 @@ jobs:
                   sys.exit("the Yugen bridge expects the beta4 generator's two rpcversion fields at 11")
               want = want.replace(field % 11, field % ver)
               print("Yugen line: the pinned workspace generator has no Yugen mode; compared with its beta4 output at rpcversion %d (decision Y-6)" % ver)
-          if bridge15:
-              if want.count('"rpcversion": %d,' % 14) != 2:
-                  sys.exit("the rpcversion 15 bridge expects the generator's two rpcversion fields at 14")
-              want = want.replace('"rpcversion": %d,' % 14, '"rpcversion": %d,' % ver)
-              print("the pinned workspace generator has no line for rpcversion 15; compared with its rpcversion 14 output at 15")
           have = open("doc/yellowback-rpc-contract.json", encoding="utf-8", newline="").read()
           if json.loads(have).get("rpcversion") != ver:
               sys.exit("contract rpcversion is not %d" % ver)
           if have != want:
               sys.stdout.writelines(difflib.unified_diff(have.splitlines(True), want.splitlines(True), "committed", "generated"))
-              sys.exit("doc/yellowback-rpc-contract.json is not the generator's output: regenerate it (make spec%s in the workspace)" % ({"interm": "-in-term", "quantum": "-quantum", "fees": "-fees", "prefix": "-prefix", "beta3": "-beta3", "beta4": "-beta4", "yugen": "-yugen", "freemove": "-freemove", "pqready": "-pqready"}.get(line, "-upgrade")))
+              sys.exit("doc/yellowback-rpc-contract.json is not the generator's output: regenerate it (make spec%s in the workspace)" % ({"interm": "-in-term", "quantum": "-quantum", "fees": "-fees", "prefix": "-prefix", "beta3": "-beta3", "beta4": "-beta4", "yugen": "-yugen", "freemove": "-freemove", "pqready": "-pqready", "beta7": "-beta7"}.get(line, "-upgrade")))
           print("contract: rpcversion %d, identical to the generator's output (%d bytes)" % (ver, len(have)))
           PY
 

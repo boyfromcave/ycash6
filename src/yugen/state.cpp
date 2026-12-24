@@ -587,12 +587,13 @@ std::string PayeePolicyRefusal(const CTransaction& tx, int nextHeight, const Con
     if (!tx.IsYugenBundle()) return "";
     // The PQREADY coinbase rule, step 2 (policy, as N-D20): the record run is coinbase outputs, so a bundle with a
     // payee script that is not post-quantum has no valid block from that height; no template selects it.
-    if (IsPQCoinbaseStep2Active(consensus, nextHeight) && !TxRunScriptsAll(tx, IsPQCoinbaseScript))
+    if (IsPQCoinbaseStep2Active(consensus, nextHeight) &&
+        !TxRunScriptsAll(tx, [&](const CScript& s) { return IsPQCoinbaseScript(consensus, nextHeight, s); }))
         return "yugen-bundle-payee-not-pq";
     // From step 1 the same for a payee script of a post-quantum scheme that is not active at nextHeight
-    // (bad-cb-pq-scheme-inactive refuses the coinbase that would pay it).
+    // (bad-cb-pq-scheme-inactive refuses the coinbase that would pay it), or not yet used there.
     if (IsPQCoinbaseStep1Active(consensus, nextHeight) &&
-        !TxRunScriptsAll(tx, [&](const CScript& s) { return !IsPQCoinbaseSchemeInactive(consensus, nextHeight, s); }))
+        !TxRunScriptsAll(tx, [&](const CScript& s) { return !IsPQCoinbaseSchemeUnusable(consensus, nextHeight, s); }))
         return "yugen-bundle-payee-scheme-inactive";
     return "";
 }
@@ -602,10 +603,10 @@ std::string RecordRunCoinbaseRefusal(const std::vector<std::pair<CAmount, CScrip
 {
     if (IsPQCoinbaseStep2Active(consensus, nHeight))
         for (const auto& r : run)
-            if (r.first != 0 && !IsPQCoinbaseScript(r.second)) return "pq-coinbase-record-run-not-pq";
+            if (r.first != 0 && !IsPQCoinbaseScript(consensus, nHeight, r.second)) return "pq-coinbase-record-run-not-pq";
     if (IsPQCoinbaseStep1Active(consensus, nHeight))
         for (const auto& r : run)
-            if (r.first != 0 && IsPQCoinbaseSchemeInactive(consensus, nHeight, r.second)) return "pq-coinbase-record-run-scheme-inactive";
+            if (r.first != 0 && IsPQCoinbaseSchemeUnusable(consensus, nHeight, r.second)) return "pq-coinbase-record-run-scheme-inactive";
     return "";
 }
 

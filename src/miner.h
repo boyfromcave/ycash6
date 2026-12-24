@@ -71,7 +71,7 @@ bool IsShieldedMinerAddress(const MinerAddress& minerAddr);
  *  nHeight cannot pay `minerAddr`, or "" when it can. From step 2 (IsPQCoinbaseStep2Active) only a
  *  coinbase-eligible post-quantum script is paid; a post-quantum script is paid from the PQREADY upgrade
  *  (before step 1 its reward is shielded like any coinbase) and only where its scheme is active at nHeight
- *  (IsPQCoinbaseSchemeInactive). */
+ *  and in use (IsPQCoinbaseSchemeUnusable). */
 std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHeight, const Consensus::Params& consensus);
 
 /** Resolve the mining address again (the AddressForMining signal) where a block at nHeight cannot pay `minerAddr`
