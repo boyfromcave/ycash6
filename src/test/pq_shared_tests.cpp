@@ -422,10 +422,10 @@ BOOST_AUTO_TEST_CASE(checkers_without_coins)
     BOOST_CHECK_EQUAL(VerifyInput(tx.vin[0].scriptSig, k.spk, FLAGS, TransactionSignatureChecker(&tx, none, 0, s.coins[0].nValue)), FALSE_);
     BOOST_CHECK_EQUAL(VerifyInput(tx.vin[1].scriptSig, k.spk, FLAGS, TransactionSignatureChecker(&tx, none, 1, s.coins[1].nValue)), SHARED);
     BOOST_CHECK_EQUAL(VerifyInput(CScript(), k.spk, FLAGS, BaseSignatureChecker()), SHARED);
-    // An index past the inputs has no role.
+    // An index past the inputs has no role (many indexes: the byte after the roles is often zero).
     const PrecomputedTransactionData txdata(tx, s.coins);
     BOOST_CHECK(TransactionSignatureChecker(&tx, txdata, 1, 0).PQShare() == MEMBER);
-    BOOST_CHECK(TransactionSignatureChecker(&tx, txdata, 2, 0).PQShare() == NONE);
+    for (unsigned int i = 2; i < 4096; i++) BOOST_REQUIRE(TransactionSignatureChecker(&tx, txdata, i, 0).PQShare() == NONE);
 
     // The library: with the coins a shared spend verifies, without them it is refused.
     CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
