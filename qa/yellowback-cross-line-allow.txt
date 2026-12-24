@@ -22,7 +22,7 @@ src/vault/db.cpp a3914a2e5d661bce428fdf786f9e24dc861487440d1a422cde7d9e9998e6fc1
 # TemplateRun live here, with ZIP-244 PrecomputedTransactionData prevouts and
 # an explicit non-v4 refusal (quantum spec R-A3). Includes logging.h and util/system.h.
 # IsByteLevelActFailure is the same function on both lines; these hashes include it.
-src/vault/node.cpp 1b5945bc5103f951fd8f05ffc04db41e66b06c68b52510667963db1fba05e80b 750875aa7efc8baaeb75d3cb832c6a56232b160363db637731ffa0bf17fbdde8
+src/vault/node.cpp 5a1af38877ddd0836d161f22de76b65faaed5884144a3700abd845e8f3ba0e84 750875aa7efc8baaeb75d3cb832c6a56232b160363db637731ffa0bf17fbdde8
 src/vault/node.h 5ab9e85217a0d6cef5b19a8d6f195323c31aaec18bcd37acda15a4ebae3c1e77 be14006df7c7c7447de4839a80124fd0f452e792f345a7774e11190e91aad7d0
 
 # CCriticalBlock became UniqueLock; ChainTip frontiers are MerkleFrontiers;
@@ -43,7 +43,7 @@ src/yellowback/params.h bcc4054aac878b076a540f90aaeb47a6d8dfe72d9223b72213137778
 
 # util/time.h, PrecomputedTransactionData(tx, prevouts), and
 # TransactionSignatureChecker(tx, txdata, nIn, amount).
-src/yellowback/policy.cpp 8723d14647cf2642b12d6f82b8df0e343a0601defeb632d9c40633b4f2ee20e6 fcfb34b8a4f6b0068139867ea5a08f63fb39d01322e16be45d3aff736255a989
+src/yellowback/policy.cpp ba439b0ed080f21f7ad4fdf48c0ff226f501cdd031f4da95e24fae6497fb0298 fcfb34b8a4f6b0068139867ea5a08f63fb39d01322e16be45d3aff736255a989
 
 # P-2 fee path. 6.20.0 prices with NetworkFee over a sized probe and reprices
 # until the ZIP-317 conventional fee covers the shape it selects. The builder

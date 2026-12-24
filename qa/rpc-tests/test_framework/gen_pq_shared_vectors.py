@@ -325,9 +325,11 @@ def _scheme_cases(case_, prefix, a, b, other):
     tx, spent = make_tx([(A, 100000), (long_script(253), 7000), (A, 250000)])
     share(tx, spent, a)
     case('group and a coin with a script of 253 bytes', tx, spent, 'LNM', [OK] * 3, False, 20)
-    # Two scripts of 35 bytes that are one byte away from a post-quantum coin, valid with an empty scriptSig
+    # Three scripts of 35 bytes that are one byte away from a post-quantum coin, valid with an empty scriptSig. In the
+    # third the byte before the last is below OP_1: a push of the last byte.
     near = (('the same script but OP_NOP in place of OP_CHECKPQSIG', A[:34] + b'\x61'),
-            ('a script of 35 bytes with the last two of a post-quantum coin', b'\x51' + b'\x61' * 31 + b'\x02' + A[33:]))
+            ('a script of 35 bytes with the last two of a post-quantum coin', b'\x51' + b'\x61' * 31 + b'\x02' + A[33:]),
+            ('the same script but a push of one byte in place of the scheme', A[:33] + b'\x01' + A[34:]))
     for name, script in near:
         assert len(script) == 35
         tx, spent = make_tx([(A, 100000), (A, 250000), (script, 300000)])
@@ -335,7 +337,7 @@ def _scheme_cases(case_, prefix, a, b, other):
         case('group and ' + name + ', empty scriptSig', tx, spent, 'LMN', [OK] * 3, False, 20)
     # Two coins of one script that is no post-quantum coin, a push on the first and nothing on the second: no group.
     for name, script, error, sig_ops in (
-            near[0] + (OK, 0), near[1] + (OK, 0),
+            near[0] + (OK, 0), near[1] + (OK, 0), near[2] + (OK, 0),
             ('P2SH of the same script', v.p2sh_script(A), [EVAL_FALSE, INVALID_STACK], 0),
             ('the same script with the scheme as a data push', A[:33] + bytes([1, a.scheme, 0xc2]), INVALID_STACK, 40),
             ('the same script with OP_PUSHDATA1 before the key hash', b'\x4c' + A, INVALID_STACK, 40),
