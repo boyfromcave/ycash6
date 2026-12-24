@@ -16,6 +16,7 @@
 #include "policy/policy.h"
 #include "policy/pqfeatures.h"
 #include "policy/pqmultisigpolicy.h"
+#include "policy/pqsharedpolicy.h"
 #include "script/interpreter.h"
 #include "script/standard.h"
 #include "streams.h"
@@ -415,6 +416,12 @@ BOOST_AUTO_TEST_CASE(relay_refusal)
     BOOST_CHECK_EQUAL(alone(PQFeature::SHARED, falcon.scriptPubKey, forced::GROUP_LOCKTIME), "pq-shared-signature-not-yet");
     BOOST_CHECK_EQUAL(alone(PQFeature::MULTISIG, multisig.scriptPubKey, 0), "pq-multisig-not-yet");
     BOOST_CHECK_EQUAL(alone(PQFeature::BONSAI, bonsai.scriptPubKey, 0), "pq-bonsai-not-yet");
+    {
+        // A real group in a node that has the other two features only.
+        OnlyBuilt others({PQFeature::MULTISIG, PQFeature::BONSAI});
+        BOOST_CHECK(!HasPQSharedGroup(group, {falcon, falcon, falcon}));
+        BOOST_CHECK_EQUAL(ask(group, falcon, falcon, 17), "");
+    }
     coin.found = false;   // what a failed read leaves behind is not a coin
     BOOST_CHECK_EQUAL(alone(PQFeature::BONSAI, bonsai.scriptPubKey, 0), "");
 }

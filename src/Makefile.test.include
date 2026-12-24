@@ -56,6 +56,7 @@ JSON_TEST_FILES = \
   test/data/pq_vectors.json \
   test/data/pq_wallet_vectors.json \
   test/data/pq_address_vectors.json \
+  test/data/pq_shared_vectors.json \
   test/data/sapling_no_deposit_vectors.json \
   test/data/sapling_no_deposit_vectors_2.json \
   test/data/unified_addrs.json \

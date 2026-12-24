@@ -30,13 +30,16 @@
 //       the model on the error, or accepts a signature (no valid one can be built from the grammar)
 
 #include "crypto/pq/scheme.h"
+#include "hash.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
 #include "script/script.h"
 #include "script/script_error.h"
 #include "uint256.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace pq_fuzz {
@@ -228,6 +231,200 @@ inline int RunPQScript(const std::vector<unsigned char>& data)
     EvalScript(st2, script, flags, real, 0x6d5b7a31, &err2);
     if (err2 != m.err) return -3;
     if (err2 == SCRIPT_ERR_OK && st2.back() != valtype()) return -3;
+    return 0;
+}
+
+// ---- Shared signatures (script/pqshared.h) ----
+//
+// The same input read as a transaction of up to 12 inputs, each with a coin and a scriptSig of a fixed list:
+//
+//   byte 0   bits 0-2: 0-3 v4, 4 v4 of the Yugen version group, 5 v3, 6 one coin is null, 7 one coin too few;
+//            bit 3 STRICTENC, bit 4 without PQ, bit 5 without PQ_FALCON
+//   then     one byte per input: bits 0-2 the coin (SharedCoin), bits 3-7 the scriptSig (SharedSig; above the list: empty)
+//
+// Signatures are fake: the checker accepts one whose first 32 bytes are the message. Roles, the shared message and the
+// verdicts are compared with a model written from the contract, pair by pair. Negative return codes:
+//   -11 the roles or hashSpentCoins differ    -12 the shared message differs
+//   -13 a verdict differs                     -14 an input without a role is not judged as without shared signatures
+//   -15 a member caused a signature check
+
+enum SharedCoin { COIN_FALCON_A, COIN_FALCON_B, COIN_SLH, COIN_BONSAI, COIN_SCHEME_4, COIN_DATA_PUSH, COIN_P2SH, COIN_ANYONE };
+enum SharedSig { SIG_OP_0 = 0, SIG_SHARED, SIG_ORDINARY, SIG_SHARED_01, SIG_ORDINARY_11, SIG_SHARED_91, SIG_SHARED_NOT_PUSH, SIG_SHARED_AGAIN, SIG_END };
+
+/** Accepts a signature that begins with the message. */
+class MessageChecker : public TransactionSignatureChecker
+{
+public:
+    mutable int calls = 0;
+    using TransactionSignatureChecker::TransactionSignatureChecker;
+    bool VerifyPQSignature(uint8_t, const valtype& vchSig, const valtype&, const uint256& sighash) const override
+    {
+        calls++;
+        return vchSig.size() >= 32 && memcmp(vchSig.data(), sighash.begin(), 32) == 0;
+    }
+};
+
+inline uint256 Blake(const char* person, const valtype& data, uint32_t branch = 0)
+{
+    unsigned char p[16] = {};
+    memcpy(p, person, strlen(person));
+    if (branch) for (int i = 0; i < 4; i++) p[12 + i] = branch >> (8 * i);
+    CBLAKE2bWriter w(SER_GETHASH, 0, p);
+    w.write((const char*)data.data(), data.size());
+    return w.GetHash();
+}
+
+inline void PutLE(valtype& b, uint64_t v, int n) { for (int i = 0; i < n; i++) b.push_back(v >> (8 * i)); }
+inline void Put(valtype& b, const uint256& h) { b.insert(b.end(), h.begin(), h.end()); }
+inline void PutScript(valtype& b, const CScript& s) { b.push_back(s.size()); b.insert(b.end(), s.begin(), s.end()); }   // < 253 bytes
+
+/** The shared message of a transaction of this grammar: no shielded part but the Yugen transfer. */
+inline uint256 ModelSharedDigest(const CTransaction& tx, const std::vector<CTxOut>& spent, const CScript& script, uint32_t branch, uint256& hashSpentCoins)
+{
+    valtype prevouts, coins, sequences, outputs, m;
+    for (const CTxIn& in : tx.vin) { Put(prevouts, in.prevout.hash); PutLE(prevouts, in.prevout.n, 4); PutLE(sequences, in.nSequence, 4); }
+    for (const CTxOut& o : spent) { PutLE(coins, o.nValue, 8); PutScript(coins, o.scriptPubKey); }
+    for (const CTxOut& o : tx.vout) { PutLE(outputs, o.nValue, 8); PutScript(outputs, o.scriptPubKey); }
+    hashSpentCoins = Blake("YcashPQSpentCoin", coins);
+    PutLE(m, 0x80000004, 4);
+    PutLE(m, tx.nVersionGroupId, 4);
+    Put(m, Blake("ZcashPrevoutHash", prevouts));
+    Put(m, hashSpentCoins);
+    Put(m, Blake("ZcashSequencHash", sequences));
+    Put(m, Blake("ZcashOutputsHash", outputs));
+    m.insert(m.end(), 96, 0);
+    PutLE(m, tx.nLockTime, 4);
+    PutLE(m, tx.nExpiryHeight, 4);
+    PutLE(m, 0, 8);
+    if (tx.nVersionGroupId == YUGEN_VERSION_GROUP_ID) Put(m, Blake("ZcashYugenTxHash", tx.yugen.transfer));
+    PutLE(m, 0x11, 4);
+    PutScript(m, script);
+    return Blake("YcashPQShare", m, branch);
+}
+
+inline void PushChunks(CScript& s, const valtype& data)
+{
+    int n = 0;
+    for (size_t i = 0; i < data.size(); i += 520, n++) s << valtype(data.begin() + i, data.begin() + std::min(data.size(), i + 520));
+    s << (int64_t)n;
+}
+
+/** `groups`, if given, counts the inputs whose transaction has a group. */
+inline int RunPQShared(const std::vector<unsigned char>& data, int* groups = nullptr)
+{
+    if (data.size() < 2) return 0;
+    const uint32_t branch = 0x50515231;
+    const int kind = data[0] & 7;
+    unsigned int flags = SCRIPT_VERIFY_P2SH;
+    if (data[0] & 0x08) flags |= SCRIPT_VERIFY_STRICTENC;
+    if (!(data[0] & 0x10)) flags |= SCRIPT_VERIFY_PQ;
+    if (!(data[0] & 0x20)) flags |= SCRIPT_VERIFY_PQ_FALCON;
+
+    CMutableTransaction mtx;
+    mtx.fOverwintered = true;
+    mtx.nVersion = kind == 5 ? OVERWINTER_TX_VERSION : SAPLING_TX_VERSION;
+    mtx.nVersionGroupId = kind == 4 ? YUGEN_VERSION_GROUP_ID : kind == 5 ? OVERWINTER_VERSION_GROUP_ID : SAPLING_VERSION_GROUP_ID;
+    if (kind == 4) mtx.yugen.transfer.assign(40, data[1]);
+    mtx.nLockTime = 7;
+    mtx.nExpiryHeight = 1000 + data[1];
+    mtx.vout.push_back(CTxOut(5, CScript() << OP_TRUE));
+
+    const size_t n = std::min<size_t>(data.size() - 1, 12);
+    std::vector<CTxOut> spent;
+    std::vector<valtype> pks;
+    std::vector<int> sigs;
+    std::vector<uint8_t> schemes;     // 0: not a coin that can share
+    for (size_t i = 0; i < n; i++) {
+        const int coin = data[1 + i] & 7, sig = data[1 + i] >> 3;
+        const uint8_t scheme = coin == COIN_SLH ? 1 : coin == COIN_BONSAI ? 3 : 2;
+        const valtype pk(scheme == 1 ? 32 : scheme == 3 ? 40 : 897, coin == COIN_FALCON_B ? 0xb0 : 0xa0);
+        const uint256 h = pq::KeyHash(scheme, pk);
+        const valtype kh(h.begin(), h.end());
+        CScript spk = CScript() << kh << (int64_t)(coin == COIN_SCHEME_4 ? 4 : scheme) << OP_CHECKPQSIG;
+        if (coin == COIN_DATA_PUSH) spk = CScript() << kh << valtype(1, 2) << OP_CHECKPQSIG;
+        if (coin == COIN_P2SH) {
+            const uint160 redeem = Hash160(spk.begin(), spk.end());
+            spk = CScript() << OP_HASH160 << valtype(redeem.begin(), redeem.end()) << OP_EQUAL;
+        }
+        if (coin == COIN_ANYONE) spk = CScript() << OP_TRUE;
+        spent.push_back(CTxOut(100 + i, spk));
+        pks.push_back(pk);
+        sigs.push_back(sig);
+        schemes.push_back(coin <= COIN_BONSAI ? scheme : 0);
+        mtx.vin.push_back(CTxIn(COutPoint(uint256S("77"), i), CScript(), 0xfffffff0 + i));
+        if (sig < SIG_END) mtx.vin[i].scriptSig = CScript() << OP_0;   // for now: not empty
+    }
+    const std::vector<CTxOut> all = spent;
+    if (kind == 6) spent[data[1] % n].SetNull();
+    if (kind == 7) spent.pop_back();
+
+    const CTransaction unsignedTx(mtx);
+    const PrecomputedTransactionData unsignedData(unsignedTx, spent);
+    for (size_t i = 0; i < n; i++) {
+        if (sigs[i] == SIG_OP_0 || sigs[i] >= SIG_END) continue;
+        const bool ordinary = sigs[i] == SIG_ORDINARY || sigs[i] == SIG_ORDINARY_11;
+        const unsigned char last = sigs[i] == SIG_SHARED_01 || sigs[i] == SIG_ORDINARY ? 0x01 : sigs[i] == SIG_SHARED_91 ? 0x91 : 0x11;
+        uint256 unused;
+        const uint256 msg = ordinary ? SignatureHash(all[i].scriptPubKey, unsignedTx, i, last, all[i].nValue, branch, unsignedData)
+                                     : ModelSharedDigest(unsignedTx, all, all[i].scriptPubKey, branch, unused);
+        valtype sig(schemes[i] == 1 ? 7856 : schemes[i] == 3 ? 7812 : 666, 0);
+        memcpy(sig.data(), msg.begin(), 32);
+        sig.push_back(last);
+        CScript s;
+        if (sigs[i] == SIG_SHARED_NOT_PUSH) s << OP_NOP;
+        PushChunks(s, sig);
+        PushChunks(s, pks[i]);
+        mtx.vin[i].scriptSig = s;
+    }
+    const CTransaction tx(mtx);
+
+    // The roles, pair by pair.
+    std::vector<PQShareRole> roles(n, PQShareRole::NONE);
+    bool any = false;
+    for (size_t i = 0; i < n && kind < 5; i++) {
+        if (!schemes[i]) continue;
+        size_t lowest = n, others = 0, emptyOthers = 0;
+        for (size_t j = 0; j < n; j++) {
+            if (all[j].scriptPubKey != all[i].scriptPubKey) continue;
+            if (lowest == n) lowest = j;
+            else { others++; emptyOthers += tx.vin[j].scriptSig.empty(); }
+        }
+        if (others == 0 || emptyOthers != others || tx.vin[lowest].scriptSig.empty()) continue;
+        roles[i] = i == lowest ? PQShareRole::LEADER : PQShareRole::MEMBER;
+        any = true;
+    }
+    if (groups && any) ++*groups;
+    PrecomputedTransactionData txdata(tx, spent), without(tx, spent);
+    without.pqShared.reset();
+    uint256 hashSpentCoins;
+    ModelSharedDigest(tx, all, all[0].scriptPubKey, branch, hashSpentCoins);
+    if (txdata.pqShared.has_value() != any) return -11;
+    if (any && (txdata.pqShared->roles != roles || txdata.pqShared->hashSpentCoins != hashSpentCoins)) return -11;
+
+    for (size_t i = 0; i < n; i++) {
+        const CScript &scriptSig = tx.vin[i].scriptSig, &spk = all[i].scriptPubKey;
+        const MessageChecker checker(&tx, txdata, i, all[i].nValue), old(&tx, without, i, all[i].nValue);
+        ScriptError err, oldErr;
+        const bool ok = VerifyScript(scriptSig, spk, flags, checker, branch, &err);
+        VerifyScript(scriptSig, spk, flags, old, branch, &oldErr);
+        if (ok != (err == SCRIPT_ERR_OK)) return -13;
+        if (roles[i] == PQShareRole::LEADER && PQSharedDigest(tx, txdata, spk, branch) != ModelSharedDigest(tx, all, spk, branch, hashSpentCoins)) return -12;
+        if (!schemes[i] || (roles[i] == PQShareRole::NONE && !scriptSig.empty())) {
+            if (err != oldErr) return -14;
+            if (ok && schemes[i] && sigs[i] != SIG_ORDINARY && sigs[i] != SIG_ORDINARY_11) return -14;
+            continue;
+        }
+        if (roles[i] == PQShareRole::MEMBER && checker.calls) return -15;
+        ScriptError expect;
+        if (!(flags & SCRIPT_VERIFY_PQ)) expect = SCRIPT_ERR_BAD_OPCODE;
+        else if (roles[i] == PQShareRole::MEMBER) expect = SCRIPT_ERR_OK;
+        else if (roles[i] == PQShareRole::NONE) expect = SCRIPT_ERR_PQ_SHARED;
+        else if (sigs[i] == SIG_SHARED_NOT_PUSH) expect = SCRIPT_ERR_SIG_PUSHONLY;
+        else if (schemes[i] == 3 || (schemes[i] == 2 && !(flags & SCRIPT_VERIFY_PQ_FALCON))) expect = SCRIPT_ERR_PQ_SCHEME;
+        else if (sigs[i] == SIG_OP_0) expect = SCRIPT_ERR_PQ_CHUNK;
+        else expect = sigs[i] == SIG_SHARED || sigs[i] == SIG_SHARED_AGAIN ? SCRIPT_ERR_OK : SCRIPT_ERR_EVAL_FALSE;
+        if (err != expect) return -13;
+    }
     return 0;
 }
 

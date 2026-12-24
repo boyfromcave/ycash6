@@ -6,6 +6,7 @@
 // against an independent model of the scheme, key-hash, chunking, size and hashtype rules, over
 // stacks described compactly by the input. The grammar and the properties are in
 // src/test/pq_fuzz_harness.h; the same body replays the corpus in vault_fuzz_tests (make check).
+// The input is read a second time as a transaction whose inputs may share a signature (RunPQShared; pq_shared_tests).
 // Corpus: src/fuzzing/PQScript/input (src/test/gen_pq_corpus.py).
 
 #include "test/pq_fuzz_harness.h"
@@ -21,6 +22,7 @@ int fuzz_PQScript(const std::vector<unsigned char>& data)
     int rc;
     try {
         rc = pq_fuzz::RunPQScript(data);
+        if (rc == 0) rc = pq_fuzz::RunPQShared(data);
     } catch (const std::exception& e) {
         fprintf(stderr, "PQScript: exception: %s\n", e.what());
         abort();

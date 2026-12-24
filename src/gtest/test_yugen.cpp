@@ -1825,6 +1825,7 @@ struct GenTransfer {
     uint8_t nf0, nf1;
     std::vector<std::pair<uint64_t, CScript>> vout;
     std::vector<COutPoint> vin;
+    std::vector<CScript> scriptSigs = {};   // empty where missing
 };
 CTransaction GenBundle(const uint256& h0, const std::vector<GenTransfer>& ts)
 {
@@ -1850,10 +1851,13 @@ CTransaction GenBundle(const uint256& h0, const std::vector<GenTransfer>& ts)
         }
         if (g.vb > 0) continue;
         VbBundle::Compact(b, g.vin.size());
-        for (const auto& p : g.vin) {
+        for (size_t i = 0; i < g.vin.size(); i++) {
+            const COutPoint& p = g.vin[i];
             b.insert(b.end(), p.hash.begin(), p.hash.end());
             VbBundle::Le(b, p.n, 4);
-            VbBundle::Compact(b, 0);
+            CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+            ss << static_cast<const CScriptBase&>(i < g.scriptSigs.size() ? g.scriptSigs[i] : CScript());
+            b.insert(b.end(), ss.begin(), ss.end());
         }
     }
     b.insert(b.end(), 64, 0x00);
@@ -3332,4 +3336,56 @@ TEST(Yugen, LeafProofRequestDoc) {
     ASSERT_TRUE(v.read(doc));
     EXPECT_EQ(v["proof_b"].get_str().size(), 2u * 757744);
     EXPECT_EQ(v["anchor_height"].get_int(), 518256);
+}
+
+// A deposit in a bundle never shares a post-quantum signature (script/pqshared.h): its message names one input and
+// allows hash type 0x01 only. Two coins of one Falcon address need two signatures.
+TEST(Yugen, BundleDepositNeverShares) {
+    YugenChain c("accept");
+    ASSERT_TRUE(c.ConnectSeed());
+    VbBundle vb;   // the transfer hashes of the helper
+    const uint8_t FALCON = pq::SCHEME_FN_DSA_512;
+    std::vector<unsigned char> pk, sk;
+    ASSERT_TRUE(pq::KeyGen(FALCON, std::vector<unsigned char>(pq::SeedSize(FALCON), 0x5a), pk, sk));
+    const uint256 kh = pq::KeyHash(FALCON, pk);
+    const CScript spk = CScript() << std::vector<unsigned char>(kh.begin(), kh.end()) << (int64_t)FALCON << OP_CHECKPQSIG;
+    CMutableTransaction fund;
+    fund.vin.resize(1);
+    fund.vin[0].prevout = COutPoint(uint256S("f0"), 0);
+    fund.vout.assign(2, CTxOut(1000000, spk));
+    const CTransaction fundTx(fund);
+    const std::vector<COutPoint> coins{COutPoint(fundTx.GetHash(), 0), COutPoint(fundTx.GetHash(), 1)};
+    const uint32_t branch = CurrentEpochBranchId(YugenChain::ACT + 1, Params().GetConsensus());
+    const auto sig = [&](uint32_t k, unsigned char last) {
+        std::vector<unsigned char> s;
+        EXPECT_TRUE(pq::Sign(FALCON, sk, yugen::DepositSighash(branch, 2, vb.th0, coins, k, 1000000, std::vector<unsigned char>(spk.begin(), spk.end())), s));
+        s.push_back(last);
+        return PQScriptSig(s, pk);
+    };
+    // The verdict of a block that holds the deposit.
+    const auto block = [&](const std::vector<CScript>& scriptSigs) {
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        view.ModifyCoins(fundTx.GetHash())->FromTx(fundTx, 1);
+        const CTransaction bundle = GenBundle(c.h0, {{-2000000, 20, 21, {}, coins, scriptSigs}, {400000, 30, 31, {{400000, PayTo(3)}}, {}}});
+        const CTransaction leaf = YugenChain::Leaf(1, 2);   // funds the pool
+        c.i2.nHeight = YugenChain::ACT + 1; c.i2.pprev = &c.i1;
+        yugen::BlockCoins bc;
+        CTxUndo u0, u1; CAmount delta = 0; CValidationState st;
+        st.SetMerkleRootChecked(); st.SetBlockCommitmentsChecked();
+        const unsigned int flags = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON;
+        EXPECT_TRUE(yugen::ConnectBundleCoins(leaf, view, u0, &c.i2, Params(), flags, bc, delta, st)) << st.GetRejectReason();
+        EXPECT_TRUE(yugen::ConnectBundleCoins(bundle, view, u1, &c.i2, Params(), flags, bc, delta, st)) << st.GetRejectReason();
+        EXPECT_EQ(bc.bundles[bundle.GetHash()].applied, std::vector<bool>({true, true}));
+        CBlock b = YugenChain::Block({leaf, bundle});
+        b.vYugenProofs.push_back({bundle.GetHash(), {{1, 2, 3}, {4, 5}}});
+        return c.Connect(b, true, st, bc.bundles) ? std::string("ok") : st.GetRejectReason();
+    };
+    const std::string refused = "bad-yugen-bundle-deposit-script";
+    EXPECT_EQ(block({sig(0, SIGHASH_ALL), sig(1, SIGHASH_ALL)}), "ok");
+    EXPECT_EQ(block({sig(0, SIGHASH_ALL), CScript()}), refused);
+    EXPECT_EQ(block({CScript(), sig(1, SIGHASH_ALL)}), refused);
+    EXPECT_EQ(block({CScript(), CScript()}), refused);
+    EXPECT_EQ(block({sig(0, SIGHASH_PQ_SHARED), CScript()}), refused);
+    EXPECT_EQ(block({sig(0, SIGHASH_PQ_SHARED), sig(1, SIGHASH_ALL)}), refused);
 }

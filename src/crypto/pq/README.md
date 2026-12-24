@@ -19,6 +19,14 @@ The signature schemes behind `OP_CHECKPQSIG` (docs/plans/yellowback-quantum-plan
 * The vendored C is built into `libbitcoin_crypto` (`PQ_VERIFY_SOURCES`, `PQ_SIGN_SOURCES` in `src/Makefile.am`);
   `libzcash_script` gets only the verify set.
 
+## Shared signatures
+
+One signature can cover all `TX_PQPKH` coins of one address in a v4 transaction: the input with the lowest index carries it, the
+others have an empty scriptSig. It signs a message of its own (BLAKE2b-256, personalization `YcashPQShare` ‖ branch ID), which
+covers every spent coin of the transaction, and is followed by the byte `0x11` in place of a hash type. The scheme code does not
+change: `Verify` gets that message as it gets the ZIP-243 sighash. Rule: `src/script/pqshared.h`. Vectors:
+`src/test/data/pq_shared_vectors.json`, written by `qa/rpc-tests/test_framework/gen_pq_shared_vectors.py`, run by `pq_shared_tests`.
+
 ## Golden vectors: `src/test/data/pq_vectors.json`
 
 Consumed by the 6.20.0 node line, YEW's Rust core and the Python test framework, which must match it **byte for byte**.
