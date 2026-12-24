@@ -2105,8 +2105,9 @@ public:
     /**
      * Review L-2 (getwalletinfo lookahead_incomplete): set when the wallet, locked and without its full transparent
      * lookahead, saw a mined transaction with an output paying a transparent key it does not hold, which may be an
-     * address of its seed it has not issued: such a coin is missed. Persisted ("lookaheadincomplete", the lowest
-     * such height); cleared by a scan from at or below that height with the lookahead held (unlocked).
+     * address of its seed it has not issued: such a coin is missed. Also set when the wallet locks during a top-up.
+     * Persisted ("lookaheadincomplete", the lowest such height); cleared by a scan from at or below that height with
+     * the lookahead held (unlocked until it ends).
      */
     bool fLegacyTKeyLookaheadIncomplete = false;
     int nLegacyTKeyIncompleteFrom = -1;

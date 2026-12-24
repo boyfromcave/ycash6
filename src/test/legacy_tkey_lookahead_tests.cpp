@@ -459,29 +459,51 @@ BOOST_AUTO_TEST_CASE(lock_during_the_top_up)
     const uint32_t N = 1 + GetArg("-keypool", DEFAULT_KEYPOOL_SIZE);
     const fs::path cwd = fs::current_path();
     fs::current_path(GetArg("-datadir", ""));   // EncryptWallet rewrites the file in the working directory
-    {
-        LocksAtSeedRead w(Params(), "tkey-lock.dat");
+    // The top-up reads the seed twice: whether it is there, then for the keys. nHeight -1: not in a block.
+    for (int nRead : {1, 2}) {
+        for (int nHeight : {10, -1}) {
+            LocksAtSeedRead w(Params(), strprintf("tkey-lock-%d-%d.dat", nRead, nHeight));
+            NewSeededWallet(w);
+            LOCK2(cs_main, w.cs_wallet);
+            BOOST_REQUIRE(w.EncryptWallet("pass"));
+            BOOST_REQUIRE(w.Unlock("pass"));
+            BOOST_REQUIRE(w.HaveKey(SeedKey(true, 5)));
+            BOOST_REQUIRE(!w.fLegacyTKeyLookaheadIncomplete);
+
+            // A payment to a key ahead of the counter.
+            w.nReads = nRead;
+            bool complete = true;
+            BOOST_CHECK_NO_THROW(complete = w.NoteKeysUsed(Paying(GetScriptForDestination(SeedKey(true, 5))), nHeight));
+            BOOST_CHECK_EQUAL(w.nReads, 0);
+            BOOST_CHECK(w.IsLocked());
+            BOOST_CHECK(!complete);
+            BOOST_CHECK(w.fLegacyTKeyLookaheadIncomplete);
+            BOOST_CHECK_EQUAL(w.nLegacyTKeyIncompleteFrom, std::max(nHeight, 0));
+            BOOST_CHECK_EQUAL(Counter(w, true), 6U);
+            BOOST_CHECK(!w.HaveKey(SeedKey(true, 5 + N)));
+
+            // The next unlock completes the window; only a scan clears the flag.
+            BOOST_REQUIRE(w.Unlock("pass"));
+            BOOST_CHECK(w.HaveKey(SeedKey(true, 5 + N)));
+            BOOST_CHECK(w.fLegacyTKeyLookaheadIncomplete);
+            w.Lock();
+        }
+        // A new address: its key is issued and written, the window behind it is short.
+        LocksAtSeedRead w(Params(), strprintf("tkey-lock-new-%d.dat", nRead));
         NewSeededWallet(w);
         LOCK2(cs_main, w.cs_wallet);
         BOOST_REQUIRE(w.EncryptWallet("pass"));
         BOOST_REQUIRE(w.Unlock("pass"));
-        BOOST_REQUIRE(w.HaveKey(SeedKey(true, 5)));
-
-        // A payment to a key ahead of the counter.
-        w.nReads = 2;
-        bool complete = true;
-        BOOST_CHECK_NO_THROW(complete = w.NoteKeysUsed(Paying(GetScriptForDestination(SeedKey(true, 5))), 10));
+        const uint32_t next = Counter(w, true);
+        w.nReads = 1 + nRead;   // the first read is GenerateNewKey's own
+        CPubKey issued;
+        BOOST_CHECK_NO_THROW(issued = w.GenerateNewKey(true));
         BOOST_CHECK_EQUAL(w.nReads, 0);
         BOOST_CHECK(w.IsLocked());
-        BOOST_CHECK(!complete);
+        BOOST_CHECK(issued.GetID() == SeedKey(true, next));
+        BOOST_CHECK_EQUAL(Counter(w, true), next + 1);
+        BOOST_CHECK(!w.HaveKey(SeedKey(true, next + N)));
         BOOST_CHECK(w.fLegacyTKeyLookaheadIncomplete);
-        BOOST_CHECK_EQUAL(Counter(w, true), 6U);
-        BOOST_CHECK(!w.HaveKey(SeedKey(true, 5 + N)));
-
-        // The next unlock completes the window.
-        BOOST_REQUIRE(w.Unlock("pass"));
-        BOOST_CHECK(w.HaveKey(SeedKey(true, 5 + N)));
-        w.Lock();
     }
     fs::current_path(cwd);
 }

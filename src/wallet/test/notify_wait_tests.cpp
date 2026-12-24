@@ -12,6 +12,9 @@
 #include "main.h"
 #include "rpc/server.h"
 #include "test/test_bitcoin.h"
+#include "transaction_builder.h"
+#include "txmempool.h"
+#include "util/system.h"
 #include "validationinterface.h"
 #include "wallet/asyncrpcoperation_mergetoaddress.h"
 #include "wallet/asyncrpcoperation_sendmany.h"
@@ -26,10 +29,13 @@
 #include <future>
 #include <mutex>
 
+#include <rust/init.h>
+
 #include <boost/test/unit_test.hpp>
 #include <boost/thread.hpp>
 
 extern std::atomic<bool> fTestShutdownRequested;   // test_bitcoin.cpp
+extern std::function<void()> testOnShutdownPoll;    // test_bitcoin.cpp; the wait reads the shutdown flag at each poll
 
 namespace {
 
@@ -44,6 +50,7 @@ class HoldNotifier : public CValidationInterface
     bool held = false;
     bool released = false;
     bool disconnected = false;
+    bool holdDisconnects = false;
 
 protected:
     void SyncTransaction(const CTransaction& tx, const CBlock* pblock, const int nHeight) override
@@ -52,6 +59,7 @@ protected:
         if (pblock == nullptr) {   // a disconnected block's transaction: the mempool is empty in these tests
             disconnected = true;
             cond.notify_all();
+            if (holdDisconnects) cond.wait(lock, [this] { return released; });
             return;
         }
         held = true;
@@ -70,17 +78,53 @@ public:
         std::unique_lock<std::mutex> lock(mutex);
         return cond.wait_for(lock, std::chrono::seconds(60), [this] { return disconnected; });
     }
-    /** Hold the next block too. */
-    void Rearm()
+    /** Hold the next block too, or already the next block that is disconnected. */
+    void Rearm(bool disconnects = false)
     {
         std::lock_guard<std::mutex> lock(mutex);
-        held = released = false;
+        held = released = disconnected = false;
+        holdDisconnects = disconnects;
     }
     void Release()
     {
         std::lock_guard<std::mutex> lock(mutex);
         released = true;
         cond.notify_all();
+    }
+};
+
+/** A wallet that locks just before it reads a key, once, as the timer of walletpassphrase can (it takes no cs_wallet). */
+class LocksAtRead : public CWallet
+{
+public:
+    enum Read { NONE, TRANSPARENT, SAPLING, SPROUT, NEW_KEY };
+    mutable std::atomic<Read> lockAt{NONE};
+    using CWallet::CWallet;
+    void Step(Read read) const
+    {
+        Read expected = read;
+        if (lockAt.compare_exchange_strong(expected, NONE)) const_cast<LocksAtRead*>(this)->Lock();
+    }
+    bool GetKey(const CKeyID& id, CKey& keyOut) const override
+    {
+        Step(TRANSPARENT);
+        return CWallet::GetKey(id, keyOut);
+    }
+    bool GetSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey& extfvk,
+                               libzcash::SaplingExtendedSpendingKey& skOut) const override
+    {
+        Step(SAPLING);
+        return CWallet::GetSaplingSpendingKey(extfvk, skOut);
+    }
+    bool GetSproutSpendingKey(const libzcash::SproutPaymentAddress& address, libzcash::SproutSpendingKey& skOut) const override
+    {
+        Step(SPROUT);
+        return CWallet::GetSproutSpendingKey(address, skOut);
+    }
+    std::optional<MnemonicSeed> GetMnemonicSeed() const override
+    {
+        Step(NEW_KEY);
+        return CWallet::GetMnemonicSeed();
     }
 };
 
@@ -91,6 +135,7 @@ struct HeldNotifierSetup : public TestChain100Setup
     CKeyID key;
     std::string taddr;   // of key
     HoldNotifier hold;
+    LocksAtRead* wallet;   // pwalletMain
     boost::thread notifier;
     fs::path cwd = fs::current_path();
 
@@ -98,7 +143,7 @@ struct HeldNotifierSetup : public TestChain100Setup
     {
         bitdb.MakeMock();
         bool fFirstRun;
-        pwalletMain = new CWallet(Params(), "notify_wait_test.dat");
+        pwalletMain = wallet = new LocksAtRead(Params(), "notify_wait_test.dat");
         pwalletMain->LoadWallet(fFirstRun);
         if (!pwalletMain->HaveMnemonicSeed()) {
             pwalletMain->GenerateNewSeed();
@@ -132,6 +177,25 @@ struct HeldNotifierSetup : public TestChain100Setup
         bitdb.Flush(true);
         bitdb.Reset();
         fs::current_path(cwd);
+    }
+
+    /** A coin of key, confirmed 52 times in the wallet's view. */
+    COutPoint AddCoin(CAmount value)
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        CMutableTransaction mtx;
+        mtx.vin.push_back(CTxIn(COutPoint(GetRandHash(), 0)));
+        mtx.vout.push_back(CTxOut(value, GetScriptForDestination(key)));
+        return COutPoint(AddConfirmed(CWalletTx(pwalletMain, CTransaction(mtx))), 0);
+    }
+
+    uint256 AddConfirmed(CWalletTx wtx)
+    {
+        wtx.hashBlock = chainActive[50]->GetBlockHash();
+        wtx.nIndex = 0;
+        CWalletDB walletdb(pwalletMain->strWalletFile);
+        BOOST_REQUIRE(pwalletMain->AddToWallet(wtx, &walletdb));
+        return wtx.GetHash();
     }
 
     bool Unlock()
@@ -170,6 +234,46 @@ std::string Error(const std::string& method, const UniValue& params)
         return find_value(e, "message").get_str();
     } catch (const std::exception& e) {
         return std::string("exception: ") + e.what();
+    }
+}
+
+/** Counts the polls of WaitForWalletNotified while it lives, and calls onPoll at each. */
+struct Polls
+{
+    std::atomic<int> n{0};
+    explicit Polls(std::function<void()> onPoll = nullptr)
+    {
+        testOnShutdownPoll = [this, onPoll] { n++; if (onPoll) onPoll(); };
+    }
+    ~Polls() { testOnShutdownPoll = nullptr; }
+};
+
+/** Locks the wallet from another thread, holding both locks. False if a caller keeps one of them for 20 s. */
+bool LockWalletUnderBothLocks()
+{
+    return std::async(std::launch::async, [] {
+        for (int i = 0; i < 400; i++) {
+            {
+                TRY_LOCK(cs_main, lockMain);
+                if (lockMain) {
+                    TRY_LOCK(pwalletMain->cs_wallet, lockWallet);
+                    if (lockWallet) return pwalletMain->Lock();
+                }
+            }
+            MilliSleep(50);
+        }
+        return false;
+    }).get();
+}
+
+/** The code of the error the step ends with, or 0. */
+int ErrorCode(const std::function<void()>& step)
+{
+    try {
+        step();
+        return 0;
+    } catch (const UniValue& e) {
+        return find_value(e, "code").get_int();
     }
 }
 
@@ -249,11 +353,52 @@ BOOST_AUTO_TEST_CASE(no_wait_in_initial_block_download)
 {
     fReindex = true;
     const bool ibd = TestSetIBD(true);
-    const auto start = Clock::now();
+    Polls polls;
     BOOST_CHECK(!WaitForWalletNotified());
-    BOOST_CHECK(Clock::now() - start < std::chrono::milliseconds(WALLET_NOTIFIED_TIMEOUT_MILLIS));
+    BOOST_CHECK_EQUAL(polls.n, 0);
     fReindex = false;
     TestSetIBD(ibd);
+}
+
+BOOST_AUTO_TEST_CASE(a_block_of_the_same_height_is_not_the_tip)
+{
+    hold.Release();
+    BOOST_REQUIRE(WaitForWalletNotified(60000));
+    // The notifier stays at the old block 101 while the chain has another one.
+    hold.Rearm(true);
+    CBlockIndex* pindexOld = InvalidateTip();
+    BOOST_REQUIRE(hold.WaitDisconnected());
+    CreateAndProcessBlock({}, CScript() << OP_TRUE << OP_DROP << OP_TRUE);
+    {
+        LOCK(cs_main);
+        BOOST_REQUIRE_EQUAL(chainActive.Height(), pindexOld->nHeight);
+        BOOST_REQUIRE(chainActive.Tip() != pindexOld);
+    }
+    BOOST_CHECK(!WaitForWalletNotified(300));
+    hold.Release();
+    BOOST_CHECK(WaitForWalletNotified(60000));
+}
+
+BOOST_AUTO_TEST_CASE(coin_of_an_unconfirmed_transaction_is_not_spent)
+{
+    // The coin's transaction is in the mempool, so never in the coin set. Its spender is in the wallet, but in neither
+    // the mempool nor a block: the coin can be spent again.
+    CMutableTransaction parent, child;
+    parent.vin.push_back(CTxIn(COutPoint(uint256S("0x55"), 0)));
+    parent.vout.push_back(CTxOut(COIN, GetScriptForDestination(key)));
+    const CTransaction tx(parent);
+    child.vin.push_back(CTxIn(COutPoint(tx.GetHash(), 0)));
+    child.vout.push_back(CTxOut(COIN, GetScriptForDestination(key)));
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    LOCK(mempool.cs);
+    CWalletDB walletdb(pwalletMain->strWalletFile);
+    BOOST_REQUIRE(pwalletMain->AddToWallet(CWalletTx(pwalletMain, CTransaction(child)), &walletdb));
+    TestMemPoolEntryHelper entry;
+    mempool.addUnchecked(tx.GetHash(), entry.FromTx(parent));
+    BOOST_CHECK(!pwalletMain->IsSpent(tx.GetHash(), 0, std::nullopt));
+    std::list<CTransaction> removed;
+    mempool.remove(tx, removed);   // not clear(): the notifier reads the recently added ones
+    BOOST_CHECK(pwalletMain->IsSpent(tx.GetHash(), 0, std::nullopt));
 }
 
 BOOST_AUTO_TEST_CASE(sprout_note_spent_before_the_notification)
@@ -280,12 +425,11 @@ BOOST_AUTO_TEST_CASE(locked_wallet_does_not_wait)
 {
     UniValue amounts(UniValue::VOBJ);
     amounts.pushKV(taddr, Num("1"));
-    const auto start = Clock::now();
+    Polls polls;
     BOOST_CHECK(Contains(Error("sendtoaddress", Arr({taddr, Num("1")})), UNLOCK_NEEDED));
     BOOST_CHECK(Contains(Error("sendfrom", Arr({"", taddr, Num("1")})), UNLOCK_NEEDED));
     BOOST_CHECK(Contains(Error("sendmany", Arr({"", amounts})), UNLOCK_NEEDED));
-    // Three waits would take nine seconds.
-    BOOST_CHECK(Clock::now() - start < std::chrono::milliseconds(WALLET_NOTIFIED_TIMEOUT_MILLIS));
+    BOOST_CHECK_EQUAL(polls.n, 0);
 }
 
 BOOST_AUTO_TEST_CASE(every_send_waits_without_locks_and_checks_the_lock_again)
@@ -295,7 +439,7 @@ BOOST_AUTO_TEST_CASE(every_send_waits_without_locks_and_checks_the_lock_again)
     UniValue recipient(UniValue::VOBJ);
     recipient.pushKV("address", taddr);
     recipient.pushKV("amount", Num("1"));
-    const std::vector<std::pair<std::string, UniValue>> calls = {
+    std::vector<std::pair<std::string, UniValue>> calls = {
         {"sendtoaddress", Arr({taddr, Num("1")})},
         {"sendfrom", Arr({"", taddr, Num("1")})},
         {"sendmany", Arr({"", amounts})},
@@ -306,45 +450,33 @@ BOOST_AUTO_TEST_CASE(every_send_waits_without_locks_and_checks_the_lock_again)
     CMutableTransaction mtx;
     mtx.vout.push_back(CTxOut(COIN, GetScriptForDestination(key)));
 
-    BOOST_REQUIRE(Unlock());
-    const auto start = Clock::now();
-    std::vector<std::future<std::string>> results;
+    calls.push_back({"fundrawtransaction", Arr({EncodeHexTx(CTransaction(mtx))})});
+
     for (const auto& c : calls) {
-        results.push_back(std::async(std::launch::async, Error, c.first, c.second));
+        // At the first poll both locks are free, the wallet locks, and the wait ends.
+        BOOST_REQUIRE(Unlock());
+        bool locked = false;
+        Polls polls([&] {
+            if (polls.n > 1) return;
+            locked = LockWalletUnderBothLocks();
+            fTestShutdownRequested = true;
+        });
+        const std::string error = Error(c.first, c.second);
+        fTestShutdownRequested = false;
+        BOOST_CHECK_MESSAGE(polls.n > 0, c.first << " does not wait");
+        BOOST_CHECK_MESSAGE(locked, c.first << " holds a lock while it waits");
+        BOOST_CHECK_MESSAGE(Contains(error, c.first == "fundrawtransaction" ? "nsufficient funds" : UNLOCK_NEEDED), c.first << ": " << error);
     }
-    std::future<std::string> fund = std::async(std::launch::async, Error, "fundrawtransaction", Arr({EncodeHexTx(CTransaction(mtx))}));
-
-    MilliSleep(500);
-    {
-        // Both locks are free while the calls wait, and the wallet locks under them.
-        LOCK2(cs_main, pwalletMain->cs_wallet);
-        BOOST_CHECK(pwalletMain->Lock());
-    }
-    std::vector<bool> waiting;
-    for (auto& r : results) waiting.push_back(r.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
-    const bool fundWaiting = fund.wait_for(std::chrono::seconds(0)) == std::future_status::timeout;
-    const bool inTime = Clock::now() - start < std::chrono::milliseconds(WALLET_NOTIFIED_TIMEOUT_MILLIS);
-    BOOST_REQUIRE_MESSAGE(inTime, "machine too slow for this test: the waits may have ended");
-
-    hold.Release();
-    for (size_t i = 0; i < calls.size(); i++) {
-        BOOST_CHECK_MESSAGE(waiting[i], calls[i].first << " does not wait");
-        const std::string error = results[i].get();
-        BOOST_CHECK_MESSAGE(Contains(error, UNLOCK_NEEDED), calls[i].first << ": " << error);
-    }
-    BOOST_CHECK_MESSAGE(fundWaiting, "fundrawtransaction does not wait");
-    const std::string error = fund.get();
-    BOOST_CHECK_MESSAGE(Contains(error, "nsufficient funds"), "fundrawtransaction: " << error);
 }
 
 BOOST_AUTO_TEST_CASE(benchmark_does_not_wait)
 {
     // zcbenchmark holds cs_main: a wait there would hold the notifier back.
     BOOST_REQUIRE(Unlock());
-    const auto start = Clock::now();
+    Polls polls;
     const std::string error = Error("zcbenchmark", Arr({"sendtoaddress", 1, Num("1")}));
     BOOST_CHECK_MESSAGE(Contains(error, "nsufficient funds"), error);
-    BOOST_CHECK(Clock::now() - start < std::chrono::milliseconds(WALLET_NOTIFIED_TIMEOUT_MILLIS));
+    BOOST_CHECK_EQUAL(polls.n, 0);
 }
 
 BOOST_AUTO_TEST_CASE(operations_check_the_lock_after_their_wait)
@@ -422,6 +554,20 @@ BOOST_AUTO_TEST_CASE(a_lock_before_the_keys_are_read_is_an_error)
             *pwalletMain, selector, saplingNote, std::vector<Payment>{Payment(key, COIN, std::nullopt)},
             chainActive, strategy, std::nullopt, 1);
     });
+    // The outgoing viewing key of a send from a transparent address
+    const COutPoint coin = AddCoin(COIN);
+    check([&] {
+        SpendableInputs coins;
+        const ZTXOSelector selector = [&] {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            coins.utxos.push_back(COutput(&pwalletMain->mapWallet.at(coin.hash), 0, CTxDestination(key), 52, true));
+            return pwalletMain->ZTXOSelectorForAddress(
+                key, true, TransparentCoinbasePolicy::Disallow, strategy.PermittedAccountSpendingPolicy()).value();
+        }();
+        (void)WalletTxBuilder(Params(), minRelayTxFee).PrepareTransaction(
+            *pwalletMain, selector, coins, std::vector<Payment>{Payment(key, COIN, std::nullopt)},
+            chainActive, strategy, 0, 1);
+    });
     // The seed, which the outgoing viewing key of a Yellowback transaction comes from
     try {
         (void)pwalletMain->GetHDSeedForRPC();
@@ -437,6 +583,172 @@ BOOST_AUTO_TEST_CASE(a_lock_before_the_keys_are_read_is_an_error)
     }
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+}
+
+BOOST_AUTO_TEST_CASE(a_send_that_cannot_sign_asks_for_the_passphrase)
+{
+    hold.Release();
+    BOOST_REQUIRE(WaitForWalletNotified(60000));
+    AddCoin(2 * COIN);
+    UniValue amounts(UniValue::VOBJ);
+    amounts.pushKV(taddr, Num("1"));
+    const auto transactions = [] {
+        LOCK(pwalletMain->cs_wallet);
+        return pwalletMain->mapWallet.size();
+    };
+    const size_t before = transactions();
+    // At the signature, then at the top-up of the key pool for the change key
+    for (const LocksAtRead::Read read : {LocksAtRead::TRANSPARENT, LocksAtRead::NEW_KEY}) {
+        if (read == LocksAtRead::NEW_KEY) mapArgs["-keypool"] = strprintf("%d", GetArg("-keypool", DEFAULT_KEYPOOL_SIZE) + 5);
+        for (const bool many : {false, true}) {
+            BOOST_REQUIRE(Unlock());
+            wallet->lockAt = read;
+            BOOST_CHECK_EQUAL(ErrorCode([&] {
+                many ? tableRPC["sendmany"]->actor(Arr({"", amounts}), false)
+                     : tableRPC["sendtoaddress"]->actor(Arr({taddr, Num("1")}), false);
+            }), RPC_WALLET_UNLOCK_NEEDED);
+            BOOST_CHECK(wallet->lockAt == LocksAtRead::NONE);
+            BOOST_CHECK(pwalletMain->IsLocked());
+        }
+    }
+    mapArgs.erase("-keypool");
+    // The change address of z_sendmany from a transparent address
+    BOOST_REQUIRE(Unlock());
+    wallet->lockAt = LocksAtRead::NEW_KEY;
+    BOOST_CHECK_EQUAL(ErrorCode([&] {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        (void)pwalletMain->GenerateChangeAddressForAccount(ZCASH_LEGACY_ACCOUNT, {OutputPool::Transparent});
+    }), RPC_WALLET_UNLOCK_NEEDED);
+    BOOST_CHECK_EQUAL(transactions(), before);
+}
+
+/** A merge that fails after its inputs were locked: the wallet locks at the signature, or a note has no witness. */
+BOOST_AUTO_TEST_CASE(a_failed_merge_leaves_nothing_locked)
+{
+    hold.Release();
+    BOOST_REQUIRE(WaitForWalletNotified(60000));
+    {
+        LOCK(cs_main);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, chainActive.Height() + 1);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, chainActive.Height() + 1);
+    }
+    BOOST_REQUIRE(Unlock());
+    const COutPoint coin = AddCoin(COIN);
+    const SaplingOutPoint noteId(uint256S("0x61"), 0);
+    libzcash::SaplingPaymentAddress sapling;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        sapling = pwalletMain->GenerateNewLegacySaplingZKey();
+    }
+    for (const bool withNote : {false, true}) {
+        BOOST_REQUIRE(Unlock());
+        SpendableInputs inputs;
+        {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            inputs.utxos.push_back(COutput(&pwalletMain->mapWallet.at(coin.hash), 0, CTxDestination(key), 52, true));
+        }
+        if (withNote) {
+            inputs.saplingNoteEntries.push_back(SaplingNoteEntry{noteId, sapling,
+                libzcash::SaplingNote(sapling, COIN, libzcash::Zip212Enabled::BeforeZip212), std::nullopt, 52});
+        }
+        const TransactionEffects effects(1, inputs,
+            Payments({ResolvedPayment(std::nullopt, key, withNote ? 2 * COIN : COIN, std::nullopt, false)}),
+            std::nullopt, 0, uint256(), uint256(), chainActive.Height());
+        effects.LockSpendable(*pwalletMain);   // as z_mergetoaddress does
+        const auto operation = std::make_shared<AsyncRPCOperation_mergetoaddress>(
+            *pwalletMain, TransactionStrategy(PrivacyPolicy::NoPrivacy), effects);
+        const auto locked = [&] {
+            LOCK2(cs_main, pwalletMain->cs_wallet);
+            return std::make_pair(pwalletMain->IsLockedCoin(coin.hash, 0), pwalletMain->IsLockedNote(noteId));
+        };
+        BOOST_CHECK(locked() == std::make_pair(true, withNote));
+        if (!withNote) wallet->lockAt = LocksAtRead::TRANSPARENT;
+        operation->main();
+        BOOST_CHECK(operation->isFailed());
+        BOOST_CHECK(wallet->lockAt == LocksAtRead::NONE);
+        BOOST_CHECK_MESSAGE(Contains(operation->getErrorMessage(), withNote ? "itness" : "The wallet was locked"), operation->getErrorMessage());
+        BOOST_CHECK_EQUAL(operation->getErrorCode(), withNote ? RPC_WALLET_ERROR : RPC_WALLET_UNLOCK_NEEDED);
+        BOOST_CHECK(locked() == std::make_pair(false, false));
+    }
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+}
+
+/** z_mergetoaddress while the wallet locks at the read of a note's spending key, with real notes in the wallet. */
+BOOST_AUTO_TEST_CASE(merge_call_whose_note_keys_cannot_be_read)
+{
+    hold.Release();
+    BOOST_REQUIRE(WaitForWalletNotified(60000));
+    {
+        LOCK(cs_main);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, chainActive.Height() + 1);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, chainActive.Height() + 1);
+    }
+    BOOST_REQUIRE(Unlock());
+    init::zksnark_params((ZC_GetParamsDir() / "sprout-groth16.params").string(), true);   // the fixture loads no proving keys
+    const auto anchorConfirmations = nAnchorConfirmations;
+    nAnchorConfirmations = 1;
+    TransactionBuilder builder(Params(), 102, std::nullopt, SaplingMerkleTree::empty_root(), pwalletMain);
+    libzcash::SaplingPaymentAddress sapling;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        sapling = pwalletMain->GenerateNewLegacySaplingZKey();
+    }
+    builder.SetFee(0);
+    builder.AddTransparentInput(COutPoint(uint256S("0x63"), 0), GetScriptForDestination(key), COIN);
+    builder.AddSaplingOutput(uint256(), sapling, COIN, std::nullopt);
+    CWalletTx wtx(pwalletMain, builder.Build().GetTxOrThrow());
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        auto notes = pwalletMain->FindMySaplingNotes(Params(), wtx, 102).first;
+        BOOST_REQUIRE_EQUAL(notes.size(), 1U);
+        wtx.SetSaplingNoteData(notes);
+    }
+    const SaplingOutPoint note(AddConfirmed(wtx), 0);
+    std::vector<std::pair<std::string, LocksAtRead::Read>> sources = {{"ANY_SAPLING", LocksAtRead::SAPLING}};
+    for (const auto& source : sources) {
+        BOOST_REQUIRE(Unlock());
+        wallet->lockAt = source.second;
+        BOOST_CHECK_EQUAL(ErrorCode([&] {
+            tableRPC["z_mergetoaddress"]->actor(Arr({Arr({source.first}), taddr, Num("0"), Num("50"), Num("50"), "", "NoPrivacy"}), false);
+        }), RPC_WALLET_UNLOCK_NEEDED);
+        BOOST_CHECK(wallet->lockAt == LocksAtRead::NONE);
+        BOOST_CHECK(pwalletMain->IsLocked());
+    }
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_CHECK(!pwalletMain->IsLockedNote(note));
+    }
+    nAnchorConfirmations = anchorConfirmations;
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_OVERWINTER, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_SAPLING, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+}
+
+BOOST_AUTO_TEST_CASE(a_scan_during_which_the_wallet_locks_keeps_the_lookahead_flag)
+{
+    hold.Release();
+    BOOST_REQUIRE(WaitForWalletNotified(60000));
+    BOOST_REQUIRE(Unlock());
+    CKeyID ahead;   // a key the wallet holds but has not issued
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        for (const auto& [id, position] : pwalletMain->mapLegacyTKeyHeld) {
+            if (position.first) ahead = id;
+        }
+    }
+    BOOST_REQUIRE(!ahead.IsNull());
+    CreateAndProcessBlock({}, GetScriptForDestination(ahead));
+    LOCK2(cs_main, pwalletMain->cs_wallet);
+    pwalletMain->SetLegacyTKeyLookaheadIncomplete(50);
+    wallet->lockAt = LocksAtRead::NEW_KEY;
+    BOOST_CHECK(pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true, false).has_value());
+    BOOST_CHECK(wallet->lockAt == LocksAtRead::NONE);
+    BOOST_CHECK(pwalletMain->IsLocked());
+    BOOST_CHECK(pwalletMain->fLegacyTKeyLookaheadIncomplete);
+    // Unlocked throughout, the scan clears it.
+    BOOST_REQUIRE(pwalletMain->Unlock(pass));
+    BOOST_CHECK(pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true, false).has_value());
+    BOOST_CHECK(!pwalletMain->fLegacyTKeyLookaheadIncomplete);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

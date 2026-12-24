@@ -435,6 +435,7 @@ static void SendMoney(const CTxDestination &address, CAmount nValue, bool fSubtr
         fCreated = pwalletMain->CreateTransaction(vecSend, wtxNew, reservekey, nFeeRequired, nChangePosRet, strError);
     }
     if (!fCreated) {
+        EnsureWalletIsUnlocked();   // it locked during this call
         if (!fSubtractFeeFromAmount && nFeeRequired >= 0 && nValue + nFeeRequired > curBalance) {
             strError = strprintf("Error: Insufficient funds to pay the fee. This transaction needs to spend %s "
                                  "plus a fee of at least %s, but only %s is available",
@@ -2106,8 +2107,10 @@ UniValue sendmany(const UniValue& params, bool fHelp)
         int nChangePosRet = -1;    // never used
         fCreated = pwalletMain->CreateTransaction(vecSend, wtx, keyChange, nFeeRequired, nChangePosRet, strFailReason);
     }
-    if (!fCreated)
+    if (!fCreated) {
+        EnsureWalletIsUnlocked();   // it locked during this call
         throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, strFailReason);
+    }
     CValidationState state;
     if (!pwalletMain->CommitTransaction(wtx, keyChange, state)) {
         strFailReason = strprintf("Transaction commit failed:: %s", state.GetRejectReason());
@@ -8827,6 +8830,7 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
                     estimatedTxSize += increase;
                     libzcash::SaplingExtendedSpendingKey extsk;
                     if (!pwalletMain->GetSaplingExtendedSpendingKey(entry.address, extsk)) {
+                        EnsureWalletIsUnlocked();   // it locked during this call
                         throw JSONRPCError(RPC_INVALID_PARAMETER, "Could not find spending key for payment address.");
                     }
                     allInputs.saplingNoteEntries.push_back(entry);

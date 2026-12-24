@@ -27,6 +27,16 @@ using namespace libzcash;
         "Please enter the wallet passphrase with walletpassphrase first.");
 }
 
+static std::pair<uint256, uint256> LegacyOVKsForShielding(const CWallet& wallet)
+{
+    try {
+        return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+    } catch (const std::runtime_error&) {
+        if (wallet.IsLocked()) ThrowKeyNotReadable();   // the seed cannot be read
+        throw;
+    }
+}
+
 int GetAnchorHeight(const CChain& chain, uint32_t anchorConfirmations)
 {
     int nextBlockHeight = chain.Height() + 1;
@@ -867,7 +877,7 @@ WalletTxBuilder::PreparePQTransaction(
         // beta2 D-4: change from a post-quantum address returns to that address (same scheme, no new key).
         resolved.AddPQPayment({source, change, true});
     }
-    const auto ovks = wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+    const auto ovks = LegacyOVKsForShielding(wallet);
     // Lock the selected coins before cs_wallet is released: the operation signs them for up to ~33 s (100 SLH-DSA
     // inputs) after this returns, and a concurrent send from the same address would otherwise select the same coins
     // and fail only after its own signing. The operation's LockSpendable re-locks them (a no-op) and its
@@ -1271,16 +1281,16 @@ std::pair<uint256, uint256> WalletTxBuilder::SelectOVKs(
 {
     return examine(selector.GetPattern(), match {
         [&](const CKeyID& keyId) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const CScriptID& keyId) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SproutPaymentAddress&) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SproutViewingKey&) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SaplingPaymentAddress& addr) {
             libzcash::SaplingExtendedSpendingKey extsk;
@@ -1302,7 +1312,7 @@ std::pair<uint256, uint256> WalletTxBuilder::SelectOVKs(
         },
         [&](const AccountZTXOPattern& acct) {
             if (acct.GetAccountId() == ZCASH_LEGACY_ACCOUNT) {
-                return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+                return LegacyOVKsForShielding(wallet);
             } else {
                 auto ufvk = wallet.GetUnifiedFullViewingKeyByAccount(acct.GetAccountId());
                 // By definition, we have a UFVK for every known non-legacy account.
@@ -1598,6 +1608,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
 
     // Build the transaction (Sapling proofs are made here, with no lock held)
     auto result = builder.Build();
+    if (result.IsError() && wallet.IsLocked()) ThrowKeyNotReadable();   // the transparent inputs are signed last
 
     if (result.IsTx() && !pqInputs.empty()) {
         // The post-quantum inputs, signed under the vault flags of the builder's height (beta2 D-2), and the

@@ -4,7 +4,7 @@
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 # The wallet locks while a send runs (walletlock, or the timer of walletpassphrase). The operation either
-# succeeds or ends with an error, and after an error nothing was sent and no note or coin stays locked.
+# succeeds or ends with the unlock error, and after an error nothing was sent and no note or coin stays locked.
 # The lock comes 0 to 45 ms after the call, so it meets every step before the proofs. Then a locked wallet
 # with an empty key pool: fundrawtransaction, which needs a change key, ends with an error.
 # One file on both C++ node lines.
@@ -24,8 +24,7 @@ from test_framework.util import (
 
 SENDS = int(os.getenv('LOCK_SENDS', '60'))
 PASS = 'test'
-# The wallet's unlock error, and the transaction builder's when it signs a transparent input.
-LOCK_ERRORS = ('enter the wallet passphrase with walletpassphrase first', 'Failed to sign transaction')
+UNLOCK_NEEDED = -13
 ARGS = ['-experimentalfeatures', '-developerencryptwallet', '-keypool=1']
 if os.getenv('ZCASHD'):
     ARGS += ['-anchorconfirmations=1', '-allowdeprecated=getnewaddress', '-allowdeprecated=getrawchangeaddress']
@@ -67,7 +66,7 @@ class WalletLockDuringSend(BitcoinTestFramework):
                 self.sync_all()
             else:
                 message = res['error']['message']
-                assert any(e in message for e in LOCK_ERRORS), message
+                assert_equal((res['error']['code'], message), (UNLOCK_NEEDED, message))
                 errors[message] = errors.get(message, 0) + 1
                 assert_equal(node.getwalletinfo()['txcount'], txs)
                 assert_equal(spendable(), before)

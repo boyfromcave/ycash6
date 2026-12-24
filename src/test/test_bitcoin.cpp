@@ -32,6 +32,8 @@
 #include <atomic>
 
 #include <boost/test/unit_test.hpp>
+#include <functional>
+
 #include <boost/thread.hpp>
 #include <sodium.h>
 #include <tracing.h>
@@ -253,7 +255,10 @@ void StartShutdown()
 
 std::atomic<bool> fTestShutdownRequested(false);   // set by a test of code that ends at shutdown
 
+std::function<void()> testOnShutdownPoll;             // called at each read of it, on the reading thread
+
 bool ShutdownRequested()
 {
+  if (testOnShutdownPoll) testOnShutdownPoll();
   return fTestShutdownRequested;
 }
