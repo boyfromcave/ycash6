@@ -26,6 +26,7 @@
 #include "yugen/verifypool.h"
 #ifdef ENABLE_WALLET
 #include "wallet/rpcwallet.h"
+#include "wallet/yugenaccount.h"
 #endif
 
 #include <map>
@@ -70,7 +71,12 @@ UniValue yugen_getinfo(const UniValue& params, bool fHelp)
     o.pushKV("activation_height", consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight);
     o.pushKV("branch_id", (int64_t)NetworkBranchId(Consensus::UPGRADE_YUGEN, consensus));
     o.pushKV("network", YugenNetworkByte(chainparams));
+#ifdef ENABLE_WALLET
+    // a background scan step shows the wallet's engine the chain up to the step's end (doc/yugen-node.md N-A6)
+    o.pushKV("tip_height", IsYugenEngineRequest() ? yugenwallet::EngineTip(tip) : tip);
+#else
     o.pushKV("tip_height", tip);
+#endif
     o.pushKV("anchor_window", 96);
     o.pushKV("anchor_grid", 16);
     // §13.3.6: the pool cap in force at the tip (the room left for deposits is pool_cap_zat - pool_balance_zat).

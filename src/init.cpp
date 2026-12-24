@@ -569,6 +569,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-yugenbundlerwait=<n>", "Yugen: blocks to wait for a bundler-accepted deposit to be mined before it is broadcast as a leaf (default: 8)");
         strUsage += HelpMessageOpt("-yugenhosts=<url,url>", "Yugen: the two mailbox hosts (yugen-hostd) z_sendmany asks to resolve a short Yugen address (spec §12.3, §17.8), each https://host[:port] (a public host), or http://host[:port] or host:port (a local test host); the short address commits to one spelling per host (https://host, :port only when not 443; plain HTTP as host:port; lowercase)");
         strUsage += HelpMessageOpt("-yugenwallet=<path>", "Yugen: the wallet engine (yewd-yugen) of the wallet's Yugen account (default: -yugenprover)");
+        strUsage += HelpMessageOpt("-yugenscanchunk=<n>", strprintf("Yugen: blocks one step of the account's background scan reads; an interruption loses at most one step (1 to 100000, smaller by itself when a step takes long, default: %d)", yugenwallet::DEFAULT_SCAN_CHUNK));
         strUsage += HelpMessageOpt("-yugensyncdelay=<n>", "Yugen: the largest random delay in seconds after a 16-block boundary before the account's scheduled host sync (default: 60)");
         strUsage += HelpMessageOpt("-yugenprovetimeout=<n>", "Yugen: seconds before a z_sendmany build and prove is abandoned (default: 1800)");
         strUsage += HelpMessageOpt("-yugenverifytimeout=<n>", "Yugen: seconds before a verifier helper run is a node failure (default: 600)");

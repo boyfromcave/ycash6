@@ -26,6 +26,7 @@
 
 class CBlock;
 class CTransaction;
+class CWallet;
 
 namespace yugenwallet {
 
@@ -37,8 +38,9 @@ bool Exists();
 bool LooksLikeYugenAddress(const std::string& s);
 //! N-A2: the account seed from the wallet's mnemonic seed; nullopt while the wallet is locked or has none.
 std::optional<std::vector<unsigned char>> DerivedSeed();
-//! Runs `yewd-yugen <method> <params>`; returns its JSON value; throws a JSONRPCError on refusal.
-UniValue Call(const std::string& method, const UniValue& params, int64_t timeoutSecs = 0);
+//! Runs `yewd-yugen <method> <params>`; returns its JSON value; throws a JSONRPCError on refusal, and while the account
+//! has not been scanned. Waits for a running engine call: only for the operation threads, never in an RPC worker.
+UniValue Call(const std::string& method, const UniValue& params);
 //! A transfer of the account that can no longer be mined (past its expiry, its nullifiers not on chain): its notes'
 //! pending spend is cleared in the state file. Returns the notes released, or -1 when the engine is running now (or
 //! the state file still holds a legacy seed): called again later.
@@ -52,11 +54,15 @@ bool IsOwnAddress(const std::string& s);
 //! z_getnewaddress "yugen": the default short address, or with `onetime` the one-time form.
 std::string NewAddress(bool onetime);
 //! Backup: the seed hex of the account from wallet.dat ("" when there is no Yugen account). Throws (never "")
-//! when the account exists and its seed is not available, so a dump never silently leaves it out.
-SecureString SeedHex();
-//! Restore from a backup's seed line: creates the account from `seedHex` if none exists.
-//! Returns false (and leaves the account) when one with another seed exists.
-bool RestoreSeed(const SecureString& seedHex, std::string& err);
+//! when the account exists and its seed is not available, so a dump never silently leaves it out. `unused`: nobody can
+//! have an address of it.
+SecureString SeedHex(bool& unused);
+//! Restore from a backup's seed line: creates the account from `seedHex` if none exists, or in place of one nobody can
+//! have an address of. OTHER: this wallet keeps its own account, nothing changed.
+enum class Restored { OK, OTHER, FAILED };
+Restored RestoreSeed(const SecureString& seedHex, std::string& err);
+//! At the creation of a wallet with a new recovery phrase (not a restored one).
+void NoteNewWallet(const CWallet* wallet);
 //! N-A5: move a seed left in the engine's state file by an earlier version into wallet.dat (encrypted when the
 //! wallet is) and overwrite the file without it. False (with `err`) when the wallet is locked or the seeds differ.
 bool MigrateLegacySeed(std::string& err);
@@ -70,7 +76,23 @@ std::string RescanRecovery(const std::string& err);
 //! Balances in zatoshis: spendable (anchored, unspent), pending (found, not yet anchored, or change of a
 //! spend not yet mined), outgoing (queued payments to short addresses).
 struct Balances { int64_t spendable{0}, pending{0}, outgoing{0}; };
-Balances GetBalances();
+//! Whether the balances are all of the account's. `status` is z_gettotalbalance's yugen_status (doc/yugen-node.md N-A6):
+//! "inactive", "no_account", "locked", "scanning", "incomplete" or "complete". Takes cs_main; runs no engine.
+struct ScanStatus {
+    std::string status;
+    std::optional<int> scanned;    //!< the chain is scanned up to this block
+    std::optional<int> lastSync;   //!< the mailbox hosts are read up to this block (the engine's last_sync)
+    //! The amounts are right as of at most 3 blocks below the tip, those at a short address as of the last 16-block boundary
+    //! or the one before: with "complete", "incomplete" and "inactive", and between a boundary and its host session.
+    bool known{false};
+    std::string incomplete;        //!< why the balances may not be all; "" with "complete" and "inactive"
+};
+ScanStatus GetScanStatus();
+//! With `scan` false: from the last state, no engine run. `status`: that of the same state.
+Balances GetBalances(bool scan = true, ScanStatus* status = nullptr);
+//! For z_getbalance, which cannot say that its amount is unfinished: the balances if they are known (ScanStatus::known), else
+//! throws, after at most about 20 s. Call with no lock held.
+Balances KnownBalances();
 //! Note rows (z_listunspent / z_listreceivedbyaddress shape, "pool": "yugen"); `unspentOnly` drops spent
 //! notes and change of value 0. `includeChange` keeps internal change notes.
 UniValue NoteRows(bool unspentOnly, int minconf, bool includeChange);
@@ -99,8 +121,31 @@ bool LoadRecordView(CTransaction& tx, const std::string& hex);
 //! null (a disconnect, the mempool), or the undo data cannot be read.
 CTransaction MinedRecordView(const CTransaction& tx, const CBlock* pblock);
 
-//! The scheduler thread (spec §17.8 item 1, decision Y-16): one sync per 16-block boundary.
+//! Blocks per background scan step (-yugenscanchunk): the most an interruption loses.
+static const int DEFAULT_SCAN_CHUNK = 1000;
+//! The blocks of the background step after one of `blocks` that took `secs`, or that was stopped at its time limit; at most
+//! `most`, at least 1. So a step that is too long is never repeated as it was.
+int NextScanStep(int blocks, int64_t secs, bool stopped, int most);
+//! The background thread: makes the account and scans the chain (N-A6), then one host sync per 16-block boundary (spec
+//! §17.8 item 1, decision Y-16).
 void ThreadScheduledSync();
+//! Makes the background thread look again now.
+void Wake();
+//! yugen_getinfo's tip_height for an engine request: the end of the running background step, else `tip`.
+int EngineTip(int tip);
+//! While it lives, nobody else starts an engine run; the constructor waits (at most `waitSecs`) for the running one, with
+//! `finishScan` as long first for the whole scan of an account that an import may replace. For calls that need the engine idle under cs_main. Construct with no
+//! lock held: a running engine calls back into this node.
+class EngineHold {
+public:
+    explicit EngineHold(int waitSecs, bool finishScan = false);
+    ~EngineHold();
+    bool Idle() const { return idle; }   //!< no engine runs
+    EngineHold(const EngineHold&) = delete;
+    EngineHold& operator=(const EngineHold&) = delete;
+private:
+    bool idle{false};
+};
 
 } // namespace yugenwallet
 

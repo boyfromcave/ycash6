@@ -204,6 +204,8 @@ public:
         return cryptedYugenSeed;
     }
     std::optional<CKeyingMaterial> GetYugenSeed() const;
+    //! Forgets the Yugen seed (memory only; CWallet::DropYugenSeed erases the record).
+    void ClearYugenSeed();
     //! BLAKE2b-256, personalisation "Ycash_YugenSd_FP" (the engine's seed_fingerprint), as a uint256.
     static uint256 YugenSeedFingerprint(const CKeyingMaterial& seed);
 

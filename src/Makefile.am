@@ -387,6 +387,7 @@ BITCOIN_CORE_H = \
   wallet/pqmultisigspend.h \
   wallet/walletdb.h \
   wallet/yugenaccount.h \
+  wallet/yugentags.h \
   wallet/wallet_tx_builder.h \
   warnings.h \
   weighted_map.h \
@@ -509,6 +510,7 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/pqmultisigspend.cpp \
   wallet/rpcpqmultisig.cpp \
   wallet/yugenaccount.cpp \
+  wallet/yugentags.cpp \
   wallet/wallet.cpp \
   yellowback/txbuilder.cpp \
   yellowback/wallet.cpp \

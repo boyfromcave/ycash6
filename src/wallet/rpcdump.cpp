@@ -579,10 +579,31 @@ static bool DecodeVaultBuildHex(CTransaction& tx, const std::string& hex)
     }
 }
 
+static bool DumpHasYugenSeed(const std::string& path)
+{
+    std::ifstream f(path.c_str(), std::ios::in | std::ios::binary);
+    std::string line;
+    bool found = false;
+    while (!found && std::getline(f, line)) {
+        found = boost::algorithm::starts_with(line, "yugenseed=");
+        if (!line.empty()) memory_cleanse(&line[0], line.size());   // the lines are keys
+    }
+    return found;
+}
+
 UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
 {
     if (fPruneMode)
         throw JSONRPCError(RPC_WALLET_ERROR, "Importing wallets is disabled in pruned mode");
+
+    // before the locks: yugenwallet::RestoreSeed needs the engine idle and this wallet's own account scanned
+    std::optional<yugenwallet::EngineHold> yugenHold;
+    if (DumpHasYugenSeed(params[0].get_str())) {
+        yugenHold.emplace(60, true);
+        if (yugenwallet::Configured() && !yugenHold->Idle())
+            throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the engine is busy with a scan or a payment; nothing was imported, try again");
+    }
+    std::string yugenError;   // thrown at the end: everything else in the dump is imported and scanned for
 
     YellowbackReconcileOnExit yellowbackReconcile;   // H8 (6.20.0 port: importwallet imports spending keys and rescans, as importprivkey does)
     LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -639,11 +660,15 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
             // The Yugen account (N-A4): created from this seed if the wallet has none; the next call scans the chain.
             // A node without -yugenprover stores it in wallet.dat all the same (a later Yugen start uses it).
             SecureString ys(vstr[0].begin() + 10, vstr[0].end());
+            const bool unused = std::find(vstr.begin(), vstr.end(), "unused=1") != vstr.end();
             for (auto& t : vstr) memory_cleanse(const_cast<char*>(t.data()), t.size());
             memory_cleanse(const_cast<char*>(line.data()), line.size());
             std::string yerr;
-            if (!yugenwallet::RestoreSeed(ys, yerr))
-                throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: " + yerr);
+            const auto res = yugenwallet::RestoreSeed(ys, yerr);
+            if (res == yugenwallet::Restored::OTHER && unused)
+                LogPrintf("Skipping import of the dump's Yugen account (it was never used)\n");
+            else if (res != yugenwallet::Restored::OK)
+                yugenError = "The dump's Yugen account was not imported, everything else was: " + yerr;
             continue;
         }
         if (boost::algorithm::starts_with(vstr[0], "vaultsetsigs=")) {
@@ -825,7 +850,8 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
     MaybeAutoExportAfterImport("importwallet");
 
     if (!fGood)
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys to wallet");
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys to wallet" + (yugenError.empty() ? "" : ". " + yugenError));
+    if (!yugenError.empty()) throw JSONRPCError(RPC_WALLET_ERROR, yugenError);
 
     return NullUniValue;
 }
@@ -890,7 +916,8 @@ static void WriteWalletDumpToFile(const fs::path& exportfilepath)
     AssertLockHeld(pwalletMain->cs_wallet);
 
     // before the file exists: a Yugen account whose seed is not available refuses the dump (never a dump without it)
-    const SecureString ys = yugenwallet::SeedHex();  // also on a node without -yugenprover (S1)
+    bool yugenUnused = false;
+    const SecureString ys = yugenwallet::SeedHex(yugenUnused);  // also on a node without -yugenprover (S1)
 
     ofstream file;
     file.open(exportfilepath.string().c_str());
@@ -1063,7 +1090,7 @@ static void WriteWalletDumpToFile(const fs::path& exportfilepath)
         const auto yaddrs = yugenwallet::Addresses();
         file << "yugenseed=";
         file.write(ys.data(), ys.size());
-        file << " # yugenaddr=" << (yaddrs.empty() ? "" : yaddrs.front()) << "\n";
+        file << " # yugenaddr=" << (yaddrs.empty() ? "" : yaddrs.front()) << (yugenUnused ? " unused=1" : "") << "\n";
         file << "\n";
     }
 
