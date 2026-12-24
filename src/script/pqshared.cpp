@@ -15,9 +15,9 @@
 #include <stdexcept>
 #include <string.h>
 
-static const unsigned char SPENT_COINS_PERSONALIZATION[blake2b::PERSONALBYTES] =
+static const unsigned char SPENT_COINS_PERSONALIZATION[16] =
     {'Y','c','a','s','h','P','Q','S','p','e','n','t','C','o','i','n'};
-static const unsigned char YUGEN_TX_PERSONALIZATION[blake2b::PERSONALBYTES] =   // as in SignatureHash
+static const unsigned char YUGEN_TX_PERSONALIZATION[16] =   // as in SignatureHash
     {'Z','c','a','s','h','Y','u','g','e','n','T','x','H','a','s','h'};
 
 bool PQSharedBuilt() { return true; }
@@ -91,7 +91,7 @@ uint256 PQSharedDigest(const CTransaction& tx, const PrecomputedTransactionData&
     if (!txdata.pqShared) throw std::logic_error("no shared signature group");
 
     const uint32_t leConsensusBranchId = htole32(consensusBranchId);
-    unsigned char personalization[blake2b::PERSONALBYTES] = {};
+    unsigned char personalization[16] = {};
     memcpy(personalization, "YcashPQShare", 12);
     memcpy(personalization + 12, &leConsensusBranchId, 4);
 
