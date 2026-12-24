@@ -928,7 +928,8 @@ bool IsPQCoinbaseSchemeInactive(const Consensus::Params& params, int nHeight, co
 bool IsPQCoinbaseSchemeUnusable(const Consensus::Params& params, int nNextHeight, const CScript& script)
 {
     if (IsPQCoinbaseSchemeInactive(params, nNextHeight, script)) return true;
-    return IsPQCoinbaseScript(params, nNextHeight, script) && script[33] == OP_3 && !IsPQFeatureUsable(params, PQFeature::BONSAI, nNextHeight);
+    return pq::BonsaiBuilt() && script.size() == 35 && script[0] == 0x20 && script[33] == OP_3 && script[34] == OP_CHECKPQSIG &&
+           !IsPQFeatureUsable(params, PQFeature::BONSAI, nNextHeight);
 }
 
 bool IsPQCoinbaseStep1Active(const Consensus::Params& params, int nHeight)

@@ -605,8 +605,10 @@ std::optional<std::string> PQFeatureParamsError(const Consensus::Params& params)
  * registered later is inactive until this function names its height). From step 1 a coinbase output
  * that carries value may not pay one: bad-cb-pq-scheme-inactive (ContextualCheckTransaction).
  *
- * IsPQCoinbaseSchemeUnusable: policy, never consensus: what templates and relay refuse for the block at nNextHeight,
- * the above and a Bonsai script below the first-use height (IsPQFeatureUsable).
+ * IsPQCoinbaseSchemeUnusable: policy, never consensus: a template for the block at nNextHeight should not pay `script`.
+ * True where IsPQCoinbaseSchemeInactive is, and, only in a node that has Bonsai, for a Bonsai script while Bonsai is not
+ * usable (IsPQFeatureUsable), also below its height and on a network without one. False says nothing more: a node without
+ * Bonsai answers false for a Bonsai script, and so does every node for a script that is not post-quantum.
  *
  * IsPQCoinbaseStep1Active: nHeight is at or above params.nPQCoinbaseHeight (and UPGRADE_PQREADY is
  * active). IsPQCoinbaseStep2Active: nHeight is at or above params.nPQCoinbaseOnlyHeight.

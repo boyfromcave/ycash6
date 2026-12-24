@@ -503,7 +503,7 @@ Not in this build yet.
 
 ### Bonsai
 
-Not in this build yet: scheme 3 is `SCRIPT_ERR_PQ_SCHEME`; with the script flag `SCRIPT_VERIFY_PQ_BONSAI` (regtest only) no signature of it verifies.
+Not in this build yet: scheme 3 is `SCRIPT_ERR_PQ_SCHEME` with and without the script flag `SCRIPT_VERIFY_PQ_BONSAI`.
 
 ## Regtest
 

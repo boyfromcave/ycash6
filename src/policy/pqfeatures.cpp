@@ -11,21 +11,44 @@
 #include "policy/pqsharedpolicy.h"
 #include "primitives/transaction.h"
 
-bool HasPQBonsaiInput(const std::vector<CTxOut>& spent)
+#include <algorithm>
+#include <map>
+
+/** One script of AnyInputOpcode. `last`, if given, gets the data of the script's last push. */
+static bool AnyOpcode(const CScript& script, bool (*hit)(opcodetype, opcodetype), CScript* last)
 {
-    if (!pq::BonsaiBuilt()) return false;
-    for (const CTxOut& out : spent) {
-        const CScript& s = out.scriptPubKey;
-        if (s.size() == 35 && s[0] == 0x20 && s[33] == OP_3 && s[34] == OP_CHECKPQSIG) return true;
+    opcodetype op, prev = OP_INVALIDOPCODE;
+    std::vector<unsigned char> data;
+    for (CScript::const_iterator pc = script.begin(); pc < script.end(); prev = op) {
+        const CScript::const_iterator rest = pc;
+        if (!script.GetOp(pc, op, data))
+            return std::any_of(rest, script.end(), [](unsigned char c) { return c == OP_CHECKPQSIG || c == OP_CHECKPQMULTISIG; });
+        if (hit(op, prev)) return true;
+    }
+    if (last) *last = CScript(data.begin(), data.end());
+    return false;
+}
+
+bool AnyInputOpcode(const CTransaction& tx, const std::vector<CTxOut>& spent, bool (*hit)(opcodetype op, opcodetype prev))
+{
+    for (size_t i = 0; i < tx.vin.size() && i < spent.size(); i++) {
+        CScript redeem;
+        if (AnyOpcode(tx.vin[i].scriptSig, hit, &redeem) || AnyOpcode(spent[i].scriptPubKey, hit, nullptr)) return true;
+        if (spent[i].scriptPubKey.IsPayToScriptHash() && AnyOpcode(redeem, hit, nullptr)) return true;
     }
     return false;
+}
+
+bool HasPQBonsaiInput(const CTransaction& tx, const std::vector<CTxOut>& spent)
+{
+    return pq::BonsaiBuilt() && AnyInputOpcode(tx, spent, [](opcodetype op, opcodetype prev) { return op == OP_CHECKPQSIG && prev != OP_1 && prev != OP_2; });
 }
 
 std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const std::vector<CTxOut>& spent, const Consensus::Params& params, int nNextHeight)
 {
     if (HasPQSharedGroup(tx, spent) && !IsPQFeatureUsable(params, PQFeature::SHARED, nNextHeight)) return "pq-shared-signature-not-yet";
-    if (HasPQMultisigInput(spent) && !IsPQFeatureUsable(params, PQFeature::MULTISIG, nNextHeight)) return "pq-multisig-not-yet";
-    if (HasPQBonsaiInput(spent) && !IsPQFeatureUsable(params, PQFeature::BONSAI, nNextHeight)) return "pq-bonsai-not-yet";
+    if (HasPQMultisigInput(tx, spent) && !IsPQFeatureUsable(params, PQFeature::MULTISIG, nNextHeight)) return "pq-multisig-not-yet";
+    if (HasPQBonsaiInput(tx, spent) && !IsPQFeatureUsable(params, PQFeature::BONSAI, nNextHeight)) return "pq-bonsai-not-yet";
     return std::nullopt;
 }
 
@@ -36,10 +59,12 @@ std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const C
         wait |= IsPQFeatureBuilt(f) && !IsPQFeatureUsable(params, f, nNextHeight);
     if (!wait) return std::nullopt;
     std::vector<CTxOut> spent;
+    std::map<uint256, CCoins> read;   // GetCoins copies every output of a transaction: once is enough
     for (const CTxIn& in : tx.vin) {
-        CCoins coins;
-        const bool found = view.GetCoins(in.prevout.hash, coins) && coins.IsAvailable(in.prevout.n);
-        spent.push_back(found ? coins.vout[in.prevout.n] : CTxOut());
+        const auto [it, isNew] = read.try_emplace(in.prevout.hash);
+        CCoins& coins = it->second;
+        if (isNew && !view.GetCoins(in.prevout.hash, coins)) coins.Clear();
+        spent.push_back(coins.IsAvailable(in.prevout.n) ? coins.vout[in.prevout.n] : CTxOut());
     }
     return PQFeatureRelayRefusal(tx, spent, params, nNextHeight);
 }

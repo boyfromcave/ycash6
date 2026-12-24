@@ -9,9 +9,13 @@
 
 #include <vector>
 
+class CTransaction;
 class CTxOut;
 
-/** One of these coins is a multisig coin. A test of the form only, no height. False while !PQMultisigBuilt(). */
-bool HasPQMultisigInput(const std::vector<CTxOut>& spent);
+/**
+ * An input of `tx` runs a script that holds OP_CHECKPQMULTISIG, executed or not (AnyInputOpcode, policy/pqfeatures.h).
+ * No height is asked. False while !PQMultisigBuilt(). `spent` has the coin of each input, in input order.
+ */
+bool HasPQMultisigInput(const CTransaction& tx, const std::vector<CTxOut>& spent);
 
 #endif // YCASH_POLICY_PQMULTISIGPOLICY_H

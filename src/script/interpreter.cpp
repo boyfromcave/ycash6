@@ -9,6 +9,7 @@
 
 #include "consensus/upgrades.h"
 #include "primitives/transaction.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "crypto/ripemd160.h"
 #include "crypto/sha1.h"
@@ -1097,7 +1098,7 @@ bool EvalScript(
                     const uint8_t scheme = vchScheme[0];
                     if (scheme == pq::SCHEME_FN_DSA_512 && !(flags & SCRIPT_VERIFY_PQ_FALCON))
                         return set_error(serror, SCRIPT_ERR_PQ_SCHEME);
-                    if (scheme == pq::SCHEME_BONSAI && !(flags & SCRIPT_VERIFY_PQ_BONSAI))
+                    if (scheme == pq::SCHEME_BONSAI && (!(flags & SCRIPT_VERIFY_PQ_BONSAI) || !pq::BonsaiBuilt()))
                         return set_error(serror, SCRIPT_ERR_PQ_SCHEME);
                     const valtype& vchKeyHash = stacktop(-2);
                     if (vchKeyHash.size() != pq::KEYHASH_SIZE)

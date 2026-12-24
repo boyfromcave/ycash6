@@ -22,7 +22,7 @@ static const size_t BONSAI_SEED_SIZE = 60;   // 40 bytes secret, 20 bytes public
 // Part of the key: one seed gives another public key in each mode.
 enum class BonsaiMode : uint8_t { REGULAR = 0, CUSTODY = 1 };   // at most 2^21 | 2^28 signatures
 
-// True when this node has Bonsai. While false nothing accepts, relays or offers it.
+// True when this node has Bonsai. While false scheme 3 is SCRIPT_ERR_PQ_SCHEME with every script flag, and nothing offers it.
 bool BonsaiBuilt();
 
 // msg = the 32 bytes of the sighash in memory order, as pq::Verify. False for any other length of pk or sig.

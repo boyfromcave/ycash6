@@ -126,7 +126,8 @@ std::string PQCoinbaseMinerAddressRefusal(const MinerAddress& minerAddr, int nHe
         return strprintf("the post-quantum -mineraddress is paid from height %d (the PQREADY upgrade); the next block is %d",
                          pqHeight, nHeight);
     }
-    if (pq && IsPQCoinbaseSchemeUnusable(consensus, nHeight, (*script)->reserveScript)) {
+    // A Bonsai address below its height is not `pq`.
+    if (script && script->get() && IsPQCoinbaseSchemeUnusable(consensus, nHeight, (*script)->reserveScript)) {
         return strprintf("the signature scheme of the post-quantum -mineraddress is not active at height %d, so its reward could "
                          "not be spent; use an address of an active scheme (`getnewaddress pqslh` makes an SLH-DSA-SHA2-128s one)",
                          nHeight);
