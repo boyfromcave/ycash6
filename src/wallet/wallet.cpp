@@ -4873,6 +4873,41 @@ void CWallet::DecrementNoteWitnesses(const Consensus::Params& consensus, const C
     // of the wallet.dat is maintained).
 }
 
+template<typename NoteDataMap>
+static void RewindNoteWitnesses(NoteDataMap& noteDataMap, int nHeight, bool fMined, int64_t& nRewound, int64_t& nLargest)
+{
+    for (auto& item : noteDataMap) {
+        auto* nd = &(item.second);
+        const int64_t nAbove = (int64_t) nd->witnessHeight - nHeight;
+        const int64_t nSize = nd->witnesses.size();
+        // A note mined at or below nHeight that has no witness for nHeight keeps the ones it has:
+        // they are right again once the chain passes witnessHeight on the same branch.
+        if (nAbove > 0 && (nAbove < nSize || !fMined)) {
+            for (int64_t i = std::min(nAbove, nSize); i > 0; i--) {
+                nd->witnesses.pop_front();
+            }
+            nd->witnessHeight = nd->witnesses.empty() ? -1 : nHeight;
+            nRewound = std::max(nRewound, nAbove);
+        }
+        nLargest = std::max(nLargest, (int64_t) nd->witnesses.size());
+    }
+}
+
+void CWallet::RewindNoteWitnesses(int nHeight)
+{
+    LOCK2(cs_main, cs_wallet);
+    int64_t nRewound = 0;
+    int64_t nLargest = 0;
+    for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
+        auto mi = mapBlockIndex.find(wtxItem.second.hashBlock);
+        const bool fMined = mi != mapBlockIndex.end() && chainActive.Contains(mi->second) && mi->second->nHeight <= nHeight;
+        ::RewindNoteWitnesses(wtxItem.second.mapSproutNoteData, nHeight, fMined, nRewound, nLargest);
+        ::RewindNoteWitnesses(wtxItem.second.mapSaplingNoteData, nHeight, fMined, nRewound, nLargest);
+    }
+    // Without a tracked note the cache is complete for a rollback of any depth.
+    nWitnessCacheSize = nLargest == 0 ? WITNESS_CACHE_SIZE : std::max(nWitnessCacheSize - nRewound, nLargest);
+}
+
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
 {
     if (IsCrypted())
@@ -9642,6 +9677,9 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
         CBlockLocator locator;
         if (walletdb.ReadBestBlock(locator))
             pindexRescan = FindForkInGlobalIndex(chainActive, locator);
+        // The rescan below appends to the witnesses of its first block.
+        if (pindexRescan)
+            walletInstance->RewindNoteWitnesses(pindexRescan->nHeight);
     }
     if (fRestoreScan && chainActive.Tip())
         pindexRescan = chainActive[std::min(walletInstance->nRestoreScanFrom, chainActive.Height())];

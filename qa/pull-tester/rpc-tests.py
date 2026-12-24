@@ -280,6 +280,7 @@ BASE_SCRIPTS= [
     'wallet_sapling.py',
     'wallet_sendmany_any_taddr.py',
     'wallet_treestate.py',
+    'wallet_witness_reorg.py',
     'wallet_unified_change.py',
     'wallet_zip317_default.py',
     'listtransactions.py',

@@ -1582,6 +1582,11 @@ protected:
             const Consensus::Params& consensus,
             const CBlockIndex* pindex
             );
+    /**
+     * Drop the cached witnesses above nHeight, the last block that the loaded
+     * wallet shares with the active chain.
+     */
+    void RewindNoteWitnesses(int nHeight);
 
     template <typename WalletDB>
     void SetBestChainINTERNAL(WalletDB& walletdb, const CBlockLocator& loc) {
