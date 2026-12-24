@@ -72,6 +72,8 @@ zcash_protocol = { version = "0.9", features = ["local-consensus"] }
 ed25519-zebra = "4"
 zeroize = "1.4.2"
 zip32 = "0.2"
+# Bonsai (ZPQ-B2SB-160), post-quantum scheme 0x03. Pinned exactly: key and signature lengths do not tell revisions apart.
+zpq-blake2-160 = "=0.4.0"
 wagyu-zcash-parameters = "0.2"
 
 # Rust/C++ interop

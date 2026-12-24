@@ -8,6 +8,11 @@
 //
 // This file can't use a module comment (`//! comment`) because it causes compilation issues in zcash_script.
 use crate::{
+    bonsai::{
+        bonsai_keygen, bonsai_sign, bonsai_verify, test_only_bonsai_is_canonical,
+        test_only_bonsai_release, test_only_bonsai_seed_wiped, test_only_bonsai_sign,
+        test_only_bonsai_verify,
+    },
     builder_ffi::shielded_signature_digest,
     bundlecache::init as bundlecache_init,
     merkle_frontier::{new_orchard, orchard_empty_root, parse_orchard, Orchard, OrchardWallet},
@@ -423,5 +428,50 @@ pub(crate) mod ffi {
         ) -> Box<BatchResult>;
 
         fn get_sapling(self: &BatchResult) -> Vec<SaplingDecryptionResult>;
+    }
+
+    // Bonsai, post-quantum scheme 0x03 (crypto/pq/bonsai.cpp). `verify` is consensus code.
+    #[namespace = "bonsai"]
+    extern "Rust" {
+        #[cxx_name = "verify"]
+        fn bonsai_verify(public_key: &[u8], msg: &[u8; 32], signature: &[u8]) -> bool;
+        #[cxx_name = "keygen"]
+        fn bonsai_keygen(seed: &[u8], mode: u8, public_key: &mut [u8; 40]) -> bool;
+        #[cxx_name = "sign"]
+        fn bonsai_sign(seed: &[u8], mode: u8, msg: &[u8; 32], signature: &mut [u8]) -> u8;
+
+        #[cxx_name = "test_only_verify"]
+        fn test_only_bonsai_verify(
+            public_key: &[u8],
+            msg: &[u8],
+            context: &[u8],
+            signature: &[u8],
+        ) -> bool;
+        #[cxx_name = "test_only_is_canonical"]
+        fn test_only_bonsai_is_canonical(
+            public_key: &[u8],
+            msg: &[u8],
+            context: &[u8],
+            signature: &[u8],
+        ) -> bool;
+        #[cxx_name = "test_only_sign"]
+        fn test_only_bonsai_sign(
+            seed: &[u8],
+            mode: u8,
+            msg: &[u8],
+            context: &[u8],
+            spoil_run: u8,
+            signature: &mut [u8],
+        ) -> u8;
+        #[cxx_name = "test_only_release"]
+        fn test_only_bonsai_release(
+            public_key: &[u8],
+            msg: &[u8],
+            first: &[u8],
+            second: &[u8],
+            out: &mut [u8],
+        ) -> u8;
+        #[cxx_name = "test_only_seed_wiped"]
+        fn test_only_bonsai_seed_wiped(seed: &[u8], mode: u8) -> bool;
     }
 }

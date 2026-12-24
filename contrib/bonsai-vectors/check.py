@@ -14,12 +14,14 @@ SignatureHash. Results: evaluate() below, the order of checks of OP_CHECKPQSIG (
 import hashlib
 import json
 import os
+import struct
 import sys
 from io import BytesIO
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..'))
 sys.path.insert(0, os.path.join(ROOT, 'qa', 'rpc-tests'))
 
+from test_framework import bonsai_verify as bv                                       # noqa: E402
 from test_framework.bonsai_verify import verify                                      # noqa: E402
 from test_framework.gen_pq_wallet_vectors import hkdf_sha256                         # noqa: E402
 from test_framework.mininode import CTransaction                                     # noqa: E402
@@ -44,6 +46,18 @@ PQ_SIZE = 'OP_CHECKPQSIG key, key hash or signature of the wrong size'
 PQ_COUNT = 'More than one OP_CHECKPQSIG in a script evaluation'
 
 OP_NOP, OP_IF, OP_ENDIF, OP_DROP, OP_CHECKPQSIG = 0x61, 0x63, 0x68, 0x75, 0xc2
+
+# Rows made for one check each (most by bent.py): the bytes in which the root a signature gives is not the key's, then
+# for each layer, bottom first, the digit sum and how many smaller counters qualify (None: not looked at).
+MADE_FOR = {
+    'all-regular': ([], [(232, 0), (232, 0), (232, 0)]),
+    'second-counter': ([], [(232, 1), (232, 0), (232, 0)]),
+    'root-first-byte': ([0], [(232, 0), (232, 0), (232, 0)]),
+    'root-last-byte': ([19], [(232, 0), (232, 0), (232, 0)]),
+    'second-counter-layer-1': ([], [(232, 0), (232, 1), (232, 0)]),
+    'second-counter-layer-2': ([], [(232, 0), (232, 0), (232, 1)]),
+    'digit-sum-233-layer-2': ([], [(232, 0), (232, 0), (233, None)]),
+}
 
 
 class ScriptError(Exception):
@@ -144,6 +158,47 @@ def signature_of(script_sig):
     return b''.join(items[:-1]), items[-1]
 
 
+def walk(key, message, signature):
+    """The root a signature gives and, for each layer, the digit sum and the number of smaller qualifying counters:
+    the steps of the library's verify and is_canonical (its docs/spec.md) without their answer."""
+    seed, at = key[:20], 20
+    f, t = bv.tree_hashes(seed)
+    digest = bv.message_digest(signature[:20], key, message, CONTEXT)
+    index = digest & 0xFFFFFFFF
+
+    def take(size):
+        nonlocal at
+        at += size
+        return signature[at - size:at]
+
+    def path(node, position, height, address):
+        for h in range(1, height + 1):
+            pair = take(20) + node if position & 1 else node + take(20)
+            position >>= 1
+            node = f(address(h, position), pair)
+        return node
+
+    tree, leaf = divmod(index, 256)
+    roots = []
+    for number in range(18):
+        position = (number << 10) + (digest >> 32 + 10 * (17 - number) & 1023)
+        node = f(bv.address(0, tree, 3, leaf, 0, position), take(20))
+        roots.append(path(node, position, 10, lambda h, i: bv.address(0, tree, 3, leaf, h, i)))
+    node, layers = t(bv.address(0, tree, 4, leaf), b''.join(roots)), []
+    for layer, height in enumerate((8, 8, 16)):
+        tree, leaf = divmod(index, 1 << height)
+        sums = [sum(bv.wots_digits(seed, layer, tree, leaf, node, struct.pack('>I', c)) or [0])
+                for c in range(int.from_bytes(signature[at:at + 4], 'big'))]
+        digits = bv.wots_digits(seed, layer, tree, leaf, node, take(4))
+        layers.append((sum(digits), sums.count(232)))
+        ends = [bv.chain(f, layer, tree, leaf, c, take(20), d, 7) for c, d in enumerate(digits)]
+        node = path(t(bv.address(layer, tree, 1, leaf), b''.join(ends)), leaf, height,
+                    lambda h, i: bv.address(layer, tree, 2, 0, h, i))
+        index = tree
+    assert at == len(signature) == 7812
+    return node, layers
+
+
 def data(name):
     with open(os.path.join(ROOT, 'src', 'test', 'data', name), 'rb') as f:
         return f.read()
@@ -203,10 +258,17 @@ def check_spends(doc):
             signature, key = signature_of(script_sig)
             other = {'context-empty': b'', 'context-zcash': b'ZcashT'}[s['name']]
             assert verify(key, digest(1), signature[:-1], other)
+        if s['name'] in MADE_FOR:      # the row gets to the one check it is made for, and only that check refuses it
+            signature, key = signature_of(script_sig)
+            root, layers = walk(key, digest(1), signature[:-1])
+            bytes_off, wanted = MADE_FOR[s['name']]
+            assert [i for i in range(20) if root[i] != key[20 + i]] == bytes_off, s['name']
+            assert all(got == (w if w[1] is not None else (w[0], got[1])) for got, w in zip(layers, wanted)), (s['name'], layers)
+            assert (s['result'] == '') == (not bytes_off and all(w[0] == 232 for w in wanted))
         if s['result'] == '' and 'PQ_BONSAI' in s['flags']:   # what a node without the scheme says
             assert evaluate(script_sig, script, [f for f in s['flags'] if f != 'PQ_BONSAI'], digest) == PQ_SCHEME
     names = [s['name'] for s in doc['spends']]
-    assert len(set(names)) == len(names)
+    assert len(set(names)) == len(names) and set(MADE_FOR) <= set(names)
     return sum(s['result'] == '' for s in doc['spends']), len(names)
 
 

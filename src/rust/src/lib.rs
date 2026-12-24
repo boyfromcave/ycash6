@@ -40,6 +40,7 @@ mod zcashd_orchard;
 mod bridge;
 
 mod address_ffi;
+mod bonsai;
 mod builder_ffi;
 mod bundlecache;
 mod history;

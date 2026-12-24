@@ -8,14 +8,26 @@ Test data for post-quantum scheme `0x03`, Bonsai (ZPQ-B2SB-160), and the program
 | `src/test/data/pq_bonsai_kat.json` | The library's own `vectors/kat.json`, unchanged: 36 cases, each with its own context |
 | `src/test/data/pq_bonsai_vectors.json` | The Ycash vectors, written by this program |
 | `qa/rpc-tests/test_framework/bonsai_verify.py` | The library's separate Python verifier, with a header added |
+| `bent.py` | Writes the last five rows of `spends`, with a Python signer: signatures the library cannot make |
 | `check.py` | Checks both files without the code that wrote them |
 
 ```sh
 cd contrib/bonsai-vectors
 cargo run --release --locked              # write the file; every run gives the same bytes
 cargo run --release --locked -- --check   # compare only
-cd ../.. && .venv/bin/python contrib/bonsai-vectors/check.py
+cd ../.. && .venv/bin/python contrib/bonsai-vectors/bent.py --write   # its five rows; without --write: compare only
+.venv/bin/python contrib/bonsai-vectors/check.py
 ```
+
+The program keeps the rows of `bent.py` that the file already has. In a new file, run `bent.py --write` after it.
+
+Each row of `bent.py` is refused, or is not canonical, for one reason only, and `check.py` shows that it gets there:
+
+| Row | What it tests |
+|---|---|
+| `root-first-byte`, `root-last-byte` | the verifier compares all 20 bytes of the root |
+| `second-counter-layer-1`, `-layer-2` | valid; `is_canonical` looks at every layer (`second-counter` is layer 0) |
+| `digit-sum-233-layer-2` | the digit sum must be 232 in the top layer too |
 
 ## Source and licence
 
