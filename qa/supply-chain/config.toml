@@ -86,6 +86,11 @@ criteria = "safe-to-deploy"
 version = "1.0.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.blake2]]
+version = "0.10.6"
+criteria = "safe-to-deploy"
+notes = "RustCrypto BLAKE2, needed by zpq-blake2-160 (Bonsai). Not reviewed here. MIT OR Apache-2.0."
+
 [[exemptions.blake2b_simd]]
 version = "1.0.4"
 criteria = "safe-to-deploy"

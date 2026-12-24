@@ -3322,6 +3322,34 @@ who = "Jack Grigg <jack@electriccoin.co>"
 criteria = "safe-to-deploy"
 delta = "1.4.1 -> 1.4.2"
 
+[[audits.zpq-blake2-160]]
+who = "The Ycash developers"
+criteria = ["safe-to-deploy", "license-reviewed"]
+version = "0.4.0"
+notes = """
+Bonsai (ZPQ-B2SB-160), post-quantum scheme 0x03. crates.io 0.4.0, SHA-256
+07ca987b8fa532bd7443a30e8fd5043617cf4ccbb2111ecf0e9137f13d100308, built from valargroup/bonsai commit
+59e93709de8ea62b3c11ec6251fa40c044c924e6 (.cargo_vcs_info.json). Apache-2.0; parts adapted from RustCrypto slh-dsa.
+
+Read in full: Cargo.toml, src/lib.rs, params.rs, hash.rs, fors.rs, wots.rs, verify.rs, canonical.rs, backend.rs, sign.rs,
+docs/credits.md.
+Read in part: src/trace.rs (the `trace` feature is off here), src/bin/verify.rs (a binary, not built as a dependency).
+Not read: src/tests.rs, tests/, examples/, host/ (Python), the other files of docs/, .github/.
+Not reviewed at all: its dependency blake2 0.10.6, which has an exemption.
+
+Found: `#![forbid(unsafe_code)]`; the library reads no file, environment variable or clock and opens no socket or process.
+`verify` and `is_canonical` allocate nothing, reject every other key, signature and context length first and then read
+fixed-size fields only. The signer can panic (one-time counter exhausted, a thread that cannot be started), and key setup
+in custody mode starts one thread per CPU. 0.4.0 leaves hash states and full secret digests on the stack unwiped; upstream
+fixed that after 0.4.0 (its pull request 124), and a release with the fix is a condition for mainnet.
+
+This is not a review of the scheme's cryptography or of the code against its specification: no external audit of either
+is published, and upstream's proofs that the code matches the specification are open. Checked by test instead: the 36
+cases of the crate's vectors/kat.json and the Ycash vectors, signatures reproduced byte for byte in both modes
+(src/test/pq_bonsai_tests.cpp); the vectors were also checked by a verifier that does not use this crate
+(contrib/bonsai-vectors/check.py).
+"""
+
 [[trusted.bridgetree]]
 criteria = "safe-to-deploy"
 user-id = 6289 # Jack Grigg (str4d)

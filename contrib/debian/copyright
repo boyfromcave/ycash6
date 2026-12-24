@@ -244,6 +244,11 @@ License: Unicode-3.0
 Comment: This entry is for code in the unicode-ident crate generated from Unicode data tables.
  The license of the unicode-ident crate itself is MIT/Expat or Apache-2.0.
 
+Files: depends/*/vendored-sources/zpq-blake2-160/*
+Copyright: The Bonsai authors (https://github.com/valargroup/bonsai)
+ 2024 Trail of Bits (parts adapted from RustCrypto slh-dsa)
+License: Apache-2.0
+
 Files: src/crypto/ctaes/*
 Copyright: 2016 Pieter Wuille
 License: Expat
