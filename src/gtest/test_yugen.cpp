@@ -3436,4 +3436,10 @@ TEST(Yugen, ScanStepFollowsItsTime)
     EXPECT_EQ(yugenwallet::NextScanStep(1, 300, true, 1000), 1);
     EXPECT_EQ(yugenwallet::NextScanStep(1, 1000, false, 1000), 1);
 }
+
+// submittransfer of an engine whose run is over sends nothing.
+TEST(Yugen, NoSubmitAfterTheRun)
+{
+    EXPECT_THROW(yugenwallet::EngineSubmit{CTransaction()}, UniValue);
+}
 #endif

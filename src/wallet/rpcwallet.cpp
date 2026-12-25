@@ -7410,6 +7410,8 @@ static UniValue YugenSendMany(const UniValue& params, const KeyIO& keyIO)
 UniValue z_sendmany(const UniValue& params, bool fHelp);
 static const CAmount YUGEN_SAPLING_HOP_FEE = 1000;   // yewd facade SAPLING_HOP_FEE (Y-W9)
 
+static const std::string YUGEN_NOT_AGAIN = strprintf("pay again only if listtransactions does not show it %d blocks from now", YUGEN_ANCHOR_WINDOW);
+
 class AsyncRPCOperation_yugenaccount : public AsyncRPCOperation {
 public:
     enum Kind { TO_YUGEN, TO_TRANSPARENT, TO_SAPLING };
@@ -7474,7 +7476,7 @@ private:
             UniValue r = yugenwallet::Call("send", Arr3(to_, amount_, memoText_));
             if (!find_value(r, "txid").isNull()) return r;
             // decision Y-16: queued for the next scheduled sync; the scheduler thread sends it
-            const int64_t id = find_value(r, "id").get_int64();
+            const std::string id = find_value(r, "id").getValStr();
             {
                 LOCK(pendingLock_);
                 pendingMsg_ = find_value(r, "message").getValStr();
@@ -7486,8 +7488,8 @@ private:
                 bool found = false;
                 const UniValue& ps = find_value(st, "pending_sends");
                 if (ps.isArray()) for (const auto& p : ps.getValues()) {
-                    if (p["id"].get_int64() != id) continue;
-                    const std::string s = p["state"].get_str();
+                    if (p["id"].getValStr() != id) continue;
+                    const std::string s = p["state"].getValStr();
                     if (s == "sent") {
                         UniValue o(UniValue::VOBJ);
                         o.pushKV("txid", p["txid"]);
@@ -7496,10 +7498,12 @@ private:
                         o.pushKV("queued_at", p["queued"]);
                         return o;
                     }
+                    if (s != "waiting" && yugenwallet::UnrecordedTransfer())
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: it is not known whether the queued payment was sent (" + p["error"].getValStr() + "); " + YUGEN_NOT_AGAIN);
                     if (s != "waiting") throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: " + p["error"].getValStr());
                     found = true;
                 }
-                if (!found) throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: queued payment %d is no longer in the account", id));
+                if (!found) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: queued payment " + id + " is not in the account's state: it is not known whether it was sent; " + YUGEN_NOT_AGAIN);
             }
         }
         if (kind_ == TO_TRANSPARENT) return yugenwallet::Call("withdraw", Arr3(to_, amount_, ""));

@@ -395,6 +395,8 @@ UniValue z_importwallet(const UniValue& params, bool fHelp)
             "\nImports taddr and zaddr keys from a wallet export file (see z_exportwallet).\n"
             "\nArguments:\n"
             "1. \"filename\"    (string, required) The wallet file\n"
+            "\nResult: null, or\n"
+            "{ \"warning\": \"...\" }   (json object) The dump's Yugen account, not used when the dump was made, was not imported\n"
             "\nExamples:\n"
             "\nDump the wallet\n"
             + HelpExampleCli("z_exportwallet", "\"nameofbackup\"") +
@@ -556,6 +558,8 @@ UniValue importwallet(const UniValue& params, bool fHelp)
             "\nImports taddr keys from a wallet dump file (see z_exportwallet).\n"
             "\nArguments:\n"
             "1. \"filename\"    (string, required) The wallet file\n"
+            "\nResult: null, or\n"
+            "{ \"warning\": \"...\" }   (json object) The dump's Yugen account, not used when the dump was made, was not imported\n"
             "\nExamples:\n"
             "\nDump the wallet\n"
             + HelpExampleCli("z_exportwallet", "\"nameofbackup\"") +
@@ -603,7 +607,7 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
         if (yugenwallet::Configured() && !yugenHold->Idle())
             throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the engine is busy with a scan or a payment; nothing was imported, try again");
     }
-    std::string yugenError;   // thrown at the end: everything else in the dump is imported and scanned for
+    std::string yugenError, yugenWarning;   // thrown, returned at the end: everything else in the dump is imported and scanned for
 
     YellowbackReconcileOnExit yellowbackReconcile;   // H8 (6.20.0 port: importwallet imports spending keys and rescans, as importprivkey does)
     LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -664,9 +668,10 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
             for (auto& t : vstr) memory_cleanse(const_cast<char*>(t.data()), t.size());
             memory_cleanse(const_cast<char*>(line.data()), line.size());
             std::string yerr;
-            const auto res = yugenwallet::RestoreSeed(ys, yerr);
+            const auto res = yugenwallet::RestoreSeed(ys, unused, yerr);
             if (res == yugenwallet::Restored::OTHER && unused)
-                LogPrintf("Skipping import of the dump's Yugen account (it was never used)\n");
+                yugenWarning = "The dump's Yugen account was not imported, this wallet keeps its own. It was not used when the dump was made; if it was "
+                               "used since, restore that wallet's recovery phrase in a new wallet.";
             else if (res != yugenwallet::Restored::OK)
                 yugenError = "The dump's Yugen account was not imported, everything else was: " + yerr;
             continue;
@@ -852,6 +857,11 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
     if (!fGood)
         throw JSONRPCError(RPC_WALLET_ERROR, "Error adding some keys to wallet" + (yugenError.empty() ? "" : ". " + yugenError));
     if (!yugenError.empty()) throw JSONRPCError(RPC_WALLET_ERROR, yugenError);
+    if (!yugenWarning.empty()) {
+        UniValue r(UniValue::VOBJ);
+        r.pushKV("warning", yugenWarning);
+        return r;
+    }
 
     return NullUniValue;
 }

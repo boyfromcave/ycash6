@@ -41,6 +41,17 @@ std::optional<std::vector<unsigned char>> DerivedSeed();
 //! Runs `yewd-yugen <method> <params>`; returns its JSON value; throws a JSONRPCError on refusal, and while the account
 //! has not been scanned. Waits for a running engine call: only for the operation threads, never in an RPC worker.
 UniValue Call(const std::string& method, const UniValue& params);
+//! Around submittransfer for the running engine: a run that fails after it still says that the payment was sent, or that this is
+//! not known. Throws once the run is over. Without a Done() the outcome is not known.
+class EngineSubmit {
+public:
+    explicit EngineSubmit(const CTransaction& tx);
+    void Done(bool sent);
+private:
+    std::string txid;
+};
+//! A payment queued for a short address may have been sent although the state says that it failed.
+bool UnrecordedTransfer();
 //! A transfer of the account that can no longer be mined (past its expiry, its nullifiers not on chain): its notes'
 //! pending spend is cleared in the state file. Returns the notes released, or -1 when the engine is running now (or
 //! the state file still holds a legacy seed): called again later.
@@ -58,9 +69,10 @@ std::string NewAddress(bool onetime);
 //! have an address of it.
 SecureString SeedHex(bool& unused);
 //! Restore from a backup's seed line: creates the account from `seedHex` if none exists, or in place of one nobody can
-//! have an address of. OTHER: this wallet keeps its own account, nothing changed.
+//! have an address of; with `unused` (the line says so) never in place of this wallet's own. OTHER: this wallet keeps its own
+//! account, nothing changed.
 enum class Restored { OK, OTHER, FAILED };
-Restored RestoreSeed(const SecureString& seedHex, std::string& err);
+Restored RestoreSeed(const SecureString& seedHex, bool unused, std::string& err);
 //! At the creation of a wallet with a new recovery phrase (not a restored one).
 void NoteNewWallet(const CWallet* wallet);
 //! N-A5: move a seed left in the engine's state file by an earlier version into wallet.dat (encrypted when the

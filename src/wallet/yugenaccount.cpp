@@ -32,16 +32,20 @@
 #include "support/cleanse.h"
 
 #include <boost/thread.hpp>
+#include <utf8cpp/utf8.h>
 
 #include <atomic>
 #include <chrono>
 #include <fcntl.h>
 #include <cmath>
 #include <fstream>
+#include <functional>
+#include <limits>
 #include <map>
 #include <set>
 #include <vector>
 #include <mutex>
+#include <utility>
 #include <poll.h>
 #include <signal.h>
 #include <sstream>
@@ -57,7 +61,10 @@ std::mutex addrMutex;
 
 // The background scan (doc/yugen-node.md N-A6).
 const int SCAN_LAG = 3;                      // a scan this many blocks behind the tip counts as up to date (a note is spendable from 3 confirmations, spec §8.3)
-const int REQUEST_GAP = 20;                  // spec §9.3 (SPEC-62): one-time address numbers tried per day on a restore
+const int REQUEST_GAP = 20;                  // after a restore: one-time address numbers of the day not given out again
+const int REQUEST_SEARCH = 256;              // spec §9.3 (SPEC-62): one-time address numbers beyond the highest paid one of a day; none further on is given out
+const int REQUEST_PAID_DEPTH = 10;           // blocks after which a payment counts for that when an address is given out
+const int STEP_TRANSFERS = 5000;             // of one scan step: the search for one-time addresses takes about 1.2 ms for each
 const int REQUEST_DAY_BLOCKS = 1152;         // spec §2 DAY_BLOCKS
 const int REQUEST_LIFETIME = 7;              // spec §2 REQ_LIFETIME_DAYS
 const uint8_t KIND_REQUEST = 1;              // spec §7.2: the first byte of a one-time address's identifier
@@ -390,6 +397,71 @@ static std::string FingerprintHex(const CKeyingMaterial& seed)
     return HexStr(fp.begin(), fp.end());  // byte order of the engine's seed_fingerprint
 }
 
+// A whole number as the state file or a host states it, 0 to `most`; nothing for any other value.
+static std::optional<int64_t> Int(const UniValue& v, int64_t most = std::numeric_limits<int64_t>::max())
+{
+    int64_t n;
+    if (!v.isNum() || v.getValStr().find_first_not_of("0123456789") != std::string::npos || !ParseInt64(v.getValStr(), &n) || n > most) return std::nullopt;
+    return n;
+}
+
+static std::optional<int> Height(const UniValue& v)
+{
+    const auto n = Int(v, std::numeric_limits<int>::max());
+    return n.has_value() ? std::optional<int>((int)n.value()) : std::nullopt;
+}
+
+// Whether the pinned engine can read this state (yew yewd/yugen/wallet/src/store.rs): a file that it cannot read is a new
+// account for it, without the payments, the issued requests and the counters.
+static bool EngineReads(const UniValue& st)
+{
+    typedef std::function<bool(const UniValue&)> Is;
+    const Is text = [](const UniValue& v) { return v.isStr(); };
+    const Is flag = [](const UniValue& v) { return v.isBool(); };
+    const auto upTo = [](int64_t most) -> Is { return [most](const UniValue& v) { return Int(v, most).has_value(); }; };
+    const Is u8 = upTo(0xff), u16 = upTo(0xffff), u32 = upTo(0xffffffff), u64 = upTo(std::numeric_limits<int64_t>::max());
+    const auto orNull = [](Is is) -> Is { return [is](const UniValue& v) { return v.isNull() || is(v); }; };
+    const auto list = [](Is is) -> Is { return [is](const UniValue& v) { return v.isArray() && std::all_of(v.getValues().begin(), v.getValues().end(), is); }; };
+    const auto map = [](Is key, Is is) -> Is {
+        return [key, is](const UniValue& v) {
+            if (!v.isObject()) return false;
+            for (const std::string& k : v.getKeys()) if (!key(UniValue(UniValue::VNUM, k))) return false;
+            return std::all_of(v.getValues().begin(), v.getValues().end(), is);
+        };
+    };
+    struct Field { Is is; bool needed; };
+    // each needed field is there, each known one once and of its type
+    const auto fields = [](std::map<std::string, Field> f) -> Is {
+        return [f](const UniValue& v) {
+            if (!v.isObject()) return false;
+            std::set<std::string> seen;
+            for (size_t i = 0; i < v.size(); i++) {
+                const auto it = f.find(v.getKeys()[i]);
+                if (it != f.end() && (!it->second.is(v.getValues()[i]) || !seen.insert(it->first).second)) return false;
+            }
+            return std::all_of(f.begin(), f.end(), [&](const auto& x) { return !x.second.needed || seen.count(x.first); });
+        };
+    };
+    const Is any = [](const UniValue&) { return true; };
+    const Is request = [u32, u16](const UniValue& v) { return v.isArray() && v.size() == 2 && u32(v[0]) && u16(v[1]); };
+    static const Is state = fields({
+        {"seed", {text, false}}, {"seed_fp", {text, false}}, {"network", {u8, true}}, {"scanned", {orNull(u32), false}},
+        {"leaves", {list(text), true}}, {"sizes", {map(u32, u64), true}}, {"requests", {list(request), true}},
+        {"next_change", {u32, true}}, {"otag_counters", {map(u32, u32), true}}, {"dummy_counter", {u32, false}},
+        {"dummy_next", {map(u32, u32), false}}, {"paid_requests", {list(text), false}}, {"host_synced", {orNull(u32), false}},
+        {"resolved", {map(any, text), false}},
+        {"notes", {list(fields({
+            {"d", {text, true}}, {"v", {u64, true}}, {"auth", {text, true}}, {"nkc", {text, true}}, {"rho", {text, true}},
+            {"rcm", {text, true}}, {"pos", {u64, true}}, {"height", {u32, true}}, {"txid", {text, true}}, {"nf", {text, true}},
+            {"spent_in", {orNull(text), false}}, {"pending", {orNull(text), false}}, {"applied", {flag, true}}, {"memo", {orNull(text), false}}})), true}},
+        {"deposit_utxos", {list(fields({{"txid", {text, true}}, {"vout", {u32, true}}, {"value", {u64, true}}, {"spent", {flag, true}}})), true}},
+        {"pending_sends", {list(fields({
+            {"id", {u32, true}}, {"to", {text, true}}, {"amount", {u64, true}}, {"memo", {orNull(text), false}}, {"queued", {u32, true}},
+            {"state", {text, true}}, {"txid", {orNull(text), false}}, {"error", {orNull(text), false}}})), false}},
+    });
+    return state(st);
+}
+
 static uint8_t NetworkId()
 {
     const std::string n = NetworkName();
@@ -477,22 +549,24 @@ static std::vector<SeenTransfer> SeenTransfers(int from, int to, bool nonces)
     const size_t OTAG = 164, ITAG = 204;   // spec §7.1: offsets in the fixed part
     std::vector<SeenTransfer> r;
     std::vector<Hash32> nf1;
-    {
-        LOCK(cs_main);
+    for (int h = from; h <= to; h++) {
+        LOCK(cs_main);   // for one block only: a new block does not wait for the others
         const yugen::PoolState& pool = yugen::Current(Params());
-        for (auto it = pool.blocks.lower_bound(from); it != pool.blocks.end() && it->first <= to; ++it)
-            for (const auto& [txid, b] : it->second.transfers) {
-                if (b.size() < yugen::FIXED_LEN) continue;
-                SeenTransfer t;
-                t.height = it->first;
-                for (size_t j = 0; j < 2; j++) {
-                    std::copy_n(b.begin() + OTAG + 8 * j, 8, t.otag[j].begin());
-                    std::copy_n(b.begin() + ITAG + 6 * j, 6, t.itag[j].begin());
-                }
-                r.push_back(t);
-                nf1.emplace_back();
-                std::copy_n(b.begin() + 4, 32, nf1.back().begin());
+        const auto it = pool.blocks.lower_bound(h);
+        if (it == pool.blocks.end() || it->first > to) break;
+        h = it->first;
+        for (const auto& [txid, b] : it->second.transfers) {
+            if (b.size() < yugen::FIXED_LEN) continue;
+            SeenTransfer t;
+            t.height = h;
+            for (size_t j = 0; j < 2; j++) {
+                std::copy_n(b.begin() + OTAG + 8 * j, 8, t.otag[j].begin());
+                std::copy_n(b.begin() + ITAG + 6 * j, 6, t.itag[j].begin());
             }
+            r.push_back(t);
+            nf1.emplace_back();
+            std::copy_n(b.begin() + 4, 32, nf1.back().begin());
+        }
     }
     if (nonces)
         for (size_t i = 0; i < r.size(); i++)
@@ -526,82 +600,87 @@ static bool RaiseOutgoingTags(UniValue& v, const TagKeys& keys, int from, int to
     return changed;
 }
 
-// How many one-time address numbers of `day` the engine has to try: at least `count`, and REQUEST_GAP beyond the last one paid.
-// `done` keeps the answer for days that no new block can change; called with engineMutex held.
-static int RequestCount(const TagKeys& keys, int day, int count, int tip, std::map<int, int>& done)
+// The one-time addresses (day, number) with a note of the state file in a block up to `to`.
+static Requests PaidOf(const UniValue& st, int to)
 {
-    const auto known = done.find(day);
-    if (known != done.end()) return std::max(count, known->second);
-    const int first = day * REQUEST_DAY_BLOCKS, last = (day + REQUEST_LIFETIME + 1) * REQUEST_DAY_BLOCKS - 1;
-    const auto seen = SeenTransfers(first, std::min(last, tip), true);
-    for (int c = 0; c < count && c <= 0xffff && !seen.empty(); c++) {
-        const Hash32 key = RequestKey(keys.ivk, day, c);
-        for (const auto& t : seen)
-            if (RequestTag(key, t.nonce[0]) == t.itag[0] || RequestTag(key, t.nonce[1]) == t.itag[1]) {
-                count = std::max(count, c + 1 + REQUEST_GAP);
-                break;
-            }
-    }
-    if (last + yugen::ANCHOR_WINDOW < tip) done[day] = count;
-    return count;
-}
-
-// Spec §9.3 (SPEC-62): lists in the state file `v` the one-time address numbers the engine tries in blocks `from`..`to` beside
-// those the wallet issued. A request can be paid for REQUEST_LIFETIME days, so those of older days are not needed: the
-// engine tries every listed one on every output (about 14 us each). The engine numbers a new address by its day's count,
-// so one given out on the day of a restore starts at REQUEST_GAP: past days are tried to twice the gap, and as long as
-// paid ones are found. What the wallet issued, and what was paid, always stays. With `done` nothing is added. Called with
-// engineMutex held.
-static void ListRequests(UniValue& v, const TagKeys& keys, bool done, int from, int to, int tip)
-{
-    static std::pair<std::string, std::map<int, int>> counts;   // of the account with this fingerprint
-    if (counts.first != find_value(v, "seed_fp").getValStr()) counts = {find_value(v, "seed_fp").getValStr(), {}};
-    const Requests gap = ReadGap();
-    if (done && gap.empty()) return;
-    const int current = std::max(0, tip - SCAN_LAG) / SYNC_PERIOD * SYNC_PERIOD / REQUEST_DAY_BLOCKS;   // the issue day (§9.1)
-    const int oldest = std::max(ActivationHeight() / REQUEST_DAY_BLOCKS - 1, from / REQUEST_DAY_BLOCKS - REQUEST_LIFETIME);
-    Requests want, have, kept, paid;
-    const auto list = [&](int d) {
-        const int n = RequestCount(keys, d, d < current ? 2 * REQUEST_GAP : REQUEST_GAP, tip, counts.second);
-        for (int c = 0; c < n; c++) want.emplace(d, c);
-    };
-    if (done) {
-        want.insert(gap.lower_bound({oldest, 0}), gap.end());
-    } else {
-        for (int d = std::max(0, oldest); d <= to / REQUEST_DAY_BLOCKS; d++) list(d);
-        list(current);       // so that the engine does not give one of these numbers out again
-        list(current + 1);
-    }
-    const UniValue& notes = find_value(v, "notes");
+    Requests paid;
+    const UniValue& notes = find_value(st, "notes");
     if (notes.isArray())
         for (const auto& n : notes.getValues()) {
             const std::vector<unsigned char> d = ParseHex(n["d"].getValStr());   // kind, LE32 day, LE16 number
-            if (d.size() == 7 && d[0] == KIND_REQUEST) paid.emplace(ReadLE32(&d[1]), ReadLE16(&d[5]));
+            if (d.size() == 7 && d[0] == KIND_REQUEST && Height(n["height"]).value_or(std::numeric_limits<int>::max()) <= to) paid.emplace(ReadLE32(&d[1]), ReadLE16(&d[5]));
         }
-    UniValue out(UniValue::VARR);
-    const UniValue& listed = find_value(v, "requests");
-    size_t before = 0;
-    if (listed.isArray())
-        for (const auto& e : listed.getValues()) {
-            before++;
-            if (e.isArray() && e.size() == 2) {
-                const std::pair<int, int> q(e[0].get_int(), e[1].get_int());
-                if (gap.count(q) && !want.count(q) && !paid.count(q)) continue;
-                have.insert(q);
-                if (gap.count(q)) kept.insert(q);
+    return paid;
+}
+
+// The highest number of `day`, -1 without one.
+static int Highest(const Requests& r, int day)
+{
+    const auto next = r.lower_bound({day + 1, 0});
+    return next != r.begin() && std::prev(next)->first == day ? std::prev(next)->second : -1;
+}
+
+// The one-time addresses that are paid in blocks `from`..`to`: of each day whose addresses can be paid there, the numbers up to
+// REQUEST_SEARCH beyond the highest paid one, those of `paid` included. NewAddress gives out no other.
+static Requests PaidRequests(const TagKeys& keys, int from, int to, const Requests& paid)
+{
+    Requests found;
+    const auto seen = SeenTransfers(from, to, true);
+    for (int d = std::max(0, from / REQUEST_DAY_BLOCKS - REQUEST_LIFETIME); !seen.empty() && d <= to / REQUEST_DAY_BLOCKS; d++) {
+        int highest = Highest(paid, d);
+        for (int c = 0; c <= std::min(0xffff, highest + REQUEST_SEARCH); c++) {
+            if (ShutdownRequested()) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the node is shutting down");
+            const Hash32 key = RequestKey(keys.ivk, d, c);
+            for (const auto& t : seen) {
+                const int age = t.height / REQUEST_DAY_BLOCKS - d;
+                if (age < 0 || age > REQUEST_LIFETIME) continue;
+                if (RequestTag(key, t.nonce[0]) != t.itag[0] && RequestTag(key, t.nonce[1]) != t.itag[1]) continue;
+                found.emplace(d, c);
+                highest = std::max(highest, c);
+                break;
             }
-            out.push_back(e);
         }
+    }
+    return found;
+}
+
+// Spec §9.3 (SPEC-62): lists in the state file `v` the one-time addresses paid in blocks `from` + 1..`to` that the wallet does
+// not know it issued (before a restore, or by another wallet with the same phrase). The engine tries each listed one on every
+// output (about 14 us), so the node searches and lists only those. The engine numbers a new address by its day's count: so that
+// it gives none of them out again, today's numbers up to REQUEST_GAP beyond such a one are listed too, and in a first scan
+// (not `done`) the first REQUEST_GAP. What the wallet issued, and what was paid, always stays. Called with engineMutex held.
+static void ListRequests(UniValue& v, const TagKeys& keys, bool done, int from, int to, int tip)
+{
+    const Requests gap = ReadGap(), paid = PaidOf(v, std::numeric_limits<int>::max());
+    const int current = std::max(0, tip - SCAN_LAG) / SYNC_PERIOD * SYNC_PERIOD / REQUEST_DAY_BLOCKS;   // the issue day (§9.1)
+    const auto listed = find_value(v, "requests").getValues();
+    const auto number = [](const UniValue& e) { return std::pair<int, int>(e[0].get_int64(), e[1].get_int()); };
+    Requests want, have, kept;
+    for (const auto& e : listed) have.insert(number(e));
+    if (done) want.insert(gap.lower_bound({from / REQUEST_DAY_BLOCKS - REQUEST_LIFETIME, 0}), gap.end());
+    else for (int c = 0; c < REQUEST_GAP; c++) { want.emplace(current, c); want.emplace(current + 1, c); }
+    for (const auto& q : PaidRequests(keys, from + 1, to, paid)) {
+        if (have.count(q) && !gap.count(q)) continue;   // the wallet issued it
+        want.insert(q);
+        if (q.first >= current) for (int c = 0; c <= std::min(0xffff, q.second + REQUEST_GAP); c++) want.emplace(q.first, c);
+    }
+    UniValue out(UniValue::VARR);
+    for (const auto& e : listed) {
+        const auto q = number(e);
+        if (gap.count(q) && !want.count(q) && !paid.count(q)) continue;
+        if (gap.count(q)) kept.insert(q);
+        out.push_back(e);
+    }
     const size_t stay = out.size();
     for (const auto& q : want)
-        if (!done && !have.count(q)) {
+        if (!have.count(q)) {
             UniValue e(UniValue::VARR);
             e.push_back(q.first);
             e.push_back(q.second);
             out.push_back(e);
             kept.insert(q);
         }
-    if (stay == before && out.size() == before) return;
+    if (stay == listed.size() && out.size() == stay) return;
     Requests both = gap;
     both.insert(kept.begin(), kept.end());
     WriteGap(both);          // before the state: after a crash no listed number passes for one the wallet issued
@@ -732,10 +811,12 @@ static std::string AccountFp()
     return held.has_value() ? FingerprintHex(held.value()) : "";
 }
 
-// The state file is this wallet's account, not that of another wallet file used with this data directory. A file that still
+// The state file is this wallet's account, not that of another wallet file used with this data directory, and the engine can
+// read it: else no engine runs on it, and no balance is taken from it. A file that still
 // holds its seed (N-A5) is taken for the account of a wallet without a seed record: it moves there.
 static bool OwnState(const UniValue& st, const std::string& account)
 {
+    if (!EngineReads(st)) return false;
     const UniValue& fp = find_value(st, "seed_fp");
     if (find_value(st, "seed").isStr()) return account.empty() || !fp.isStr() || fp.get_str().empty() || fp.get_str() == account;
     return !account.empty() && fp.isStr() && fp.get_str() == account;
@@ -743,8 +824,7 @@ static bool OwnState(const UniValue& st, const std::string& account)
 
 static int ScannedOf(const UniValue& st)
 {
-    const UniValue& h = find_value(st, "scanned");
-    return h.isNum() ? h.get_int() : -1;
+    return Height(find_value(st, "scanned")).value_or(-1);
 }
 
 // The commitment of a note of the state file, hex.
@@ -780,10 +860,12 @@ try {
         const int h = atoi(sizes.getKeys()[i]);
         if (h <= scanned) have[h] = sizes.getValues()[i].get_int64();
     }
-    // the notes: each is the leaf at its place. One beyond the scanned blocks (the hosts can be ahead of this node) says nothing.
+    // the notes: each is the leaf at its place, once. One beyond the scanned blocks (the hosts can be ahead of this node) says
+    // nothing. The height and the transaction are a host's word: Settle puts them right.
+    std::set<int64_t> places;
     for (const auto& note : notes.getValues()) {
         const int64_t pos = note["pos"].get_int64();
-        if (pos < (int64_t)leaves.size() && (pos < 1 || leaves[pos].getValStr() != NoteCm(note))) return ScannedOn::FORK;
+        if (pos < (int64_t)leaves.size() && (pos < 1 || leaves[pos].getValStr() != NoteCm(note) || !places.insert(pos).second)) return ScannedOn::FORK;
         if (note["spent_in"].isStr() && scanned <= pool.tipHeight) {
             const std::vector<unsigned char> b = ParseHex(note["nf"].getValStr());
             Hash32 nf{};
@@ -815,8 +897,8 @@ try {
 }
 
 // What the node knows better than the engine, which marks a note as spent only when it reads the block with the spend, but
-// gets a note from the hosts later than that, with a height the host says. Sets `spent_in` of notes spent in the scanned
-// blocks, and the height; true if something was changed.
+// gets a note from the hosts later than that, with a height and a transaction the host says. Sets `spent_in` of notes spent in
+// the scanned blocks, and the height and the transaction from the note's place in the tree; true if something was changed.
 static bool Settle(UniValue& st)
 {
     const UniValue &notes = find_value(st, "notes"), &leaves = find_value(st, "leaves");
@@ -828,15 +910,21 @@ static bool Settle(UniValue& st)
     const yugen::PoolState& pool = yugen::Current(Params());
     for (const auto& n : notes.getValues()) {
         UniValue c = n;
-        const int64_t pos = n["pos"].isNum() ? n["pos"].get_int64() : 0;
-        const auto in = [&](int h) {
-            const auto it = pool.blocks.find(h), next = pool.blocks.find(h + 1);
-            return it != pool.blocks.end() && pos >= (int64_t)std::max<uint64_t>(1, it->second.treeSizeBefore) &&
-                   pos < (next == pool.blocks.end() ? (int64_t)pool.cms.size() + 1 : (int64_t)next->second.treeSizeBefore);
-        };
-        if (pos >= 1 && pos < (int64_t)leaves.size() && pos <= (int64_t)pool.cms.size() && !(n["height"].isNum() && in(n["height"].get_int())))
-            for (const auto& [h, rec] : pool.blocks)
-                if (in(h)) { c.pushKV("height", h); changed = true; break; }
+        const int64_t pos = Int(n["pos"]).value_or(0);
+        const auto first = [](const yugen::BlockRecord& rec) { return (int64_t)std::max<uint64_t>(1, rec.treeSizeBefore); };   // leaf 0 is a constant
+        const auto made = [&](const auto& x) { return pos >= first(x.second) && pos < first(x.second) + 2 * (int64_t)x.second.transfers.size(); };
+        if (pos >= 1 && pos < (int64_t)leaves.size()) {
+            auto it = pool.blocks.find(Height(n["height"]).value_or(-1));
+            if (it == pool.blocks.end() || !made(*it)) it = std::find_if(pool.blocks.begin(), pool.blocks.end(), made);
+            if (it != pool.blocks.end()) {
+                const std::string txid = it->second.transfers[(pos - first(it->second)) / 2].first.GetHex();
+                if (Height(n["height"]) != it->first || n["txid"].getValStr() != txid) {
+                    c.pushKV("height", it->first);
+                    c.pushKV("txid", txid);
+                    changed = true;
+                }
+            }
+        }
         const std::vector<unsigned char> b = ParseHex(n["nf"].getValStr());
         Hash32 nf;
         if (!n["spent_in"].isStr() && b.size() == nf.size()) {
@@ -872,8 +960,7 @@ static Look LookAt(const UniValue& st)
     r.own = OwnState(st, AccountFp());
     r.scanned = ScannedOf(st);
     r.on = CompareWithChain(st, r.fork);
-    const UniValue& synced = find_value(st, "host_synced");
-    if (synced.isNum()) r.synced = synced.get_int();
+    r.synced = Height(find_value(st, "host_synced"));
     return r;
 }
 
@@ -908,7 +995,8 @@ static Look StateLook()
     return r;
 }
 
-// The state file if it is this wallet's account, else an empty object. Without the notes beyond the scanned blocks.
+// The state file if it is this wallet's account, else an empty object. Its notes are safe to read: each place once, without
+// those beyond the scanned blocks.
 static UniValue ReadOwnStore()
 {
     UniValue st = ReadStore();
@@ -917,8 +1005,12 @@ static UniValue ReadOwnStore()
     const UniValue &notes = find_value(st, "notes"), &leaves = find_value(st, "leaves");
     if (!notes.isArray() || !leaves.isArray()) return st;
     UniValue in(UniValue::VARR);
-    for (const auto& n : notes.getValues())
-        if (n["pos"].isNum() && n["pos"].get_int64() < (int64_t)leaves.size()) in.push_back(n);
+    std::set<int64_t> places;
+    for (const auto& n : notes.getValues()) {
+        const auto pos = Int(n["pos"]);
+        if (pos.has_value() && *pos < (int64_t)leaves.size() && Height(n["height"]).has_value() && Int(n["v"], MAX_MONEY).has_value() &&
+            places.insert(*pos).second) in.push_back(n);
+    }
     if (in.size() < notes.size()) st.pushKV("notes", in);
     return st;
 }
@@ -951,10 +1043,9 @@ static void FollowReorg()
     const UniValue& leaves = find_value(v, "leaves");
     if (l.fork >= ActivationHeight()) size = find_value(find_value(v, "sizes"), strprintf("%d", l.fork)).get_int64();
     bool keep = size == (int64_t)leaves.size();
-    if (keep) for (const auto& n : find_value(v, "notes").getValues()) keep = keep && (n["pos"].get_int64() >= size || n["height"].get_int() <= l.fork);
+    if (keep) for (const auto& n : find_value(v, "notes").getValues()) keep = keep && (Int(n["pos"]).value_or(0) >= size || Height(n["height"]).value_or(l.fork + 1) <= l.fork);
     if (keep) {
-        const UniValue& synced = find_value(v, "host_synced");
-        if (synced.isNum() && synced.get_int() > l.fork) v.pushKV("host_synced", l.fork / SYNC_PERIOD * SYNC_PERIOD);
+        if (l.synced.value_or(-1) > l.fork) v.pushKV("host_synced", l.fork / SYNC_PERIOD * SYNC_PERIOD);
         v.pushKV("scanned", l.fork);
         WritePrivate(StoreFile(), v.write(1), false);
     } else {
@@ -977,6 +1068,18 @@ static void FollowHosts()
     WritePrivate(HostsFile(), hosts + "\n", false);
 }
 
+// The last block of a scan step after block `from`: ScanStep() blocks at most, and the first ones that hold STEP_TRANSFERS.
+static int StepEnd(int from)
+{
+    LOCK(cs_main);
+    const yugen::PoolState& pool = yugen::Current(Params());
+    const int tip = chainActive.Height(), to = std::min(tip, from + ScanStep());
+    size_t transfers = 0;
+    for (auto it = pool.blocks.upper_bound(from); it != pool.blocks.end() && it->first < to; ++it)
+        if ((transfers += it->second.transfers.size()) >= STEP_TRANSFERS) return it->first;
+    return std::max(from, to);
+}
+
 // Before every engine run, with engineMutex held: makes the state one the engine can go on from. Returns the last block the
 // engine may be shown: the state is prepared for the blocks up to there only.
 static int PrepareScan(const CKeyingMaterial& seed, bool step)
@@ -993,10 +1096,10 @@ static int PrepareScan(const CKeyingMaterial& seed, bool step)
         v = ReadStore();
     }
     const int tip = Tip(), from = std::max(ScannedOf(v), ActivationHeight() - 1);
-    const int to = std::max(from, first.done && !step ? tip : std::min(tip, from + ScanStep()));
+    const int to = first.done && !step ? std::max(from, tip) : StepEnd(from);
     const TagKeys keys(seed, NetworkId());
     if (RaiseOutgoingTags(v, keys, from + 1, to)) WritePrivate(StoreFile(), v.write(1), false);
-    ListRequests(v, keys, first.done || first.fresh, from, to, tip);
+    if (!first.fresh) ListRequests(v, keys, first.done, from, to, tip);
     if (first.done) return to;
     WritePrivate(FirstScanFile(), strprintf("%s %d %s\n", first.fresh ? "new" : "scan", to, account), false);
     return to;
@@ -1004,7 +1107,7 @@ static int PrepareScan(const CKeyingMaterial& seed, bool step)
 
 // After an engine run, whatever its result: the state may have been saved before it failed.
 static void FinishRun()
-{
+try {
     {
         UniValue v = ReadStore();
         int fork;
@@ -1018,6 +1121,10 @@ static void FinishRun()
     if (first.done || l.scanned > first.to) return;
     WritePrivate(FirstScanFile(), "done " + account + "\n", false);
     LogPrintf("Yugen account: first scan finished at block %d\n", l.scanned);
+} catch (const UniValue& e) {   // the engine's answer stands; the next run comes here again
+    LogPrintf("Yugen account: after the engine run: %s\n", find_value(e, "message").getValStr());
+} catch (const std::exception& e) {
+    LogPrintf("Yugen account: after the engine run: %s\n", e.what());
 }
 
 static std::string ForeignState()
@@ -1025,8 +1132,95 @@ static std::string ForeignState()
     return "the account state in " + Dir().string() + " belongs to another wallet, or cannot be read; move that directory aside to scan for this wallet";
 }
 
+// The transfers the running engine handed over (EngineSubmit), so that a run which fails afterwards is not taken for a payment
+// that was not made.
+struct Submitted { std::string txid, nf1; int expiry{0}; bool sent{false}; };
+static std::mutex submitMutex;
+static bool submitOpen = false;                 // an engine run is on
+static std::vector<Submitted> submitted;        // sent, or not known yet
+static std::atomic<bool> unrecorded{false};     // a session with the hosts sent a payment that its state does not hold
+
+EngineSubmit::EngineSubmit(const CTransaction& tx) : txid(tx.GetHash().GetHex())
+{
+    std::lock_guard<std::mutex> g(submitMutex);
+    if (!submitOpen) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the engine run is over; not sent");
+    const auto t = tx.GetYugenTransfer();
+    submitted.push_back({txid, t ? HexStr(t->nf[0].begin(), t->nf[0].end()) : "", (int)tx.nExpiryHeight});
+}
+
+void EngineSubmit::Done(bool sent)
+{
+    std::lock_guard<std::mutex> g(submitMutex);
+    const auto it = std::find_if(submitted.begin(), submitted.end(), [&](const Submitted& s) { return s.txid == txid; });
+    if (it == submitted.end()) return;   // its run is over
+    if (sent) it->sent = true;
+    else submitted.erase(it);
+}
+
+// The end of an engine run: nothing it asked for is sent from now on.
+static std::vector<Submitted> CloseSubmits()
+{
+    std::lock_guard<std::mutex> g(submitMutex);
+    submitOpen = false;
+    return std::exchange(submitted, {});
+}
+
+bool UnrecordedTransfer()
+{
+    return unrecorded;
+}
+
+// After a session with the hosts, which sends the queued payments. A payment whose transfer the state does not hold would be
+// queued still and sent again: nothing stays queued then.
+static void NoteUnrecorded(const std::vector<Submitted>& sent)
+try {
+    if (sent.empty()) return;
+    bool lost = false;
+    UniValue st = ReadStore();
+    const UniValue& sends = find_value(st, "pending_sends");
+    std::set<std::string> known;
+    if (sends.isArray()) for (const auto& p : sends.getValues()) known.insert(p["txid"].getValStr());
+    for (const auto& t : sent) {
+        if (known.count(t.txid)) continue;
+        unrecorded = lost = true;
+        LogPrintf("Yugen account: the state does not say that transfer %s of a queued payment was sent\n", t.txid);
+    }
+    if (!lost || !sends.isArray()) return;
+    UniValue out(UniValue::VARR);
+    for (UniValue p : sends.getValues()) {
+        if (p["state"].getValStr() == "waiting") {
+            p.pushKV("state", "failed");
+            p.pushKV("error", "the engine stopped during the payments");
+        }
+        out.push_back(p);
+    }
+    st.pushKV("pending_sends", out);
+    WritePrivate(StoreFile(), st.write(1), false);
+} catch (const UniValue& e) {
+    LogPrintf("Yugen account: the queued payments: %s\n", find_value(e, "message").getValStr());
+}
+
 // The engine was stopped at its time limit.
 struct EngineTimeout : public std::runtime_error { using std::runtime_error::runtime_error; };
+
+// The answer of an engine run; throws what it failed with.
+static UniValue EngineAnswer(const std::string& out, int status, bool timedOut, int64_t timeoutSecs)
+{
+    if (timedOut && !ShutdownRequested()) throw EngineTimeout(strprintf("Yugen account: the wallet engine was stopped after %d s", timeoutSecs));
+    if (timedOut) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine timed out (-yugenprovetimeout) or the node is shutting down");
+    UniValue v;
+    std::string line = out.substr(0, out.find('\n'));
+    if (!v.read(line))
+        throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen account: the wallet engine failed (exit %d; is -yugenprover the yewd-yugen binary?)",
+                                                       WIFEXITED(status) ? WEXITSTATUS(status) : -1));
+    if (v.isObject() && !find_value(v, "error").isNull() && find_value(v, "error").isStr())
+        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: " + find_value(v, "error").get_str());
+    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine failed");
+    return v;
+}
+
+static const int64_t LEAF_FEE = 100000 + 155600;  // BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2, §16.1)
 
 // One engine run; engineMutex held, no other lock. With `step` it is shown at most ScanStep() blocks more than it has scanned.
 static UniValue CallLocked(const std::string& method, const UniValue& params, int64_t timeoutSecs, bool step = false)
@@ -1068,20 +1262,31 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     if (timeoutSecs <= 0) timeoutSecs = GetArg("-yugenprovetimeout", 1800);
     int status = 0;
     bool timedOut = false;
+    {
+        std::lock_guard<std::mutex> g(submitMutex);
+        submitOpen = true;
+        submitted.clear();
+    }
     std::string out = RunProcess(argv, timeoutSecs, status, timedOut, &seed);
+    const auto handed = CloseSubmits();
     FinishRun();
-    if (timedOut && !ShutdownRequested()) throw EngineTimeout(strprintf("Yugen account: the wallet engine was stopped after %d s", timeoutSecs));
-    if (timedOut) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine timed out (-yugenprovetimeout) or the node is shutting down");
-    UniValue v;
-    std::string line = out.substr(0, out.find('\n'));
-    if (!v.read(line))
-        throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen account: the wallet engine failed (exit %d; is -yugenprover the yewd-yugen binary?)",
-                                                       WIFEXITED(status) ? WEXITSTATUS(status) : -1));
-    if (v.isObject() && !find_value(v, "error").isNull() && find_value(v, "error").isStr())
-        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: " + find_value(v, "error").get_str());
-    if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the wallet engine failed");
-    return v;
+    const bool payment = method == "send" || method == "withdraw";
+    if (!payment) NoteUnrecorded(handed);
+    try {
+        return EngineAnswer(out, status, timedOut, timeoutSecs);
+    } catch (...) {
+        if (handed.empty() || !payment) throw;
+        const Submitted& tx = handed.back();
+        if (!tx.sent)
+            throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen account: it is not known whether the payment was sent (transaction %s). It can be mined up to block %d; "
+                                                           "pay again only if listtransactions does not show it after that block", tx.txid, tx.expiry));
+        LogPrintf("Yugen account: the engine failed after the transfer %s was sent\n", tx.txid);
+        UniValue r(UniValue::VOBJ);
+        r.pushKV("txid", tx.txid);
+        r.pushKV("nf1", tx.nf1);
+        r.pushKV("fee", ValueFromAmount(LEAF_FEE));
+        return r;
+    }
 }
 
 // -1: nothing yet.
@@ -1090,7 +1295,7 @@ static int ScannedHeight() { return StateLook().scanned; }
 // More blocks are left than one background step takes, or the first scan is not finished: read paths do not wait for it.
 static bool FarBehind()
 {
-    return !ReadFirstScan(AccountFp()).done || Tip() - std::max(ScannedHeight(), ActivationHeight() - 1) > ScanStep();
+    return !ReadFirstScan(AccountFp()).done || StepEnd(std::max(ScannedHeight(), ActivationHeight() - 1)) < Tip();
 }
 
 // An RPC call that waits for the engine. Only half of the workers may.
@@ -1232,6 +1437,24 @@ std::string NewAddress(bool onetime)
         throw JSONRPCError(RPC_WALLET_ERROR, e.what());
     }
     if (!a.isStr()) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: getaddress returned no address");
+    if (onetime) {   // a restore must find it (PaidRequests)
+        UniValue st = ReadStore();
+        std::vector<UniValue> issued = find_value(st, "requests").getValues();
+        const UniValue last = issued.empty() ? UniValue() : issued.back();
+        const auto day = Height(last[0]);
+        const auto number = Int(last[1], 0xffff);
+        if (!day.has_value() || !number.has_value()) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: getaddress did not save its number");
+        if (*number > Highest(PaidOf(st, Tip() - REQUEST_PAID_DEPTH), *day) + REQUEST_SEARCH) {
+            issued.pop_back();   // not given out
+            UniValue out(UniValue::VARR);
+            out.push_backV(issued);
+            st.pushKV("requests", out);
+            WritePrivate(StoreFile(), st.write(1), false);
+            throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen account: the last %d one-time addresses of today are not paid yet, and a restore of the wallet searches no "
+                                                           "further: use the short address, or try again after a payment to one of them has %d confirmations, or in "
+                                                           "at most %d blocks", REQUEST_SEARCH, REQUEST_PAID_DEPTH, REQUEST_DAY_BLOCKS));
+        }
+    }
     std::lock_guard<std::mutex> ga(addrMutex);
     auto have = ReadLines(AddrFile());
     if (std::find(have.begin(), have.end(), a.get_str()) == have.end()) {
@@ -1315,10 +1538,23 @@ SecureString SeedHex(bool& unused)
     return HexOf(s.value());
 }
 
+// An import must not take the place of the account of this wallet's recovery phrase, which is not made yet: that may be in use
+// elsewhere (unless the phrase was made here), or be used later.
+static bool TakesPhraseAccount(const CKeyingMaterial& given, bool unused)
+{
+    auto own = DerivedSeed();
+    if (!own.has_value()) return false;
+    const CKeyingMaterial seed(own->begin(), own->end());
+    memory_cleanse(own->data(), own->size());
+    if (SeedEqual(seed, given)) return false;
+    const auto lines = ReadLines(UnusedFile());
+    return unused || lines.empty() || lines[0] != FingerprintHex(seed);
+}
+
 static const char* const OTHER_SEED = "another seed exists: this wallet has a Yugen account of its own, which may have been used; restore the other one in a new wallet";
 
 // A seed into wallet.dat without the engine (a node without -yugenprover): kept for a later Yugen start.
-static Restored StoreSeedOnly(const CKeyingMaterial& given, std::string& err)
+static Restored StoreSeedOnly(const CKeyingMaterial& given, bool unused, std::string& err)
 {
     if (WalletLocked()) { err = "the wallet is locked"; return Restored::FAILED; }
     if (pwalletMain->HaveYugenSeed()) {
@@ -1327,18 +1563,19 @@ static Restored StoreSeedOnly(const CKeyingMaterial& given, std::string& err)
         err = OTHER_SEED;
         return Restored::OTHER;
     }
+    if (TakesPhraseAccount(given, unused)) { err = OTHER_SEED; return Restored::OTHER; }
     if (!pwalletMain->SetYugenSeed(given)) { err = "cannot store the Yugen seed in the wallet"; return Restored::FAILED; }
     if (!pwalletMain->YugenSeedDurable()) { err = "the Yugen seed could not be confirmed on disk in wallet.dat"; return Restored::FAILED; }
     LogPrintf("Yugen account: seed stored in the wallet (this node has no -yugenprover; a Yugen-configured start uses it)\n");
     return Restored::OK;
 }
 
-Restored RestoreSeed(const SecureString& seedHex, std::string& err)
+Restored RestoreSeed(const SecureString& seedHex, bool unused, std::string& err)
 {
     CKeyingMaterial given;
     if (!SeedFromHex(seedHex.data(), seedHex.size(), given)) { err = strprintf("bad Yugen seed (%d hex characters, need 64 to 128)", seedHex.size()); return Restored::FAILED; }
     if (pwalletMain == nullptr) { err = "no wallet"; return Restored::FAILED; }
-    if (!Configured()) return StoreSeedOnly(given, err);
+    if (!Configured()) return StoreSeedOnly(given, unused, err);
     std::unique_lock<std::timed_mutex> g(engineMutex, std::try_to_lock);
     if (!g.owns_lock()) { err = "the Yugen engine is busy; retry"; return Restored::FAILED; }
     if (!MigrateLegacyLocked(err)) return Restored::FAILED;
@@ -1352,11 +1589,14 @@ Restored RestoreSeed(const SecureString& seedHex, std::string& err)
             Wake();
             return Restored::OK;
         }
-        if (!UnusedAccount()) { err = OTHER_SEED; return Restored::OTHER; }
+        if (unused || !UnusedAccount()) { err = OTHER_SEED; return Restored::OTHER; }
         // state file last: after a crash in between, EnsureAccount makes this wallet's own account again
         if (!pwalletMain->DropYugenSeed()) { err = "cannot replace the wallet's unused Yugen account"; return Restored::FAILED; }
         RemoveDurably(StoreFile());
         LogPrintf("Yugen account: this wallet's own account was never used; the imported one takes its place\n");
+    } else if (TakesPhraseAccount(given, unused)) {
+        err = OTHER_SEED;
+        return Restored::OTHER;
     } else if (file) {
         const UniValue fp = find_value(ReadStore(), "seed_fp");
         if (!fp.isStr() || fp.get_str() != FingerprintHex(given)) { err = ForeignState(); return Restored::OTHER; }
@@ -1417,14 +1657,12 @@ std::string RescanRecovery(const std::string& err)
     return pre + "start without -rescan and check debug.log, then restart with -rescan.";
 }
 
-static const int64_t LEAF_FEE = 100000 + 155600;  // BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2, §16.1)
-
 static std::string MemoText(const UniValue& memoHex)
 {
     if (!memoHex.isStr()) return "";
     auto b = ParseHex(memoHex.get_str());
     while (!b.empty() && b.back() == 0) b.pop_back();
-    return std::string(b.begin(), b.end());
+    return utf8::is_valid(b.begin(), b.end()) ? std::string(b.begin(), b.end()) : "";   // the payer's bytes
 }
 
 static bool IsChangeKind(const UniValue& n) { return n["d"].isStr() && n["d"].get_str().compare(0, 2, "02") == 0; }
@@ -1518,7 +1756,7 @@ Balances GetBalances(bool scan, ScanStatus* status)
     const UniValue& ps = find_value(st, "pending_sends");
     if (ps.isArray())
         for (const auto& p : ps.getValues())
-            if (p["state"].getValStr() == "waiting") r.outgoing += p["amount"].get_int64();
+            if (p["state"].getValStr() == "waiting") r.outgoing += Int(p["amount"], MAX_MONEY).value_or(0);
     return r;
 }
 
@@ -1796,8 +2034,9 @@ void ThreadScheduledSync()
     Clock::time_point nextWarn = Clock::now(), nextTry = Clock::now();
     int fails = 0;
     const auto failed = [&](const std::string& m) {
-        if (m != Reason()) LogPrintf("Yugen account: background scan failed: %s\n", m);
-        SetReason(m);
+        const std::string why = SanitizeString(m).substr(0, 300);   // may hold a host's text
+        if (why != Reason()) LogPrintf("Yugen account: background scan failed: %s\n", why);
+        SetReason(why);
         nextTry = Clock::now() + std::chrono::seconds(std::min(60, 2 << std::min(fails++, 5)));
     };
     bool more = false;   // a background step finished and the next one is due: no pause
@@ -1831,7 +2070,7 @@ void ThreadScheduledSync()
             if (l.on == ScannedOn::AHEAD) continue;
             if (l.on == ScannedOn::FORK) done = std::nullopt;
             const bool first = !ReadFirstScan(AccountFp()).done;
-            if (l.on == ScannedOn::FORK || first || h - l.scanned > ScanStep() || (readsWait && h > l.scanned)) {
+            if (l.on == ScannedOn::FORK || first || StepEnd(std::max(l.scanned, ActivationHeight() - 1)) < h || (readsWait && h > l.scanned)) {
                 // in steps: the engine saves its state only at the end of a run
                 if (!BackgroundCall("syncstatus", true, r)) continue;
                 SetReason("");
