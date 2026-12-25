@@ -145,19 +145,20 @@ BOOST_FIXTURE_TEST_SUITE(pq_hooks_forms_tests, RegtestSetup)
 
 BOOST_AUTO_TEST_CASE(script_type_and_destination)
 {
-    for (const bool on : {true, false}) {
-        Switches s(on, on);
+    // Both switches, neither, and each alone: a form asks its own switch.
+    for (const auto& [ms, bz] : {std::pair{true, true}, std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+        Switches s(ms, bz);
         txnouttype type;
         std::vector<valtype> sol;
         CTxDestination dest;
         uint256 hash;
 
         // Falcon multisig.
-        BOOST_CHECK_EQUAL(MatchPQMultisig(Multisig(), hash), on);
-        BOOST_CHECK_EQUAL(Solver(Multisig(), type, sol), on);
-        BOOST_CHECK_EQUAL(type, on ? TX_PQMULTISIG : TX_NONSTANDARD);
-        BOOST_CHECK_EQUAL(ExtractDestination(Multisig(), dest), on);
-        if (on) {
+        BOOST_CHECK_EQUAL(MatchPQMultisig(Multisig(), hash), ms);
+        BOOST_CHECK_EQUAL(Solver(Multisig(), type, sol), ms);
+        BOOST_CHECK_EQUAL(type, ms ? TX_PQMULTISIG : TX_NONSTANDARD);
+        BOOST_CHECK_EQUAL(ExtractDestination(Multisig(), dest), ms);
+        if (ms) {
             BOOST_CHECK(hash == HASH);
             BOOST_CHECK(sol == (std::vector<valtype>{{FALCON}, valtype(HASH.begin(), HASH.end())}));
             BOOST_CHECK(dest == CTxDestination(CPQMultisigID(FALCON, HASH)));
@@ -175,12 +176,12 @@ BOOST_AUTO_TEST_CASE(script_type_and_destination)
             BOOST_CHECK(!MatchPQMultisig(other, hash));
 
         // Bonsai: TX_PQPKH of scheme 3.
-        BOOST_CHECK_EQUAL(Solver(PQPKH(BONSAI), type, sol), on);
-        BOOST_CHECK_EQUAL(type, on ? TX_PQPKH : TX_NONSTANDARD);
-        BOOST_CHECK_EQUAL(ExtractDestination(PQPKH(BONSAI), dest), on);
-        if (on) BOOST_CHECK(dest == CTxDestination(CPQKeyID(BONSAI, HASH)));
-        BOOST_CHECK(GetScriptForPQKey(CPQKeyID(BONSAI, HASH)) == (on ? PQPKH(BONSAI) : CScript()));
-        BOOST_CHECK(GetScriptForDestination(CPQKeyID(BONSAI, HASH)) == (on ? PQPKH(BONSAI) : CScript()));
+        BOOST_CHECK_EQUAL(Solver(PQPKH(BONSAI), type, sol), bz);
+        BOOST_CHECK_EQUAL(type, bz ? TX_PQPKH : TX_NONSTANDARD);
+        BOOST_CHECK_EQUAL(ExtractDestination(PQPKH(BONSAI), dest), bz);
+        if (bz) BOOST_CHECK(dest == CTxDestination(CPQKeyID(BONSAI, HASH)));
+        BOOST_CHECK(GetScriptForPQKey(CPQKeyID(BONSAI, HASH)) == (bz ? PQPKH(BONSAI) : CScript()));
+        BOOST_CHECK(GetScriptForDestination(CPQKeyID(BONSAI, HASH)) == (bz ? PQPKH(BONSAI) : CScript()));
         BOOST_CHECK(GetScriptForPQKey(CPQKeyID(4, HASH)).empty());
         // Schemes 1 and 2 do not depend on a switch.
         for (const uint8_t scheme : {SLH, FALCON}) {
@@ -271,17 +272,18 @@ BOOST_AUTO_TEST_CASE(addresses)
     }
     BOOST_CHECK(PQBonsaiAddressVersion("other").empty() && PQMultisigAddressVersion("other").empty());
 
-    for (const bool on : {true, false}) {
-        Switches s(on, on);
+    // Both switches, neither, and each alone: a form asks its own switch.
+    for (const auto& [ms, bz] : {std::pair{true, true}, std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+        Switches s(ms, bz);
         // Multisig: with the switch alone.
-        BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQMultisigID(FALCON, HASH)), on ? rqk : "");
-        BOOST_CHECK(keyIO.DecodeDestination(rqk) == (on ? CTxDestination(CPQMultisigID(FALCON, HASH)) : CTxDestination(CNoDestination())));
+        BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQMultisigID(FALCON, HASH)), ms ? rqk : "");
+        BOOST_CHECK(keyIO.DecodeDestination(rqk) == (ms ? CTxDestination(CPQMultisigID(FALCON, HASH)) : CTxDestination(CNoDestination())));
         BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQMultisigID(SLH, HASH)), "");
         BOOST_CHECK(!keyIO.DecodePaymentAddress(rqk).has_value());
         // Bonsai: the node has it and the network has a Bonsai height.
         for (const int height : {NEVER, 300}) {
             UpdateRegtestPQFeatures(height, 0, 0);
-            const bool both = on && height != NEVER;
+            const bool both = bz && height != NEVER;
             BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQKeyID(BONSAI, HASH)), both ? rqb : "");
             BOOST_CHECK(keyIO.DecodeDestination(rqb) == (both ? CTxDestination(CPQKeyID(BONSAI, HASH)) : CTxDestination(CNoDestination())));
             BOOST_CHECK(!keyIO.DecodePaymentAddress(rqb).has_value());
@@ -303,13 +305,14 @@ BOOST_AUTO_TEST_CASE(addresses)
 
 BOOST_AUTO_TEST_CASE(address_index_type)
 {
-    for (const bool on : {true, false}) {
-        Switches s(on, on);
-        BOOST_CHECK_EQUAL(Multisig().GetType(), on ? CScript::P2PQMULTISIG : CScript::UNKNOWN);
-        BOOST_CHECK(Multisig().AddressHash() == (on ? IndexKey(0x02) : uint160()));
-        BOOST_CHECK(Multisig().AddressIndexKey() == (on ? std::make_pair(CScript::P2PQMULTISIG, IndexKey(0x02)) : std::make_pair(CScript::UNKNOWN, uint160())));
-        BOOST_CHECK_EQUAL(PQPKH(BONSAI).GetType(), on ? CScript::P2PQPKH : CScript::UNKNOWN);
-        BOOST_CHECK(PQPKH(BONSAI).AddressHash() == (on ? IndexKey(0x03) : uint160()));
+    // Both switches, neither, and each alone: a form asks its own switch.
+    for (const auto& [ms, bz] : {std::pair{true, true}, std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+        Switches s(ms, bz);
+        BOOST_CHECK_EQUAL(Multisig().GetType(), ms ? CScript::P2PQMULTISIG : CScript::UNKNOWN);
+        BOOST_CHECK(Multisig().AddressHash() == (ms ? IndexKey(0x02) : uint160()));
+        BOOST_CHECK(Multisig().AddressIndexKey() == (ms ? std::make_pair(CScript::P2PQMULTISIG, IndexKey(0x02)) : std::make_pair(CScript::UNKNOWN, uint160())));
+        BOOST_CHECK_EQUAL(PQPKH(BONSAI).GetType(), bz ? CScript::P2PQPKH : CScript::UNKNOWN);
+        BOOST_CHECK(PQPKH(BONSAI).AddressHash() == (bz ? IndexKey(0x03) : uint160()));
         // A Falcon key and a policy with the same 32 bytes have the same hash under two types.
         BOOST_CHECK_EQUAL(PQPKH(FALCON).GetType(), CScript::P2PQPKH);
         BOOST_CHECK(PQPKH(FALCON).AddressHash() == IndexKey(0x02));
@@ -322,12 +325,13 @@ BOOST_AUTO_TEST_CASE(address_index_type)
 BOOST_AUTO_TEST_CASE(value_pool_class)
 {
     using namespace valuepools;
-    for (const bool on : {true, false}) {
-        Switches s(on, on);
-        BOOST_CHECK(ClassifyTransparentScript(Multisig()).cls == (on ? PoolClass::PQ_MULTISIG : PoolClass::TRANSPARENT_ECC));
+    // Both switches, neither, and each alone: a form asks its own switch.
+    for (const auto& [ms, bz] : {std::pair{true, true}, std::pair{false, false}, std::pair{true, false}, std::pair{false, true}}) {
+        Switches s(ms, bz);
+        BOOST_CHECK(ClassifyTransparentScript(Multisig()).cls == (ms ? PoolClass::PQ_MULTISIG : PoolClass::TRANSPARENT_ECC));
         const ScriptClass b = ClassifyTransparentScript(PQPKH(BONSAI));
-        BOOST_CHECK(b.cls == (on ? PoolClass::TRANSPARENT_PQ : PoolClass::TRANSPARENT_ECC));
-        BOOST_CHECK_EQUAL(b.pqScheme, on ? 3 : 0);
+        BOOST_CHECK(b.cls == (bz ? PoolClass::TRANSPARENT_PQ : PoolClass::TRANSPARENT_ECC));
+        BOOST_CHECK_EQUAL(b.pqScheme, bz ? 3 : 0);
         BOOST_CHECK_EQUAL(ClassifyTransparentScript(PQPKH(FALCON)).pqScheme, 2);
 
         Record r;
@@ -339,15 +343,15 @@ BOOST_AUTO_TEST_CASE(value_pool_class)
         BOOST_CHECK_EQUAL(r.transparent, 53);
         BOOST_CHECK_EQUAL(r.pq1, 5);
         BOOST_CHECK_EQUAL(r.pq2, 7);
-        BOOST_CHECK_EQUAL(r.pq3, on ? 11 : 0);
-        BOOST_CHECK_EQUAL(r.multisig, on ? 13 : 0);
-        BOOST_CHECK_EQUAL(r.TransparentPQ(), on ? 23 : 12);
-        BOOST_CHECK_EQUAL(r.TransparentECC(), on ? 17 : 41);
+        BOOST_CHECK_EQUAL(r.pq3, bz ? 11 : 0);
+        BOOST_CHECK_EQUAL(r.multisig, ms ? 13 : 0);
+        BOOST_CHECK_EQUAL(r.TransparentPQ(), 12 + (bz ? 11 : 0));
+        BOOST_CHECK_EQUAL(r.TransparentECC(), 41 - (bz ? 11 : 0) - (ms ? 13 : 0));
         BOOST_CHECK(r.IsSane());
         // The record's form follows the amounts, not a switch.
         CDataStream ss(SER_DISK, CLIENT_VERSION);
         ss << r;
-        BOOST_CHECK_EQUAL((int)(unsigned char)ss[0], on ? 2 : 1);
+        BOOST_CHECK_EQUAL((int)(unsigned char)ss[0], ms || bz ? 2 : 1);
         Record back;
         ss >> back;
         BOOST_CHECK(back == r && ss.empty());

@@ -245,6 +245,9 @@ BOOST_AUTO_TEST_CASE(value_pool_record_versions)
     s.multisig = 0;
     s.pq3 = -1;
     BOOST_CHECK(!s.IsSane());
+    s.pq3 = 0;
+    s.multisig = -1;
+    BOOST_CHECK(!s.IsSane());
 }
 
 // A spend the pool holds and the next block's relay rule refuses: no inv, no answer to mempool, no answer to getdata.

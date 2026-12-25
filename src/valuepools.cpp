@@ -385,8 +385,8 @@ bool ApplyBlock(const Record& parent, const CBlock& block, const CBlockUndo& blo
         return false;
     }
     if (!r.IsSane()) {
-        err = strprintf("a total leaves its range (transparent %d, pq %d+%d, channel %d, vault %d (YED %d), intent %d (YED %d))",
-                        r.transparent, r.pq1, r.pq2, r.channel, r.vault, r.vaultYed, r.intent, r.intentYed);
+        err = strprintf("a total leaves its range (transparent %d, pq %d+%d+%d, multisig %d, channel %d, vault %d (YED %d), intent %d (YED %d))",
+                        r.transparent, r.pq1, r.pq2, r.pq3, r.multisig, r.channel, r.vault, r.vaultYed, r.intent, r.intentYed);
         return false;
     }
     out = r;
