@@ -201,6 +201,16 @@ env:
   # and checks it against the sha256 below (the release's SHA256SUMS). Moves with each release of this line.
   PREV_YCASHD_TAG: v6.24.1-beta6
   PREV_YCASHD_SHA256: f69c9bc5c33f3f985089b66d6399dedaea87d9a0d5e55bef58e62ce34400d8f0
+  # pq_bonsai_history.py node 0 (the old rule) is the released 6.25.0-beta6 ycashd, as YCASHD_BETA6: the shard that
+  # runs the script fetches this package and checks it against the sha256 below (the release's SHA256SUMS); the
+  # script then checks the binary's own hash. Fixed: it is the last release without scheme 0x03, it does not move.
+  # Without YCASHD_BETA6 the script replays qa/rpc-tests/golden/pq_bonsai_history_beta6.json, a recording of that binary.
+  BETA6_YCASHD_TAG: v6.25.0-beta6
+  BETA6_YCASHD_SHA256: 9b54f79e932505fefd811dc097c28b5d8be510057bd4f837ceef8c8360378191
+  # pq_bonsai_rule.py and pq_bonsai_history.py fail unless the build under test has scheme 0x03 switched off. The
+  # commit that sets pq::BonsaiBuilt() to true changes this to 'on': from then on a build without the scheme
+  # cannot pass these scripts as "the old rule". Quoted: a bare off is a YAML boolean.
+  PQ_BONSAI_EXPECT: 'off'
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
@@ -682,6 +692,16 @@ jobs:
                 tar xzf "$RUNNER_TEMP/$pkg.tar.gz" -C "$RUNNER_TEMP" "$pkg/ycashd"
                 export PREV_YCASHD="$RUNNER_TEMP/$pkg/ycashd"
                 "$PREV_YCASHD" --version | head -1
+                ;;
+              pq_bonsai_history)
+                # node 0 is the released beta6 ycashd (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
+                # fails the shard: the live run must not turn into the replay without anyone seeing it.
+                pkg="ycashd_${BETA6_YCASHD_TAG}_linux_x86_64"
+                curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/$BETA6_YCASHD_TAG/$pkg.tar.gz"
+                echo "$BETA6_YCASHD_SHA256  $RUNNER_TEMP/$pkg.tar.gz" | sha256sum -c -
+                tar xzf "$RUNNER_TEMP/$pkg.tar.gz" -C "$RUNNER_TEMP" "$pkg/ycashd"
+                export YCASHD_BETA6="$RUNNER_TEMP/$pkg/ycashd"
+                "$YCASHD_BETA6" --version | head -1
                 ;;
               vault_pq_reorg|"$YELLOWBACK_PQREADY_ONLY")
                 # Audit 04/F-1: the early, named failure for the script that needs the Falcon signer.
@@ -1900,6 +1920,9 @@ jobs:
           if [ -f src/test/gen_vault_corpus.py ]; then python3 src/test/gen_vault_corpus.py --check; fi
           if [ -f src/test/gen_pq_corpus.py ]; then python3 src/test/gen_pq_corpus.py --check; fi
           if [ -f src/test/gen_vault_state_corpus.py ]; then python3 src/test/gen_vault_state_corpus.py --check; fi
+          # The files of src/fuzzing/PQBonsai are replayed by test_bitcoin (pq_bonsai_rule_tests/fuzz_corpus_files).
+          # The weekly job's time per target fits its limit for the targets this tree has.
+          qa/yellowback-fuzz-budget.sh --check
       - name: The attestation known-answer vectors regenerate byte for byte (BUNDLE-1, R13)
         # The generator has no --check mode: regenerate, then require a clean tree.
         if: ${{ !cancelled() }}
@@ -2660,8 +2683,10 @@ jobs:
     # It was two hours per target until 2026-09-28: six of those are twelve hours in one job, and
     # GitHub-hosted runners cancel every job at six hours whatever timeout-minutes says, so the
     # first run (36377015194) died in the third target with nothing committed. The budget starts
-    # small to get baseline runs through; raise -max_total_time only while 6 x budget + relinks
-    # stays under the cap, or split the targets into a matrix.
+    # small to get baseline runs through. Since 2026-12-25 the budget is computed: qa/yellowback-fuzz-budget.sh
+    # divides timeout-minutes less a reserve by the number of targets, at most thirty minutes each (eleven
+    # targets: 1,309 s), and its --check (job `checks`) fails when the targets no longer fit. Past that,
+    # split the targets into a matrix.
     if: github.event_name == 'workflow_dispatch' && inputs.tier == 'weekly'
     runs-on: ubuntu-22.04
     timeout-minutes: 330
@@ -2678,7 +2703,7 @@ jobs:
           apt-extra: clang
           python: 'false'
       - uses: ./.github/actions/yellowback-depends
-      - name: Fuzz every target for thirty minutes and minimise the corpus
+      - name: Fuzz every target for its share of the job and minimise the corpus
         run: |
           set -e
           # -fsanitize=fuzzer links libFuzzer's main(), so configure's own "C++ compiler works"
@@ -2708,6 +2733,8 @@ jobs:
           # when it is ported; ycash-dd has src/fuzzing/Vault), so a new target needs no edit here.
           targets=$(cd src/fuzzing && for d in Yellowback* Vault* PQ*; do [ -f "$d/fuzz.cpp" ] && echo "$d"; done; true)  # `; true`: the last glob may match nothing, and bash -e would end the step on that status
           echo "fuzz targets:" $targets
+          budget=$(qa/yellowback-fuzz-budget.sh $(echo $targets | wc -w))
+          echo "seconds per target: $budget"
           for t in $targets; do
             # bitcoind.cpp includes fuzz.cpp. Retargeting the symlink does not change the mtime
             # make follows, so each target has to rebuild bitcoind.o or every run fuzzes the first.
@@ -2721,7 +2748,7 @@ jobs:
             # which is wanted: a jemalloc malloc would shadow ASan's allocator.
             make -C src -j$(nproc) ycashd ycashd_LDFLAGS='$(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -fsanitize=fuzzer,address'
             mkdir -p src/fuzzing/$t/output src/fuzzing/$t/merged src/fuzzing/$t/input src/fuzzing/$t/crashes
-            ASAN_OPTIONS=detect_leaks=0 src/ycashd src/fuzzing/$t/output src/fuzzing/$t/input -max_len=4096 -max_total_time=1800 || true
+            ASAN_OPTIONS=detect_leaks=0 src/ycashd src/fuzzing/$t/output src/fuzzing/$t/input -max_len=4096 -max_total_time=$budget || true
             # Crashes become permanent replay cases; the minimised corpus (seeds + new coverage) replaces input/.
             for c in src/fuzzing/$t/output/crash-*; do [ -f "$c" ] && cp "$c" "src/fuzzing/$t/crashes/$(date +%Y%m%d)-$(basename "$c")"; done
             ASAN_OPTIONS=detect_leaks=0 src/ycashd -merge=1 src/fuzzing/$t/merged src/fuzzing/$t/input src/fuzzing/$t/output
