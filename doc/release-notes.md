@@ -28,6 +28,12 @@ Next release (beta7), changes since 6.25.0-beta6
   about 400 MB of memory for a moment; `debug.log` has `address unspent index checked`. After `-reindex` it runs at the
   next start. A node that goes back to an older release and then forward again is not checked a second time: use
   `-reindex` then.
+- **`-insightexplorer` is refused when the insight indexes lack blocks**, for example after a run without the option that
+  changed the chain: `-reindex` or `-reindex-chainstate` builds new ones, and the node still starts without the option.
+  Every start with the option looks for the blocks, about two seconds for 3.1 million blocks, longer on a slow disk. Refused although
+  the indexes are right: after this release without the option and then 6.25.0-beta6 with it, and after
+  `-reindex-chainstate` without the option. Not found: blocks that an earlier release without the option only disconnected,
+  or disconnected and connected again.
 - **The fast testnet's peer protocol version is 270400**, advertised at once. From the block before the first-use height of the
   new features, nodes of the fast testnet disconnect peers below it. Mainnet keeps 270200 and has no new minimum.
 

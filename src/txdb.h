@@ -42,6 +42,7 @@ typedef std::pair<CAddressIndexKey, CAmount> CAddressIndexDbEntry;
 typedef std::pair<CSpentIndexKey, CSpentIndexValue> CSpentIndexDbEntry;
 // END insightexplorer
 
+class CChain;
 class uint256;
 
 //! -dbcache default (MiB)
@@ -154,6 +155,11 @@ public:
     /** true: both records exist and hold different heights (init.cpp then refuses to start). Releases up to
      *  6.25.0-beta6 update theirs only, so neither can be trusted. Otherwise both arguments are unspecified. */
     bool SaplingNoDepositHeightsDiffer(int &height, int &oldKeyHeight) const;
+    // The tip when the node first ran without the insight database (null: no chain yet). The indexes are complete up to
+    // that block. Written with a sync: it must not be lost when later blocks are kept.
+    bool WriteInsightIndexStop(const uint256 &tip);
+    bool ReadInsightIndexStop(uint256 &tip) const;
+    bool EraseInsightIndexStop();
     bool LoadBlockIndexGuts(
         std::function<CBlockIndex*(const uint256&)> insertBlockIndex,
         const CChainParams& chainParams);
@@ -198,6 +204,9 @@ public:
     bool WriteTimestampBlockIndex(const CTimestampBlockIndexKey &blockhashIndex,
             const CTimestampBlockIndexValue &logicalts);
     bool ReadTimestampBlockIndex(const uint256 &hash, unsigned int &logicalTS) const;
+    //! True if every block of `chain` after genesis has its timestamp row (-insightexplorer writes one per block).
+    //! The caller holds cs_main.
+    bool HasEveryBlock(const CChain &chain);
 
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue) const;

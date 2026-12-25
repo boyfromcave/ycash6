@@ -2464,8 +2464,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 pinsightExplorerDB = NULL;
 
                 pblocktree = new CBlockTreeDB(nBlockTreeDBCache, false, fReindex);
+                // Either rebuild connects every block again, which writes the whole index. Read here: LoadBlockIndex sets
+                // fReindex when it resumes an interrupted -reindex, which wipes nothing.
+                const bool fNewInsightExplorerDB = fReindex || fReindexChainState;
                 if (nInsightExplorerDBCache > 0) {
-                    pinsightExplorerDB = new CInsightExplorerDB(nInsightExplorerDBCache, false, fReindex);
+                    pinsightExplorerDB = new CInsightExplorerDB(nInsightExplorerDBCache, false, fNewInsightExplorerDB);
                 }
                 pcoinsdbview = new CCoinsViewDB(nCoinDBCache, false, fReindex || fReindexChainState);
                 pcoinscatcher = new CCoinsViewErrorCatcher(pcoinsdbview);
@@ -2548,6 +2551,33 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 if (fExperimentalLightWalletd != fLightWalletdPreviouslySet) {
                     strLoadError = _("You need to rebuild the database using -reindex to change -lightwalletd");
                     break;
+                }
+
+                // A node that ran without the insight database has a hole in it, unless its chain is where it was.
+                {
+                    LOCK(cs_main);
+                    const CBlockIndex* tip = chainActive.Tip();
+                    uint256 stop;
+                    const bool fStopped = pblocktree->ReadInsightIndexStop(stop);
+                    if (!pinsightExplorerDB) {
+                        if (!fStopped) pblocktree->WriteInsightIndexStop(tip ? tip->GetBlockHash() : uint256());
+                    } else {
+                        bool fComplete = !fStopped || fNewInsightExplorerDB || (tip && tip->GetBlockHash() == stop);
+                        // Look for the blocks too: releases up to 6.25.0-beta6 record no stop, and an older copy of the
+                        // insight database may have been put back. -lightwalletd alone writes no timestamp rows.
+                        if (fComplete && fExperimentalInsightExplorer) {
+                            const int64_t nCheckStart = GetTimeMillis();
+                            fComplete = pinsightExplorerDB->HasEveryBlock(chainActive);
+                            LogPrintf("init: insight index checked for every block in %dms\n", GetTimeMillis() - nCheckStart);
+                        }
+                        if (!fComplete) {
+                            strLoadError = _("The address index lacks blocks of the chain, or may lack them. "
+                                             "You need to rebuild the database using -reindex or -reindex-chainstate. "
+                                             "The node still starts without -insightexplorer");
+                            break;
+                        }
+                        if (fStopped) pblocktree->EraseInsightIndexStop();
+                    }
                 }
 
                 // Check for changed -prune state.  What we are concerned about is a user who has pruned blocks

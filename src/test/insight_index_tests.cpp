@@ -3,10 +3,13 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 #include "addressindex.h"
+#include "chain.h"
 #include "coins.h"
+#include "main.h"
 #include "random.h"
 #include "script/script.h"
 #include "test/test_bitcoin.h"
+#include "timestampindex.h"
 #include "txdb.h"
 #include "util/system.h"
 
@@ -218,6 +221,68 @@ BOOST_AUTO_TEST_CASE(damaged_coin_table_erases_no_unspent_row)
     BOOST_CHECK(!passed);
     const std::set<Outpoint> listed = Listed(db);
     BOOST_CHECK(std::includes(listed.begin(), listed.end(), unspent.begin(), unspent.end()));
+}
+
+// The timestamp rows show whether an insight database has every block of the chain, whatever else it holds.
+BOOST_AUTO_TEST_CASE(insight_database_has_every_block)
+{
+    LOCK(cs_main);
+    const int height = 50;
+    std::vector<uint256> hashes(height + 1);
+    std::vector<CBlockIndex> blocks(height + 1);
+    const auto add = [](const uint256& hash, CBlockIndex& block, CBlockIndex* prev) {
+        block.pprev = prev;
+        block.nHeight = prev ? prev->nHeight + 1 : 0;
+        block.phashBlock = &mapBlockIndex.emplace(hash, &block).first->first;
+    };
+    for (int h = 0; h <= height; ++h) {
+        hashes[h] = GetRandHash();
+        add(hashes[h], blocks[h], h ? &blocks[h - 1] : nullptr);
+    }
+    const uint256 forkHash = GetRandHash();
+    CBlockIndex fork;
+    add(forkHash, fork, &blocks[height - 1]);
+
+    CChain chain;
+    for (int missing : {0, 1, 25, height}) {
+        CInsightExplorerDB db(1 << 20, true);
+        chain.SetTip(nullptr);
+        BOOST_CHECK(db.HasEveryBlock(chain));
+        chain.SetTip(&blocks[0]);
+        BOOST_CHECK(db.HasEveryBlock(chain));
+        chain.SetTip(&blocks[height]);
+        BOOST_CHECK(!db.HasEveryBlock(chain));
+        // A block of another branch, a block the block tree does not have, and rows with other prefixes.
+        BOOST_REQUIRE(db.WriteTimestampBlockIndex(CTimestampBlockIndexKey(forkHash), CTimestampBlockIndexValue(1)));
+        BOOST_REQUIRE(db.WriteTimestampBlockIndex(CTimestampBlockIndexKey(GetRandHash()), CTimestampBlockIndexValue(1)));
+        BOOST_REQUIRE(db.WriteFlag("insightexplorer", true));
+        for (int h = 1; h <= height; ++h) {
+            BOOST_REQUIRE(db.WriteTimestampIndex(CTimestampIndexKey(h, hashes[h])));
+            if (h != missing)
+                BOOST_REQUIRE(db.WriteTimestampBlockIndex(CTimestampBlockIndexKey(hashes[h]), CTimestampBlockIndexValue(h)));
+        }
+        BOOST_CHECK_EQUAL(db.HasEveryBlock(chain), missing == 0);
+        // The branch without the last block.
+        chain.SetTip(&blocks[height - 1]);
+        BOOST_CHECK_EQUAL(db.HasEveryBlock(chain), missing == 0 || missing == height);
+    }
+    for (const auto& hash : hashes) mapBlockIndex.erase(hash);
+    mapBlockIndex.erase(forkHash);
+}
+
+// The record of a run without the insight database survives until it is erased, and is no record of another kind.
+BOOST_AUTO_TEST_CASE(insight_index_stop_record)
+{
+    CBlockTreeDB tree(1 << 20, true);
+    uint256 tip;
+    BOOST_CHECK(!tree.ReadInsightIndexStop(tip));
+    for (const uint256& hash : {uint256(), GetRandHash()}) {
+        BOOST_REQUIRE(tree.WriteInsightIndexStop(hash));
+        tip = GetRandHash();
+        BOOST_CHECK(tree.ReadInsightIndexStop(tip) && tip == hash);
+    }
+    BOOST_REQUIRE(tree.EraseInsightIndexStop());
+    BOOST_CHECK(!tree.ReadInsightIndexStop(tip));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
