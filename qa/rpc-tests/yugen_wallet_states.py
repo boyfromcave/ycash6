@@ -1167,6 +1167,9 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.settled(0)
         self.other_branch(built - 14, [], built + 16, [raw])
         self.join()
+        # no new boundary since: the hosts are read again because of the reorganisation, not because of a later block
+        assert_equal(n1.getblockcount() // 16, (built + 16) // 16)
+        wait_for(lambda: self.balance()['yugen_status'] == 'complete', 120)
         self.right(a, 4)
 
     def case_older(self):
