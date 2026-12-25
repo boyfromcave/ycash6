@@ -2,7 +2,7 @@
 # Copyright (c) 2026 The Ycash developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
-"""The wallet's Sapling witnesses match the active chain after a reorganisation, a restart and an unclean stop.
+"""The wallet's shielded note witnesses across restarts and replaced blocks.
 
 A case ends with one transaction that spends all notes of node 0. Node 1 must accept and mine it."""
 
@@ -114,7 +114,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.start(*extra)
 
     def test_new_wallet(self):
-        print('A new wallet without a note: 100 blocks leave the chain, then its first block is replaced')
+        print('new wallet')
         self.new_wallet()
         n = self.nodes[0]
         block = n.getblockhash(n.getblockcount() - 99)
@@ -130,7 +130,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         # First with a scan that starts and ends at the tip, because the chain is older than the wallet's keys. It
         # guards against an abort only: with keys from the future a later scan finds nothing.
         for extra in (['-rescan', '-mocktime=%d' % (time.time() + 5 * 3600)], []):
-            print('A new wallet, started with %s: its first block holds its note and is replaced' % extra)
+            print('new wallet')
             self.new_wallet(*extra)
             self.z0 = self.nodes[0].z_getnewaddress('sapling')
             self.connect()
@@ -144,7 +144,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
 
     def test_written_at_replaced_block(self):
         for extra in ([], ['-reindex']):
-            print('The wallet is written at a block that is replaced, then a start with %s' % extra)
+            print('restart at a replaced block')
             self.pay(self.z0, 2)        # mined in the replaced block, and again at the same height
             self.disconnect()
             self.nodes[0].generate(1)
@@ -156,7 +156,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
             self.spend(4)
 
     def test_import(self, *extra):
-        print('A key import writes the witnesses 120 blocks above the best block of the wallet; the last block is replaced, then a start with %s' % list(extra))
+        print('key import, then restart')
         self.generate(140)
         self.restart('-rescan')
         self.connect()
@@ -173,7 +173,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(2)
 
     def test_deep(self):
-        print('80 blocks are replaced after the wallet was written, and the node restarts')
+        print('80 blocks replaced')
         self.generate(140)
         self.pay(self.z0, 2)
         self.generate(3)
@@ -190,7 +190,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         """As after an unclean stop: the node writes the chain state once a day, the wallet every ten minutes.
 
         Without a replaced block the case guards the witnesses that a start must not lose."""
-        print('The wallet and the block index are %d blocks ahead of the chain state; %d of the blocks are replaced' % (count, replaced))
+        print('chain data behind the wallet (%d, %d)' % (count, replaced))
         stop_node(self.nodes[0], 0)
         copy = os.path.join(self.options.tmpdir, 'chainstate')
         shutil.copytree(self.path('chainstate'), copy)
@@ -219,7 +219,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(4)
 
     def test_repair(self):
-        print('wallet.dat holds a witness of another chain at its best block')
+        print('repair at start')
         self.generate(5)
         self.restart('-rescan')
         self.connect()
@@ -243,7 +243,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(2)
 
     def test_rolled_back_spend(self):
-        print('A spend is rolled back and expires')
+        print('spend rolled back')
         self.restart('-walletbroadcast=0')
         n = self.nodes[0]
         balance = n.z_getbalance(self.z0)
@@ -262,7 +262,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(2, relay=False)
 
     def test_catch_up(self):
-        print('The chain data is 150 blocks older than the wallet; a send while the chain catches up')
+        print('send during catch-up')
         self.restart()
         self.connect()
         self.generate(270)              # the note is below every block that the wallet's locator names
@@ -308,7 +308,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(3)
 
     def test_import_after_removed_blocks(self):
-        print('The witnesses are read from wallet.dat; a key import with no block replaced, then right after 5 blocks are removed')
+        print('key import after a restart')
         for _ in range(9):
             self.pay(self.z0, 1)
             self.shield()
@@ -337,8 +337,23 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.connect()
         self.spend(9)
 
+    def test_import_after_single_payments(self):
+        print('key import after blocks with one payment each')
+        for _ in range(4):              # two commitments a block: every note's witness ends a block with a full subtree
+            self.pay(self.z0, 1)
+            self.generate(1)
+        self.restart()
+        position = os.path.getsize(self.path('debug.log'))
+        self.nodes[0].z_importkey(self.nodes[1].z_exportkey(self.nodes[1].z_getnewaddress('sapling')), 'yes', 0)
+        with open(self.path('debug.log'), 'rb') as log:
+            log.seek(position)
+            assert b"the wallet's chain differs" not in log.read()
+        self.connect()
+        self.generate(1)
+        self.spend(4)
+
     def test_tip_note(self, older):
-        print("wallet.dat holds a witness of another chain for a note in the tip block%s" % (' and for an older note' if older else ''))
+        print('note in the tip block')
         self.new_wallet()
         self.connect()
         self.z0 = self.nodes[0].z_getnewaddress('sapling')
@@ -390,6 +405,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.test_rolled_back_spend()
         self.test_catch_up()
         self.test_import_after_removed_blocks()
+        self.test_import_after_single_payments()
         self.test_tip_note(False)
         self.test_tip_note(True)
 
