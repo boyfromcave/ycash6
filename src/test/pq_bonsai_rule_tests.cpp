@@ -672,11 +672,14 @@ BOOST_AUTO_TEST_CASE(consensus_callers_refuse_scheme_3_first)
 {
     const bool built = pq::BonsaiBuilt();
     const CPQKeyID id(BONSAI, HASH);
-    // What the callers must not rely on.
+    // What the callers must not rely on: on a network with a Bonsai height a node that has the scheme gives the script.
+    SelectParams(CBaseChainParams::REGTEST);
+    UpdateRegtestPQFeatures(500, 0, 0);
     BOOST_CHECK_EQUAL(GetScriptForPQKey(id).empty(), !built);
     BOOST_CHECK_EQUAL(GetScriptForDestination(CTxDestination(id)).empty(), !built);
     if (built) BOOST_CHECK(GetScriptForPQKey(id) == PQPKH(BONSAI));
     BOOST_CHECK(GetScriptForPQKey(CPQKeyID(4, HASH)).empty());
+    // With that network selected, each caller's own test:
 
     // Payee: no way to make one of scheme 3 that a caller then turns into a script.
     yellowback::Payee payee;
@@ -704,6 +707,8 @@ BOOST_AUTO_TEST_CASE(consensus_callers_refuse_scheme_3_first)
     BOOST_CHECK(GetScriptForPQChannel(id, server, 3000000).empty());
     // A YED holder: HolderKey reads the bytes itself and stops at OP_2.
     BOOST_CHECK(!yellowback::HolderKey(PQPKH(BONSAI)));
+    UpdateRegtestPQFeatures(NEVER, 0, 0);
+    SelectParams(CBaseChainParams::MAIN);
 }
 
 // ---- src/fuzzing/PQBonsai: its seeds, each with the verdict of a node that has the scheme, and random inputs ----
