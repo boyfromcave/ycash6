@@ -484,6 +484,14 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             self.settled(4)
             assert_equal(self.seed_lines('own3' if engine else 'own4'), own)
 
+        for marked in ('unused=1', ''):   # its own account, not made yet: accepted, whatever the dump says
+            with open(dump + 'own', 'w') as f:
+                f.write('yugenseed=%s %s\n' % (own[0], marked))
+            n1 = self.restart(engine=None, wipe='wallet')
+            assert_equal(n1.z_importwallet(dump + 'own'), None)
+            self.restart()
+            self.settled(4)
+
         n1 = self.restart(engine=None, wipe='fresh')
         assert 'not imported' in n1.z_importwallet(dump)['warning']
         self.restart()
