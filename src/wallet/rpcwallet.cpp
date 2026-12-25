@@ -2193,7 +2193,8 @@ UniValue addmultisigaddress(const UniValue& params, bool fHelp)
     // Construct using pay-to-script-hash:
     CScript inner = _createmultisig_redeemScript(params);
     CScriptID innerID(inner);
-    pwalletMain->AddCScript(inner);
+    if (!pwalletMain->HaveCScript(innerID) && !pwalletMain->AddCScript(inner))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error adding p2sh redeemScript to wallet");
 
     std::string dummy_account;
     pwalletMain->SetAddressBook(innerID, dummy_account, "send");

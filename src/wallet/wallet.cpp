@@ -165,7 +165,7 @@ SaplingPaymentAddress CWallet::GenerateNewLegacySaplingZKey() {
         throw std::runtime_error(
                 "CWallet::GenerateNewLegacySaplingZKey(): Wallet is missing mnemonic seed metadata.");
     }
-    CHDChain& hdChain = mnemonicHDChain.value();
+    CHDChain hdChain = mnemonicHDChain.value();   // the wallet's own counter moves once the file holds it
 
     // loop until we find an unused address index
     while (true) {
@@ -183,6 +183,7 @@ SaplingPaymentAddress CWallet::GenerateNewLegacySaplingZKey() {
                 throw std::runtime_error(
                         "CWallet::GenerateNewLegacySaplingZKey(): Writing HD chain model failed");
             }
+            mnemonicHDChain = hdChain;
 
             return generated.first;
         }
@@ -199,25 +200,28 @@ std::pair<SaplingPaymentAddress, bool> CWallet::GenerateLegacySaplingZKey(uint32
 
     auto xsk = libzcash::SaplingExtendedSpendingKey::Legacy(seed, BIP44CoinType(), addrIndex);
     auto extfvk = xsk.first.ToXFVK();
-    if (!HaveSaplingSpendingKey(extfvk)) {
+    auto addr = extfvk.DefaultAddress();
+    // A key without its address: the write of the address failed, so it was not handed out.
+    if (!HaveSaplingSpendingKey(extfvk) || !HaveSaplingIncomingViewingKey(addr)) {
         auto ivk = extfvk.ToIncomingViewingKey();
-        CKeyMetadata keyMeta(GetTime());
-        keyMeta.hdKeypath = xsk.second;
-        keyMeta.seedFp = seed.Fingerprint();
-        mapSaplingZKeyMetadata[ivk] = keyMeta;
+        if (!HaveSaplingSpendingKey(extfvk)) {
+            CKeyMetadata keyMeta(GetTime());
+            keyMeta.hdKeypath = xsk.second;
+            keyMeta.seedFp = seed.Fingerprint();
+            mapSaplingZKeyMetadata[ivk] = keyMeta;
 
-        if (!AddSaplingZKey(xsk.first)) {
-            throw std::runtime_error("CWallet::GenerateLegacySaplingZKey(): AddSaplingZKey failed.");
+            if (!AddSaplingZKey(xsk.first)) {
+                throw std::runtime_error("CWallet::GenerateLegacySaplingZKey(): AddSaplingZKey failed.");
+            }
         }
 
-        auto addr = extfvk.DefaultAddress();
         if (!AddSaplingPaymentAddress(ivk, addr)) {
             throw std::runtime_error("CWallet::GenerateLegacySaplingZKey(): AddSaplingPaymentAddress failed.");
         };
 
         return std::make_pair(addr, true) ;
     } else {
-        return std::make_pair(extfvk.DefaultAddress(), false);
+        return std::make_pair(addr, false);
     }
 }
 
@@ -226,35 +230,25 @@ bool CWallet::AddSaplingZKey(const libzcash::SaplingExtendedSpendingKey &sk)
 {
     AssertLockHeld(cs_wallet); // mapSaplingZKeyMetadata
 
-    if (!CCryptoKeyStore::AddSaplingSpendingKey(sk)) {
-        return false;
-    }
-
-    if (!fFileBacked) {
-        return true;
-    }
-
-    if (!IsCrypted()) {
+    if (fFileBacked && !IsCrypted()) {
         auto ivk = sk.expsk.full_viewing_key().in_viewing_key();
-        return CWalletDB(strWalletFile).WriteSaplingZKey(ivk, sk, mapSaplingZKeyMetadata[ivk]);
+        if (!CWalletDB(strWalletFile).WriteSaplingZKey(ivk, sk, mapSaplingZKeyMetadata[ivk])) {
+            return false;
+        }
     }
 
-    return true;
+    return CCryptoKeyStore::AddSaplingSpendingKey(sk);
 }
 
 bool CWallet::AddSaplingFullViewingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk)
 {
     AssertLockHeld(cs_wallet);
 
-    if (!CCryptoKeyStore::AddSaplingFullViewingKey(extfvk)) {
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteSaplingExtendedFullViewingKey(extfvk)) {
         return false;
     }
 
-    if (!fFileBacked) {
-        return true;
-    }
-
-    return CWalletDB(strWalletFile).WriteSaplingExtendedFullViewingKey(extfvk);
+    return CCryptoKeyStore::AddSaplingFullViewingKey(extfvk);
 }
 
 // Add payment address -> incoming viewing key map entry
@@ -264,15 +258,15 @@ bool CWallet::AddSaplingPaymentAddress(
 {
     AssertLockHeld(cs_wallet); // mapSaplingZKeyMetadata
 
-    if (!CCryptoKeyStore::AddSaplingPaymentAddress(ivk, addr)) {
+    if (HaveSaplingIncomingViewingKey(addr)) {
+        return true;   // in the file already; the database refuses a second record
+    }
+
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteSaplingPaymentAddress(addr, ivk)) {
         return false;
     }
 
-    if (!fFileBacked) {
-        return true;
-    }
-
-    return CWalletDB(strWalletFile).WriteSaplingPaymentAddress(addr, ivk);
+    return CCryptoKeyStore::AddSaplingPaymentAddress(ivk, addr);
 }
 
 // Add spending key to keystore
@@ -347,6 +341,8 @@ bool CWallet::AddSproutZKey(const libzcash::SproutSpendingKey &key)
     AssertLockHeld(cs_wallet); // mapSproutZKeyMetadata
     auto addr = key.address();
 
+    if (fFileBacked && !IsCrypted() && !CWalletDB(strWalletFile).WriteZKey(addr, key, mapSproutZKeyMetadata[addr]))
+        return false;
     if (!CCryptoKeyStore::AddSproutSpendingKey(key))
         return false;
 
@@ -354,12 +350,6 @@ bool CWallet::AddSproutZKey(const libzcash::SproutSpendingKey &key)
     if (HaveSproutViewingKey(addr))
         RemoveSproutViewingKey(key.viewing_key());
 
-    if (!fFileBacked)
-        return true;
-
-    if (!IsCrypted()) {
-        return CWalletDB(strWalletFile).WriteZKey(addr, key, mapSproutZKeyMetadata[addr]);
-    }
     return true;
 }
 
@@ -371,7 +361,7 @@ CPubKey CWallet::GenerateNewKey(bool external)
         throw std::runtime_error(
                 "CWallet::GenerateNewKey(): Wallet is missing mnemonic seed metadata.");
     }
-    CHDChain& hdChain = mnemonicHDChain.value();
+    CHDChain hdChain = mnemonicHDChain.value();   // the wallet's own counter moves once the file holds it
 
     transparent::AccountKey accountKey = this->GetLegacyAccountKey();
     std::optional<CPubKey> pubkey = std::nullopt;
@@ -413,6 +403,7 @@ CPubKey CWallet::GenerateNewKey(bool external)
     if (fFileBacked && !CWalletDB(strWalletFile).WriteMnemonicHDChain(hdChain)) {
         throw std::runtime_error("CWallet::GenerateNewKey(): Writing HD chain model failed");
     }
+    mnemonicHDChain = hdChain;
 
     try {
         TopUpLegacyTKeys();   // beta2: the lookahead moves with the counter
@@ -498,24 +489,25 @@ bool CWallet::LegacyTKeyLookaheadShort() const
 bool CWallet::PersistLegacyTKey(const CKeyID& id)
 {
     AssertLockHeld(cs_wallet);
-    if (mapLegacyTKeyHeld.erase(id) == 0)
+    if (!IsHeldLegacyTKey(id))
         return true;   // issued already
-    if (!fFileBacked)
-        return true;
-    CPubKey pubkey;
-    if (!GetPubKey(id, pubkey))
-        return false;
-    if (!IsCrypted()) {
-        CKey secret;
-        if (!GetKey(id, secret))
+    if (fFileBacked) {
+        CPubKey pubkey;
+        if (!GetPubKey(id, pubkey))
             return false;
-        return CWalletDB(strWalletFile).WriteKey(pubkey, secret.GetPrivKey(), mapKeyMetadata[id]);
+        if (!IsCrypted()) {
+            CKey secret;
+            if (!GetKey(id, secret) || !CWalletDB(strWalletFile).WriteKey(pubkey, secret.GetPrivKey(), mapKeyMetadata[id]))
+                return false;
+        } else {
+            // An encrypted wallet writes the encrypted secret it holds: no unlock needed (a rescan of a locked wallet).
+            std::vector<unsigned char> crypted;
+            if (!GetCryptedKey(id, crypted) || !CWalletDB(strWalletFile).WriteCryptedKey(pubkey, crypted, mapKeyMetadata[id]))
+                return false;
+        }
     }
-    // An encrypted wallet writes the encrypted secret it holds: no unlock needed (a rescan of a locked wallet).
-    std::vector<unsigned char> crypted;
-    if (!GetCryptedKey(id, crypted))
-        return false;
-    return CWalletDB(strWalletFile).WriteCryptedKey(pubkey, crypted, mapKeyMetadata[id]);
+    mapLegacyTKeyHeld.erase(id);   // only now: a key the file lacks stays held, and a later call writes it
+    return true;
 }
 
 void CWallet::LoadLegacyTLookahead(const CLegacyTLookahead& record)
@@ -815,8 +807,7 @@ bool CWallet::MarkLegacyTKeyUsed(const CKeyID& id)
         for (const auto& [heldId, pos] : issued) {
             if (!PersistLegacyTKey(heldId)) {
                 LogPrintf("MarkLegacyTKeyUsed: error: cannot write the held key %s\n", KeyIO(Params()).EncodeDestination(heldId));
-                mapLegacyTKeyHeld[heldId] = pos;   // review L-a: still held (in memory), so a later mark writes it
-                keysWritten = false;
+                keysWritten = false;   // review L-a: still held (PersistLegacyTKey), so a later mark writes it
             }
         }
         if (!keysWritten) {
@@ -1022,6 +1013,9 @@ bool CWallet::AddKeyPubKey(
         const CPubKey &pubkey)
 {
     AssertLockHeld(cs_wallet); // mapKeyMetadata
+    if (fFileBacked && !IsCrypted() && !IsHeldLegacyTKey(pubkey.GetID()) &&   // beta2: a held lookahead key stays in memory
+        !CWalletDB(strWalletFile).WriteKey(pubkey, secret.GetPrivKey(), mapKeyMetadata[pubkey.GetID()]))
+        return false;
     if (!CCryptoKeyStore::AddKeyPubKey(secret, pubkey))
         return false;
 
@@ -1034,40 +1028,21 @@ bool CWallet::AddKeyPubKey(
     if (HaveWatchOnly(script))
         RemoveWatchOnly(script);
 
-    if (!fFileBacked || IsHeldLegacyTKey(pubkey.GetID()))   // beta2: a held lookahead key stays in memory
-        return true;
-
-    if (!IsCrypted()) {
-        return CWalletDB(strWalletFile).WriteKey(pubkey,
-                                                 secret.GetPrivKey(),
-                                                 mapKeyMetadata[pubkey.GetID()]);
-    }
-
     return true;
 }
 
 bool CWallet::AddCryptedKey(const CPubKey &vchPubKey,
                             const vector<unsigned char> &vchCryptedSecret)
 {
-
-    if (!CCryptoKeyStore::AddCryptedKey(vchPubKey, vchCryptedSecret))
-        return false;
-    if (!fFileBacked)
-        return true;
-    {
+    if (fFileBacked) {
         LOCK(cs_wallet);
-        if (IsHeldLegacyTKey(vchPubKey.GetID()))   // beta2: a held lookahead key stays in memory (also through EncryptWallet)
-            return true;
-        if (pwalletdbEncryption)
-            return pwalletdbEncryption->WriteCryptedKey(vchPubKey,
-                                                        vchCryptedSecret,
-                                                        mapKeyMetadata[vchPubKey.GetID()]);
-        else
-            return CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey,
-                                                            vchCryptedSecret,
-                                                            mapKeyMetadata[vchPubKey.GetID()]);
+        const CKeyMetadata& meta = mapKeyMetadata[vchPubKey.GetID()];
+        if (!IsHeldLegacyTKey(vchPubKey.GetID()) &&   // beta2: a held lookahead key stays in memory (also through EncryptWallet)
+            !(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedKey(vchPubKey, vchCryptedSecret, meta)
+                                  : CWalletDB(strWalletFile).WriteCryptedKey(vchPubKey, vchCryptedSecret, meta)))
+            return false;
     }
-    return false;
+    return CCryptoKeyStore::AddCryptedKey(vchPubKey, vchCryptedSecret);
 }
 
 
@@ -1076,47 +1051,26 @@ bool CWallet::AddCryptedSproutSpendingKey(
     const libzcash::ReceivingKey &rk,
     const std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (!CCryptoKeyStore::AddCryptedSproutSpendingKey(address, rk, vchCryptedSecret))
-        return false;
-    if (!fFileBacked)
-        return true;
-    {
+    if (fFileBacked) {
         LOCK(cs_wallet);
-        if (pwalletdbEncryption) {
-            return pwalletdbEncryption->WriteCryptedZKey(address,
-                                                         rk,
-                                                         vchCryptedSecret,
-                                                         mapSproutZKeyMetadata[address]);
-        } else {
-            return CWalletDB(strWalletFile).WriteCryptedZKey(address,
-                                                             rk,
-                                                             vchCryptedSecret,
-                                                             mapSproutZKeyMetadata[address]);
-        }
+        if (!(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedZKey(address, rk, vchCryptedSecret, mapSproutZKeyMetadata[address])
+                                  : CWalletDB(strWalletFile).WriteCryptedZKey(address, rk, vchCryptedSecret, mapSproutZKeyMetadata[address])))
+            return false;
     }
-    return false;
+    return CCryptoKeyStore::AddCryptedSproutSpendingKey(address, rk, vchCryptedSecret);
 }
 
 bool CWallet::AddCryptedSaplingSpendingKey(const libzcash::SaplingExtendedFullViewingKey &extfvk,
                                            const std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (!CCryptoKeyStore::AddCryptedSaplingSpendingKey(extfvk, vchCryptedSecret))
-        return false;
-    if (!fFileBacked)
-        return true;
-    {
+    if (fFileBacked) {
         LOCK(cs_wallet);
-        if (pwalletdbEncryption) {
-            return pwalletdbEncryption->WriteCryptedSaplingZKey(extfvk,
-                                                         vchCryptedSecret,
-                                                         mapSaplingZKeyMetadata[extfvk.ToIncomingViewingKey()]);
-        } else {
-            return CWalletDB(strWalletFile).WriteCryptedSaplingZKey(extfvk,
-                                                         vchCryptedSecret,
-                                                         mapSaplingZKeyMetadata[extfvk.ToIncomingViewingKey()]);
-        }
+        const CKeyMetadata& meta = mapSaplingZKeyMetadata[extfvk.ToIncomingViewingKey()];
+        if (!(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedSaplingZKey(extfvk, vchCryptedSecret, meta)
+                                  : CWalletDB(strWalletFile).WriteCryptedSaplingZKey(extfvk, vchCryptedSecret, meta)))
+            return false;
     }
-    return false;
+    return CCryptoKeyStore::AddCryptedSaplingSpendingKey(extfvk, vchCryptedSecret);
 }
 
 // ---- post-quantum keys (quantum plan §4.6) ----
@@ -1141,17 +1095,21 @@ bool CWallet::GetNewPQKey(uint8_t scheme, CPQKeyID& idOut)
     // 6.20.0 (review B I-2): the next index is the next one *issued* (or seen in use, MarkPQKeyUsed), not the
     // next one held: the wallet holds PQ_KEY_LOOKAHEAD keys beyond it (TopUpPQKeys), and hands those out in
     // order (ycash-dd c308ea44c has the same lookahead).
-    SeedPQIssued(scheme);
+    static const char* const NOT_STORED = "CWallet::GetNewPQKey(): writing the new post-quantum key to the wallet file failed";
+    if (!SeedPQIssued(scheme)) {
+        if (IsLocked()) return false;
+        throw std::runtime_error(NOT_STORED);
+    }
     const uint32_t index = PQIssued(scheme);
     if (index >= CPQKey::PQ_INDEX_NONE - 1)   // index + 1 must stay a real index
         return false;
     CPQKey key;
     if (!key.Set(scheme, DerivePQSeed(raw.data(), raw.size(), scheme, index), index))
         return false;
-    if (!HavePQKey(key.GetID()) && !AddPQKeyWithTime(key, GetTime()))
-        return false;
-    if (!SetPQIssued(scheme, index + 1))
-        return false;
+    if ((!HavePQKey(key.GetID()) && !AddPQKeyWithTime(key, GetTime())) || !SetPQIssued(scheme, index + 1)) {
+        if (IsLocked()) return false;
+        throw std::runtime_error(NOT_STORED);   // the next call issues this index
+    }
     TopUpPQKeys(scheme);
     idOut = key.GetID();
     return true;
@@ -1169,11 +1127,13 @@ bool CWallet::IsOwnPQKey(const CPQKey& key) const
     return key.Seed() == DerivePQSeed(raw.data(), raw.size(), key.Scheme(), key.Index());
 }
 
-void CWallet::SeedPQIssued(uint8_t scheme)
+bool CWallet::SeedPQIssued(uint8_t scheme)
 {
     AssertLockHeld(cs_wallet);
-    if (mapPQIssued.count(scheme) || IsLocked())
-        return;
+    if (mapPQIssued.count(scheme))
+        return true;
+    if (IsLocked())
+        return false;
     // A wallet without the "pqissued" record predates the lookahead: continue one past the highest index of a
     // key of this wallet's own seed it holds (never reissue index 0; ignore an imported key's foreign index).
     // Quantum review F-1 (ycash-dd 90f175ca1); before it 6.20.0 started such a wallet at 0.
@@ -1185,8 +1145,8 @@ void CWallet::SeedPQIssued(uint8_t scheme)
         if (key.Index() + 1 > next) next = key.Index() + 1;
     }
     if (IsLocked())
-        return;   // locked during the loop: the next unlock writes the record
-    SetPQIssued(scheme, next);
+        return false;   // locked during the loop: the next unlock writes the record
+    return SetPQIssued(scheme, next);
 }
 
 uint32_t CWallet::PQIssued(uint8_t scheme) const
@@ -1205,10 +1165,10 @@ uint32_t CWallet::PQIssued(uint8_t scheme) const
 bool CWallet::SetPQIssued(uint8_t scheme, uint32_t next)
 {
     AssertLockHeld(cs_wallet);
+    if (fFileBacked && !CWalletDB(strWalletFile).WritePQIssued(scheme, next))
+        return false;
     mapPQIssued[scheme] = next;
-    if (!fFileBacked)
-        return true;
-    return CWalletDB(strWalletFile).WritePQIssued(scheme, next);
+    return true;
 }
 
 bool CWallet::LoadPQIssued(uint8_t scheme, uint32_t next)
@@ -1237,7 +1197,10 @@ void CWallet::TopUpPQKeys(std::optional<uint8_t> only)
     for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
         if (only.has_value() && only.value() != scheme)
             continue;
-        SeedPQIssued(scheme);                                        // the record the lookahead starts from
+        if (!SeedPQIssued(scheme)) {   // no lookahead without the record: its keys would later count as issued
+            LogPrintf("TopUpPQKeys: cannot write the issued index of post-quantum scheme %d\n", (int)scheme);
+            return;
+        }
         const uint32_t issued = PQIssued(scheme);
         const uint32_t end = issued > CPQKey::PQ_INDEX_NONE - PQ_KEY_LOOKAHEAD ? CPQKey::PQ_INDEX_NONE : issued + PQ_KEY_LOOKAHEAD;
         for (uint32_t index = issued; index < end; index++) {
@@ -1245,7 +1208,7 @@ void CWallet::TopUpPQKeys(std::optional<uint8_t> only)
                 continue;
             CPQKey key;
             if (!key.Set(scheme, DerivePQSeed(raw.data(), raw.size(), scheme, index), index) || !AddPQKeyWithTime(key, GetTime())) {
-                LogPrintf("TopUpPQKeys: cannot derive post-quantum key %d:%u\n", (int)scheme, index);
+                LogPrintf("TopUpPQKeys: cannot derive or store post-quantum key %d:%u\n", (int)scheme, index);
                 return;
             }
             nKeyLookaheadGrowth++;   // beta2: ScanForWalletTransactions re-checks earlier blocks for the new key
@@ -1291,8 +1254,11 @@ void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
         if ((!GetPQKey(id, key) || !IsOwnPQKey(key)) && !IsLocked())
             return;
     }
-    if (!SetPQIssued(id.scheme, index + 1))
-        return;
+    if (!SetPQIssued(id.scheme, index + 1)) {
+        // The key is paid: never issue it again, also when the file did not take the index (the load marks it again).
+        LogPrintf("MarkPQKeyUsed: error: writing the issued index of post-quantum scheme %d failed\n", (int)id.scheme);
+        mapPQIssued[id.scheme] = index + 1;
+    }
     TopUpPQKeys(id.scheme);   // a locked wallet tops up at walletpassphrase
 }
 
@@ -1356,39 +1322,40 @@ bool CWallet::AddPQKeyWithTime(const CPQKey& key, int64_t nCreateTime)
     if (!key.IsValid())
         return false;
     mapPQKeyCreateTime[key.GetID()] = nCreateTime;
-    if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
-        nTimeFirstKey = nCreateTime;
+    if (fFileBacked && !IsCrypted()) {
+        CPQKeyRecord rec;
+        rec.index = key.Index();
+        rec.pk = key.PubKey();
+        rec.secret = key.Seed();
+        rec.nCreateTime = nCreateTime;
+        if (!CWalletDB(strWalletFile).WritePQKey(key.GetID(), rec))
+            return false;
+    }
     if (!CCryptoKeyStore::AddPQKey(key))     // encrypted: calls AddCryptedPQKey, which writes "cpqkey"
         return false;
+    if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
+        nTimeFirstKey = nCreateTime;
     // Beta2 (review L-6 / LOW-3): an output already in the wallet may pay this key (a lookahead top-up adds keys a
     // transaction in the wallet already paid); its cached credit was computed without it.
     MarkDirty();
     NotePQIndex(mapPQNextIndex, key.Scheme(), key.Index());
-    if (!fFileBacked || IsCrypted())
-        return true;
-    CPQKeyRecord rec;
-    rec.index = key.Index();
-    rec.pk = key.PubKey();
-    rec.secret = key.Seed();
-    rec.nCreateTime = nCreateTime;
-    return CWalletDB(strWalletFile).WritePQKey(key.GetID(), rec);
+    return true;
 }
 
 bool CWallet::AddCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& crypted)
 {
-    if (!CCryptoKeyStore::AddCryptedPQKey(id, crypted))
-        return false;
-    if (!fFileBacked)
-        return true;
-    LOCK(cs_wallet);
-    CPQKeyRecord rec;
-    rec.index = crypted.index;
-    rec.pk = crypted.pk;
-    rec.secret.assign(crypted.cryptedSeed.begin(), crypted.cryptedSeed.end());
-    rec.nCreateTime = mapPQKeyCreateTime.count(id) ? mapPQKeyCreateTime[id] : 0;
-    if (pwalletdbEncryption)
-        return pwalletdbEncryption->WriteCryptedPQKey(id, rec);
-    return CWalletDB(strWalletFile).WriteCryptedPQKey(id, rec);
+    if (fFileBacked) {
+        LOCK(cs_wallet);
+        CPQKeyRecord rec;
+        rec.index = crypted.index;
+        rec.pk = crypted.pk;
+        rec.secret.assign(crypted.cryptedSeed.begin(), crypted.cryptedSeed.end());
+        rec.nCreateTime = mapPQKeyCreateTime.count(id) ? mapPQKeyCreateTime[id] : 0;
+        if (!(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedPQKey(id, rec)
+                                  : CWalletDB(strWalletFile).WriteCryptedPQKey(id, rec)))
+            return false;
+    }
+    return CCryptoKeyStore::AddCryptedPQKey(id, crypted);
 }
 
 bool CWallet::LoadPQKey(const CPQKey& key, int64_t nCreateTime)
@@ -2307,14 +2274,14 @@ bool CWallet::LoadZKey(const libzcash::SproutSpendingKey &key)
 
 bool CWallet::AddSproutViewingKey(const libzcash::SproutViewingKey &vk)
 {
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteSproutViewingKey(vk)) {
+        return false;
+    }
     if (!CCryptoKeyStore::AddSproutViewingKey(vk)) {
         return false;
     }
     nTimeFirstKey = 1; // No birthday information for viewing keys.
-    if (!fFileBacked) {
-        return true;
-    }
-    return CWalletDB(strWalletFile).WriteSproutViewingKey(vk);
+    return true;
 }
 
 bool CWallet::RemoveSproutViewingKey(const libzcash::SproutViewingKey &vk)
@@ -2339,11 +2306,10 @@ bool CWallet::LoadSproutViewingKey(const libzcash::SproutViewingKey &vk)
 
 bool CWallet::AddCScript(const CScript& redeemScript)
 {
-    if (!CCryptoKeyStore::AddCScript(redeemScript))
+    if (redeemScript.size() <= MAX_SCRIPT_ELEMENT_SIZE &&   // the keystore refuses a longer one
+        fFileBacked && !CWalletDB(strWalletFile).WriteCScript(Hash160(redeemScript), redeemScript))
         return false;
-    if (!fFileBacked)
-        return true;
-    return CWalletDB(strWalletFile).WriteCScript(Hash160(redeemScript), redeemScript);
+    return CCryptoKeyStore::AddCScript(redeemScript);
 }
 
 bool CWallet::LoadCScript(const CScript& redeemScript)
@@ -2365,13 +2331,13 @@ bool CWallet::LoadCScript(const CScript& redeemScript)
 
 bool CWallet::AddWatchOnly(const CScript &dest)
 {
+    if (fFileBacked && !CWalletDB(strWalletFile).WriteWatchOnly(dest))
+        return false;
     if (!CCryptoKeyStore::AddWatchOnly(dest))
         return false;
     nTimeFirstKey = 1; // No birthday information for watch-only keys.
     NotifyWatchonlyChanged(true);
-    if (!fFileBacked)
-        return true;
-    return CWalletDB(strWalletFile).WriteWatchOnly(dest);
+    return true;
 }
 
 bool CWallet::RemoveWatchOnly(const CScript &dest)
@@ -5069,12 +5035,13 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         {
             assert(!pwalletdbEncryption);
             pwalletdbEncryption = new CWalletDB(strWalletFile);
-            if (!pwalletdbEncryption->TxnBegin()) {
-                delete pwalletdbEncryption;
+            if (!pwalletdbEncryption->TxnBegin() || !pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey)) {
+                // Nothing is encrypted yet, and without this record no key could be read again.
+                delete pwalletdbEncryption;   // aborts the transaction
                 pwalletdbEncryption = NULL;
+                mapMasterKeys.erase(nMasterKeyMaxID--);
                 return false;
             }
-            pwalletdbEncryption->WriteMasterKey(nMasterKeyMaxID, kMasterKey);
         }
 
         if (!EncryptKeys(vMasterKey))
@@ -6396,42 +6363,31 @@ void CWallet::GenerateNewSeed(Language language)
 
 bool CWallet::SetMnemonicSeed(const MnemonicSeed& seed)
 {
-    if (!CCryptoKeyStore::SetMnemonicSeed(seed)) {
-        return false;
+    LOCK(cs_wallet);
+    if (HaveMnemonicSeed()) {
+        return false;   // as the keystore: a seed is never replaced
     }
-
-    if (!fFileBacked) {
-        return true;
-    }
-
-    {
-        LOCK(cs_wallet);
+    if (fFileBacked) {
         CWalletDB(strWalletFile).WriteNetworkInfo(networkIdString);
-        if (!IsCrypted()) {
-            return CWalletDB(strWalletFile).WriteMnemonicSeed(seed);
+        if (!IsCrypted() && !CWalletDB(strWalletFile).WriteMnemonicSeed(seed)) {
+            return false;
         }
     }
-    return true;
+    return CCryptoKeyStore::SetMnemonicSeed(seed);
 }
 
 bool CWallet::SetCryptedMnemonicSeed(const uint256& seedFp, const std::vector<unsigned char> &vchCryptedSecret)
 {
-    if (!CCryptoKeyStore::SetCryptedMnemonicSeed(seedFp, vchCryptedSecret)) {
-        return false;
+    if (!IsCrypted() || HaveMnemonicSeed()) {
+        return false;   // as the keystore: a seed is never replaced
     }
-
-    if (!fFileBacked) {
-        return true;
-    }
-
-    {
+    if (fFileBacked) {
         LOCK(cs_wallet);
-        if (pwalletdbEncryption)
-            return pwalletdbEncryption->WriteCryptedMnemonicSeed(seedFp, vchCryptedSecret);
-        else
-            return CWalletDB(strWalletFile).WriteCryptedMnemonicSeed(seedFp, vchCryptedSecret);
+        if (!(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedMnemonicSeed(seedFp, vchCryptedSecret)
+                                  : CWalletDB(strWalletFile).WriteCryptedMnemonicSeed(seedFp, vchCryptedSecret)))
+            return false;
     }
-    return false;
+    return CCryptoKeyStore::SetCryptedMnemonicSeed(seedFp, vchCryptedSecret);
 }
 
 bool CWallet::VerifyMnemonicSeed(const SecureString& mnemonic) {
@@ -6505,9 +6461,10 @@ uint32_t CWallet::BIP44CoinType() const {
 bool CWallet::SetYugenSeed(const CKeyingMaterial& seed)
 {
     LOCK(cs_wallet);   // before cs_KeyStore: the background thread comes here without a lock
+    if (HaveYugenSeed()) return false;   // as the keystore: a seed is never replaced
+    if (fFileBacked && !IsCrypted() && !CWalletDB(strWalletFile).WriteYugenSeed(YugenSeedFingerprint(seed), seed)) return false;
     if (!CCryptoKeyStore::SetYugenSeed(seed)) return false;
-    if (!fFileBacked) return true;
-    if (!IsCrypted()) return CWalletDB(strWalletFile).WriteYugenSeed(YugenSeedFingerprint(seed), seed);
+    fYugenSeedUnconfirmed = true;
     return true;
 }
 
@@ -6565,16 +6522,19 @@ bool CWallet::YugenSeedDurable()
                 same = plain == held.value();
         }
     }
+    if (same) fYugenSeedUnconfirmed = false;
     return same;
 }
 
 bool CWallet::SetCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret)
 {
-    if (!CCryptoKeyStore::SetCryptedYugenSeed(seedFp, vchCryptedSecret)) return false;
-    if (!fFileBacked) return true;
-    LOCK(cs_wallet);
-    if (pwalletdbEncryption) return pwalletdbEncryption->WriteCryptedYugenSeed(seedFp, vchCryptedSecret);
-    return CWalletDB(strWalletFile).WriteCryptedYugenSeed(seedFp, vchCryptedSecret);
+    if (!IsCrypted() || HaveYugenSeed()) return false;   // as the keystore: a seed is never replaced
+    if (fFileBacked) {
+        LOCK(cs_wallet);
+        if (!(pwalletdbEncryption ? pwalletdbEncryption->WriteCryptedYugenSeed(seedFp, vchCryptedSecret)
+                                  : CWalletDB(strWalletFile).WriteCryptedYugenSeed(seedFp, vchCryptedSecret))) return false;
+    }
+    return CCryptoKeyStore::SetCryptedYugenSeed(seedFp, vchCryptedSecret);
 }
 
 bool CWallet::LoadYugenSeed(const CKeyingMaterial& seed)
@@ -9162,7 +9122,7 @@ void CWallet::GetAddressForMining(std::optional<MinerAddress> &minerAddress)
     // addresses only, the wallet mines to a post-quantum address of its own. One key per scheme, made once and
     // kept in the address book under the purpose "mining" (as FreshPQHolder files a holder), so it is the same
     // address after a restart: FN-DSA-512 where Falcon is active at that height, else SLH-DSA-SHA2-128s. Below
-    // step 2 nothing changes. A wallet that cannot make the key (locked, no seed) falls through to its P2PKH
+    // step 2 nothing changes. A wallet that cannot make the key (locked, no seed, a failed write) falls through to its P2PKH
     // address, and CreateNewBlock refuses the template by name (PQCoinbaseMinerAddressRefusal).
     {
         LOCK2(cs_main, cs_wallet);
@@ -9180,7 +9140,13 @@ void CWallet::GetAddressForMining(std::optional<MinerAddress> &minerAddress)
             }
             if (!mining.has_value()) {
                 CPQKeyID fresh;
-                if (GetNewPQKey(scheme, fresh) && (SetAddressBook(fresh, "", "mining") || !fFileBacked)) {
+                bool made = false;
+                try {
+                    made = GetNewPQKey(scheme, fresh);
+                } catch (const std::runtime_error& e) {   // the miner's thread asks without a handler
+                    LogPrintf("Mining: %s\n", e.what());
+                }
+                if (made && (SetAddressBook(fresh, "", "mining") || !fFileBacked)) {
                     mining = fresh;
                     LogPrintf("Mining: from height %d a coinbase pays post-quantum addresses only and no -mineraddress is set; "
                               "this wallet now mines to its new post-quantum address %s\n",
@@ -10603,12 +10569,11 @@ KeyAddResult AddViewingKeyToWallet::operator()(const libzcash::SproutViewingKey 
 KeyAddResult AddViewingKeyToWallet::operator()(const libzcash::SaplingExtendedFullViewingKey &extfvk) const {
     if (m_wallet->HaveSaplingSpendingKey(extfvk)) {
         return SpendingKeyExists;
-    } else if (m_wallet->HaveSaplingFullViewingKey(extfvk.ToIncomingViewingKey())) {
-        return KeyAlreadyExists;
-    } else if (
-            m_wallet->AddSaplingFullViewingKey(extfvk) &&
+    }
+    const bool exists = m_wallet->HaveSaplingFullViewingKey(extfvk.ToIncomingViewingKey());
+    if ((exists || m_wallet->AddSaplingFullViewingKey(extfvk)) &&   // an existing key may lack its address (a failed write)
             (!addDefaultAddress || m_wallet->AddSaplingPaymentAddress(extfvk.ToIncomingViewingKey(), extfvk.DefaultAddress()))) {
-        return KeyAdded;
+        return exists ? KeyAlreadyExists : KeyAdded;
     } else {
         return KeyNotAdded;
     }
@@ -10644,7 +10609,8 @@ KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::SaplingExtendedS
     }
     // Don't throw error in case a key is already there
     if (m_wallet->HaveSaplingSpendingKey(extfvk)) {
-        return KeyAlreadyExists;
+        // it may lack its address (a failed write)
+        return !addDefaultAddress || m_wallet->AddSaplingPaymentAddress(ivk, addr) ? KeyAlreadyExists : KeyNotAdded;
     } else {
         if (!(
             m_wallet->AddSaplingZKey(sk) &&

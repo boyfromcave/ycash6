@@ -2028,6 +2028,10 @@ public:
 
     /**
      * keystore implementation
+     * Every key, viewing key, seed, script and address below is written to the wallet file first and enters the
+     * keystore only when that succeeded: what the wallet holds, and so can hand out, is in the file (or, for the
+     * keys of the transparent lookahead, derived again from the stored seed). A failed write is an error to the
+     * caller and leaves the keystore and the counters as they were; the call can be repeated.
      * Generate a new key
      */
     CPubKey GenerateNewKey(bool external);
@@ -2082,7 +2086,8 @@ public:
     //! True when key was derived from this wallet's seed at its stored index (DerivePQSeed; quantum review F-1).
     bool IsOwnPQKey(const CPQKey& key) const;
     //! Writes the "pqissued" record a wallet without one starts from: one past its highest own-seed index.
-    void SeedPQIssued(uint8_t scheme);
+    //! False when there is no record afterwards (locked, or the write failed).
+    bool SeedPQIssued(uint8_t scheme);
     /**
      * Beta2 (seed-only restore of ECC coins): the legacy transparent HD lookahead, the counterpart of the PQ one.
      * Beside the keys it has issued (GenerateNewKey: getnewaddress, the keypool, Yellowback's fresh keys), the
@@ -2779,6 +2784,8 @@ public:
     bool YugenSeedDurable();
     //! Erases the Yugen seed record. Only for a never-used account that the recovery phrase gives back.
     bool DropYugenSeed();
+    //! A seed was set in this run and YugenSeedDurable has not confirmed it yet: do not use it.
+    bool fYugenSeedUnconfirmed = false;
     bool SetCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret);
     bool LoadYugenSeed(const CKeyingMaterial& seed);
     bool LoadCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& seed);
