@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1582,8 +1583,8 @@ protected:
             const Consensus::Params& consensus,
             const CBlockIndex* pindex
             );
-    /** The highest block that a cached note witness may belong to: above it no cache needs a check. */
-    int nWitnessTop = -1;
+    /** No cached note witness is above this height. Known after the first block that is connected. */
+    int nWitnessTop = std::numeric_limits<int>::max();
     /**
      * Drop the cached witnesses above pindex, and all of a note whose witness
      * at pindex is not that of the active chain. A cache that starts above

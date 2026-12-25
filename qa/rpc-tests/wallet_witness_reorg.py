@@ -154,8 +154,8 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
             self.generate(2)
             self.spend(4)
 
-    def test_import(self):
-        print('A key import writes the witnesses 120 blocks above the best block of the wallet; the last block is replaced')
+    def test_import(self, *extra):
+        print('A key import writes the witnesses 120 blocks above the best block of the wallet; the last block is replaced, then a start with %s' % list(extra))
         self.generate(140)
         self.restart('-rescan')
         self.connect()
@@ -167,7 +167,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         sync_blocks(self.nodes[:1])
         self.nodes[0].z_importkey(self.nodes[1].z_exportkey(self.z1), 'yes', 0)
         self.replace(1)
-        self.restart()
+        self.restart(*extra)
         self.connect()
         self.spend(2)
 
@@ -270,6 +270,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.test_new_wallet()
         self.test_written_at_replaced_block()
         self.test_import()
+        self.test_import('-reindex-chainstate')
         self.test_deep()
         for count, replaced in ((20, 0), (20, 20), (150, 0), (150, 1)):
             self.test_ahead(count, replaced)

@@ -4622,10 +4622,11 @@ static void IncrementNoteWitnesses(std::map<OutPoint, NoteData>& noteDataMap,
 
 
 template<typename NoteDataMap, typename Tree>
-static void DropWitnessesOffChain(NoteDataMap& noteDataMap, int indexHeight, const std::vector<uint256>& noteCommitments, const Tree& tree, std::optional<uint256>& root, int& nRewound, int& nDropped)
+static void DropWitnessesOffChain(NoteDataMap& noteDataMap, int indexHeight, const std::vector<uint256>& noteCommitments, const Tree& tree, std::optional<uint256>& root, int& nTop, int& nRewound, int& nDropped)
 {
     for (auto& item : noteDataMap) {
         auto& nd = item.second;
+        nTop = std::max(nTop, nd.witnessHeight);
         const int64_t nAbove = (int64_t) nd.witnessHeight - indexHeight;
         if (nAbove < 0 || nAbove >= (int64_t) nd.witnesses.size()) continue;
         const auto cached = std::next(nd.witnesses.begin(), nAbove);
@@ -4685,9 +4686,10 @@ void CWallet::IncrementNoteWitnesses(
         }
         std::optional<uint256> sproutRoot, saplingRoot;
         int nRewound = 0, nDropped = 0;
+        nWitnessTop = -1;
         for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
-            ::DropWitnessesOffChain(wtxItem.second.mapSproutNoteData, chainHeight, sprout, frontiers.sprout, sproutRoot, nRewound, nDropped);
-            ::DropWitnessesOffChain(wtxItem.second.mapSaplingNoteData, chainHeight, sapling, frontiers.sapling, saplingRoot, nRewound, nDropped);
+            ::DropWitnessesOffChain(wtxItem.second.mapSproutNoteData, chainHeight, sprout, frontiers.sprout, sproutRoot, nWitnessTop, nRewound, nDropped);
+            ::DropWitnessesOffChain(wtxItem.second.mapSaplingNoteData, chainHeight, sapling, frontiers.sapling, saplingRoot, nWitnessTop, nRewound, nDropped);
         }
         if (nRewound + nDropped > 0) {
             LogPrintf("Note witnesses: the wallet's chain differs from the active one at height %d: %d notes rewound to the block "
@@ -5000,8 +5002,6 @@ CBlockIndex* CWallet::CheckNoteWitnesses(const CBlockIndex* pindex)
         fMissing |= ::CheckNoteWitnesses(wtx.mapSaplingNoteData, pindex->nHeight, saplingRoot, fMined,
             [&](const std::optional<uint256>& nullifier) { return isSpentIn(mapTxSaplingNullifiers, nullifier); }, check);
         if (fMissing && (!pindexFirst || pindexMined->nHeight < pindexFirst->nHeight)) pindexFirst = pindexMined;
-        for (const auto& item : wtx.mapSproutNoteData) nWitnessTop = std::max(nWitnessTop, item.second.witnessHeight);
-        for (const auto& item : wtx.mapSaplingNoteData) nWitnessTop = std::max(nWitnessTop, item.second.witnessHeight);
     }
     if (check.nRewound + check.nDropped + check.nKept > 0) {
         LogPrintf("Note witnesses: %d notes rewound to height %d (up to %d blocks), %d dropped, %d kept above it until the chain reaches them\n",

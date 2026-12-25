@@ -1834,7 +1834,7 @@ TEST(WalletTests, CheckNoteWitnesses) {
     chain.Sprout(40).witnesses.front().append(GetRandHash());
     EXPECT_EQ(&chain.indices[40], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
     EXPECT_TRUE(chain.Sprout(40).witnesses.empty());
-    chain.Sapling(30).witnesses.front().append(uint256S("01"));
+    chain.Sapling(30).witnesses.front().append(uint256S("02"));   // 1 is the empty leaf
     EXPECT_EQ(&chain.indices[30], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
     EXPECT_TRUE(chain.Sapling(30).witnesses.empty());
     EXPECT_EQ(-1, chain.Sapling(30).witnessHeight);
