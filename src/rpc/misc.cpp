@@ -377,6 +377,17 @@ UniValue z_validateaddress(const UniValue& params, bool fHelp)
             ret.pushKV("pqkeyhash", HexStr(id->hash.begin(), id->hash.end()));
             return ret;
         }
+        // A Falcon multisig address, with validateaddress's fields.
+        if (const CPQMultisigID* id = std::get_if<CPQMultisigID>(&dest)) {
+            ret.pushKV("isvalid", true);
+            ret.pushKV("address", strAddress);
+            ret.pushKV("address_type", "pqmultisig");
+            if (fEnableAddrTypeField) ret.pushKV("type", "pqmultisig");   // deprecated, as for the other types
+            if (pwalletMain) ret.pushKV("ismine", (IsMine(*pwalletMain, dest) & ISMINE_SPENDABLE) ? true : false);
+            ret.pushKV("pqscheme", (int)id->scheme);
+            ret.pushKV("pqmultisig", find_value(std::visit(DescribeAddressVisitor(), dest), "pqmultisig"));
+            return ret;
+        }
     }
 #endif
     ret.pushKV("isvalid", isValid);
