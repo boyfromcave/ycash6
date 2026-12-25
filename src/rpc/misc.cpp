@@ -172,6 +172,19 @@ public:
         obj.pushKV("pqkeyhash", HexStr(id.hash.begin(), id.hash.end()));   // the 32 bytes as pushed in TX_PQPKH
         return obj;
     }
+
+    // doc/yellowback-rpc.md. k and n are null here: the address shows only the hash, a wallet that holds the policy fills them.
+    UniValue operator()(const CPQMultisigID &id) const {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("isscript", false);
+        obj.pushKV("pqscheme", (int)id.scheme);
+        UniValue ms(UniValue::VOBJ);
+        ms.pushKV("policyhash", HexStr(id.hash.begin(), id.hash.end()));
+        ms.pushKV("k", NullUniValue);
+        ms.pushKV("n", NullUniValue);
+        obj.pushKV("pqmultisig", ms);
+        return obj;
+    }
 };
 #endif
 

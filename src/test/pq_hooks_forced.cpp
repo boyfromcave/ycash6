@@ -24,6 +24,7 @@ PQShareRole precheckRole = PQShareRole::NONE;
 unsigned int precheckFlags = 0;
 int multisigCalls = 0;
 ScriptError multisigError = SCRIPT_ERR_OK;
+bool multisigFormsBuilt = true;
 size_t multisigStack = 0;
 CScript multisigScript;
 unsigned int multisigFlags = 0;
@@ -47,6 +48,8 @@ std::optional<PQSharedData> ComputePQShared(const CTransaction& tx, const std::v
     d.hashSpentCoins = SerializeHash(spent);
     return d;
 }
+
+bool PQMultisigFormsBuilt() { return forced::multisigFormsBuilt; }
 
 PQPrecheck PQSharedPrecheck(const CScript& scriptSig, const CScript&, unsigned int flags, PQShareRole role, ScriptError* serror)
 {

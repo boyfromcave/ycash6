@@ -15,6 +15,7 @@
 namespace forced {
 
 extern bool sharedBuilt, multisigBuilt, bonsaiBuilt;   // the answers of the three Built functions
+extern bool multisigFormsBuilt;                         // PQMultisigFormsBuilt's answer
 /** Of a transaction with this lock time ComputePQShared makes a group: the first input LEADER, the others MEMBER. */
 static const uint32_t GROUP_LOCKTIME = 91;
 

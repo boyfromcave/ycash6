@@ -14,7 +14,9 @@
 #include <rust/address.h>
 
 #include "chainparams.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
+#include "script/pqmultisig.h"
 
 #include <assert.h>
 #include <string.h>
@@ -41,6 +43,51 @@ const PQAddressVersions& PlainPQAddressVersions(const std::string& networkID)
     if (networkID == "regtest") return regtest;
     return none;
 }
+
+std::vector<unsigned char> PQBonsaiAddressVersion(const std::string& networkID)
+{
+    if (networkID == "main") return {0x4D, 0xDC, 0x8C};
+    if (networkID == "test") return {0x4F, 0x64, 0xA1};
+    if (networkID == "regtest") return {0x4C, 0x54, 0x77};
+    return {};
+}
+
+std::vector<unsigned char> PQMultisigAddressVersion(const std::string& networkID)
+{
+    if (networkID == "main") return {0x4D, 0xDD, 0x99};
+    if (networkID == "test") return {0x4F, 0x65, 0xAE};
+    if (networkID == "regtest") return {0x4C, 0x55, 0x84};
+    return {};
+}
+
+namespace {
+/** The version of Bonsai addresses on `chain`, or empty: this node has no Bonsai, or the network no Bonsai height. */
+std::vector<unsigned char> BonsaiVersionIfBuilt(const CChainParams& chain)
+{
+    if (!pq::BonsaiBuilt() || chain.GetConsensus().pqBonsaiHeight == Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT) return {};
+    return PQBonsaiAddressVersion(chain.NetworkIDString());
+}
+
+std::vector<unsigned char> MultisigVersionIfBuilt(const CChainParams& chain)
+{
+    return PQMultisigFormsBuilt() ? PQMultisigAddressVersion(chain.NetworkIDString()) : std::vector<unsigned char>();
+}
+
+std::string EncodeVersionedHash(const std::vector<unsigned char>& version, const uint256& hash)
+{
+    if (version.empty()) return {};
+    std::vector<unsigned char> data = version;
+    data.insert(data.end(), hash.begin(), hash.end());
+    return EncodeBase58Check(data);
+}
+
+bool DecodeVersionedHash(const std::vector<unsigned char>& data, const std::vector<unsigned char>& version, uint256& hash)
+{
+    if (version.empty() || data.size() != version.size() + 32 || !std::equal(version.begin(), version.end(), data.begin())) return false;
+    hash = uint256(std::vector<unsigned char>(data.begin() + version.size(), data.end()));
+    return true;
+}
+} // namespace
 
 std::string EncodePQAddress(const CPQKeyID& id, const PQAddressVersions& versions)
 {
@@ -117,7 +164,16 @@ public:
     {
         const CChainParams* chain = dynamic_cast<const CChainParams*>(&keyConstants);
         if (!chain) return {};
+        if (id.scheme == pq::SCHEME_BONSAI) return EncodeVersionedHash(BonsaiVersionIfBuilt(*chain), id.hash);
         return EncodePQAddress(id, PlainPQAddressVersions(chain->NetworkIDString()));
+    }
+
+    // "sqk…"/"tqk…"/"rqk…"; "" while !PQMultisigFormsBuilt(), for an unknown network or a scheme but 0x02.
+    std::string operator()(const CPQMultisigID& id) const
+    {
+        const CChainParams* chain = dynamic_cast<const CChainParams*>(&keyConstants);
+        if (!chain || id.scheme != pq::SCHEME_FN_DSA_512) return {};
+        return EncodeVersionedHash(MultisigVersionIfBuilt(*chain), id.hash);
     }
 
     std::string operator()(const CNoDestination& no) const { return {}; }
@@ -381,6 +437,14 @@ CTxDestination KeyIO::DecodeDestination(const std::string& str) const
     if (chain && DecodePQAddress(str, PlainPQAddressVersions(chain->NetworkIDString()), pq)) {
         return pq;
     }
+    // Bonsai ("sqb…") and Falcon multisig ("sqk…"): the same length, each a version of its own. Nothing while the
+    // node has not built the form.
+    std::vector<unsigned char> data;
+    uint256 hash;
+    if (chain && DecodeBase58Check(str, data)) {
+        if (DecodeVersionedHash(data, BonsaiVersionIfBuilt(*chain), hash)) return CPQKeyID(pq::SCHEME_BONSAI, hash);
+        if (DecodeVersionedHash(data, MultisigVersionIfBuilt(*chain), hash)) return CPQMultisigID(pq::SCHEME_FN_DSA_512, hash);
+    }
     return CNoDestination();
 }
 
@@ -619,6 +683,10 @@ std::optional<libzcash::PaymentAddress> KeyIO::DecodePaymentAddress(const std::s
             // sq… address explicitly (rpcwallet.cpp), the others report it as an unknown address format.
             std::optional<libzcash::PaymentAddress> result = std::nullopt;
             return result;
+        },
+        [](const CPQMultisigID&) {
+            std::optional<libzcash::PaymentAddress> result = std::nullopt;   // as a post-quantum key
+            return result;
         }
     });
 }
@@ -659,6 +727,10 @@ std::optional<libzcash::PaymentAddress> KeyIO::DecodeLegacyPaymentAddress(const 
         },
         [](const CPQKeyID&) {
             // A post-quantum key is no PaymentAddress (quantum spec A-15).
+            std::optional<libzcash::PaymentAddress> result = std::nullopt;
+            return result;
+        },
+        [](const CPQMultisigID&) {
             std::optional<libzcash::PaymentAddress> result = std::nullopt;
             return result;
         }

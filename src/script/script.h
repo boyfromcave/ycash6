@@ -698,6 +698,26 @@ struct CPQKeyID
 };
 
 class CReserveScript
+/**
+ * A Falcon multisig policy's id, the TX_PQMULTISIG destination (script/pqmultisig.h): the scheme byte of its keys
+ * (0x02) and policyHash. A type of its own, so that no code takes a policy hash for a key hash.
+ */
+struct CPQMultisigID
+{
+    uint8_t scheme = 0;
+    uint256 hash;
+
+    CPQMultisigID() {}
+    CPQMultisigID(uint8_t schemeIn, const uint256& hashIn) : scheme(schemeIn), hash(hashIn) {}
+
+    friend bool operator==(const CPQMultisigID& a, const CPQMultisigID& b) { return a.scheme == b.scheme && a.hash == b.hash; }
+    friend bool operator!=(const CPQMultisigID& a, const CPQMultisigID& b) { return !(a == b); }
+    friend bool operator<(const CPQMultisigID& a, const CPQMultisigID& b)
+    {
+        return a.scheme < b.scheme || (a.scheme == b.scheme && a.hash < b.hash);
+    }
+};
+
 {
 public:
     CScript reserveScript;
