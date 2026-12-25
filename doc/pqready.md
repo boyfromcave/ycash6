@@ -514,16 +514,22 @@ members) have an empty scriptSig. The consensus rule is in `src/script/pqshared.
 - The roles are `ComputePQShared`'s, the consensus function, for the coins in the view the caller reads next
   (`PQSharedPolicyRoles`). They are computed at each call and never kept: both callers skip a member before they read its coin, so a
   role from other coins would leave an input unchecked. A transaction without an empty scriptSig costs no coin lookup.
+- One exception to the rows "A leader" and "An empty scriptSig": a P2SH input whose redeem script is no known type ends
+  `AreInputsStandard` for all inputs after it. That is older than shared signatures and the same for every kind of input. Behind such
+  an input the script check refuses instead, code 64 for a leader with an extra push and code 16 for a malformed group. The roles and the
+  signature operations do not change.
 - No limit changed: `MAX_STANDARD_PQ_SCRIPTSIG` 9,000, `MAX_STANDARD_TX_SIGOPS` 4,000. No fee rule: the fee reads real bytes.
 - After a reorganisation to below `H_U` the mempool keeps its shared spends and announces none; each template asks again.
+  A shared spend of a block that is disconnected to a tip below `H_U - 1` does not return to the mempool: it is refused as a new one is.
+  It is accepted when it is sent again from tip `H_U - 1` on.
 - `getblockchaininfo.pqfeatures.sharedsignatures` is `{height, useheight, nextblock}`; a client shares only if `nextblock` is true.
 - A node without standardness checks (regtest's default) gives a malformed group its script error,
   `mandatory-script-verify-flag-failed (OP_CHECKPQSIG shared signature group not valid)`, code 16.
 
 Tests: `src/test/pq_shared_policy_tests.cpp` (the `standardInputs` and `pqSigOps` of every vector of
-`src/test/data/pq_shared_vectors.json`, the source of the roles, the lookups, the first-use refusal) and
+`src/test/data/pq_shared_vectors.json`, the source of the roles, the lookups, the exception above, the first-use refusal) and
 `qa/rpc-tests/pq_shared_relay.py` (two nodes, one with `-acceptnonstdtxn=0`: below and at `H_U`, by RPC and from a peer, a block
-below `H_U`, the templates after a reorganisation).
+below `H_U` and its disconnection, the exception above, the templates after a reorganisation).
 
 ### Falcon multisig
 

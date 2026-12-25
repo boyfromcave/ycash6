@@ -29,6 +29,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <map>
 #include <univalue.h>
 
@@ -240,6 +241,7 @@ BOOST_AUTO_TEST_CASE(hundred_coins)
         Spend s(std::vector<CScript>(100, k.spk));
         s.Share(k);
         Policy p = Ask(s);
+        BOOST_REQUIRE_EQUAL(p.roles.size(), 100U);
         BOOST_CHECK(p.roles[0] == LEADER && std::count(p.roles.begin(), p.roles.end(), MEMBER) == 99);
         BOOST_CHECK(p.standard);
         BOOST_CHECK_EQUAL(p.sigOps, 20U);
@@ -323,6 +325,47 @@ BOOST_AUTO_TEST_CASE(leader_and_member_shapes)
         BOOST_CHECK(!Ask(s).standard);
         BOOST_CHECK_EQUAL(Ask(s).sigOps, 60U);
     }
+}
+
+// A P2SH input whose redeem script is no known type ends AreInputsStandard for every input after it (policy.cpp, older than
+// shared signatures; doc/pqready.md names it). The roles and the sigops do not depend on it; the script check still refuses.
+BOOST_AUTO_TEST_CASE(behind_an_unknown_redeem_script)
+{
+    const Key& k = MakeKey(FALCON, 1);
+    const CScript redeem = CScript() << OP_1 << OP_DROP << OP_1;
+    Spend s({P2SH(redeem), k.spk, k.spk});
+    s.Share(k);
+    s.m.vin[0].scriptSig = CScript() << valtype(redeem.begin(), redeem.end());
+    const CScript leader = s.m.vin[1].scriptSig;
+    Policy p = Ask(s);
+    BOOST_CHECK(p.roles == Roles({NONE, LEADER, MEMBER}));
+    BOOST_CHECK(p.standard);
+    BOOST_CHECK_EQUAL(p.sigOps, 20U);
+
+    s.m.vin[1].scriptSig = CScript() << OP_0;             // a leader with one push more
+    s.m.vin[1].scriptSig += leader;
+    p = Ask(s);
+    BOOST_CHECK(p.roles == Roles({NONE, LEADER, MEMBER}));
+    BOOST_CHECK(p.standard);
+    BOOST_CHECK_EQUAL(p.sigOps, 20U);
+
+    s.m.vin[1].scriptSig = CScript();                     // a malformed group: the signature on the second coin
+    s.m.vin[2].scriptSig = leader;
+    p = Ask(s);
+    BOOST_CHECK(p.roles.empty());
+    BOOST_CHECK(p.standard);
+    BOOST_CHECK_EQUAL(p.sigOps, 40U);
+
+    // In front of that input the same two are not standard.
+    std::rotate(s.m.vin.begin(), s.m.vin.begin() + 1, s.m.vin.end());
+    std::rotate(s.coins.begin(), s.coins.begin() + 1, s.coins.end());
+    BOOST_CHECK(Ask(s).roles.empty());
+    BOOST_CHECK(!Ask(s).standard);
+    s.m.vin[0].scriptSig = CScript() << OP_0;
+    s.m.vin[0].scriptSig += leader;
+    s.m.vin[1].scriptSig = CScript();
+    BOOST_CHECK(Ask(s).roles == Roles({LEADER, MEMBER, NONE}));
+    BOOST_CHECK(!Ask(s).standard);
 }
 
 // The trap of the base review. Both callers skip a MEMBER before they read its coin, so a role that is not consensus's for
@@ -409,11 +452,18 @@ BOOST_AUTO_TEST_CASE(a_role_is_of_the_coins_the_caller_reads)
     BOOST_CHECK_EQUAL(GetPQSigOpCount(tx, upper), 40U);
     BOOST_CHECK(AreInputsStandard(tx, group, BRANCH));
 
-    // 5. A coin that is spent or unknown: no role for any input.
+    // 5. A coin that is spent, unknown or at an index its transaction does not have: no role for any input.
     CCoinsViewCache spentView(&base);
     SetCoins(spentView, tx, s.coins);
     BOOST_CHECK(spentView.ModifyCoins(tx.vin[1].prevout.hash)->Spend(tx.vin[1].prevout.n));
     BOOST_CHECK(PQSharedPolicyRoles(tx, spentView).empty());
+    for (const uint32_t n : {uint32_t(2), uint32_t(5000000), uint32_t(0xfffffffe)}) {   // the first is one past the last output
+        for (const size_t i : {0, 1}) {
+            CMutableTransaction far = s.m;
+            far.vin[i].prevout.n = n;
+            BOOST_CHECK(PQSharedPolicyRoles(CTransaction(far), group).empty());
+        }
+    }
     CCoinsViewCache emptyView(&base);
     BOOST_CHECK(PQSharedPolicyRoles(tx, emptyView).empty());
 }

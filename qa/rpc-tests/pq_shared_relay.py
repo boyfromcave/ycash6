@@ -12,9 +12,11 @@ Relay of shared post-quantum signatures (doc/pqready.md, "Shared signatures: rel
 
   below H     a shared spend is refused by both mempools with pq-shared-signature-not-yet, code 64, ban score 0, by RPC
               and from a peer, also with a leader that is not standard; a block that holds one is accepted; a spend signed
-              one by one, and a malformed group, get the answers they had before
+              one by one, and a malformed group, get the answers they had before; a shared spend of a disconnected block does
+              not return to the mempool
   tip H - 1   the next block is H: the same shared spend is accepted and relayed; 100 coins of one address count 20
-              policy sigops; a leader with an extra push and a malformed group are bad-txns-nonstandard-inputs on node 0
+              policy sigops; a leader with an extra push and a malformed group are bad-txns-nonstandard-inputs on node 0, and
+              refused by the script check behind a P2SH input with an unknown redeem script
   reorganise  back at tip H - 2 the mempools keep the shared spends; the template of block H - 1 holds none of them and
               the one of block H holds them all
 
@@ -49,7 +51,9 @@ FALCON, SLH = pq.SCHEME_FN_DSA_512, pq.SCHEME_SLH_DSA_SHA2_128S
 NOT_YET = 'pq-shared-signature-not-yet'
 NONSTANDARD_INPUTS = 'bad-txns-nonstandard-inputs'
 GROUP = 'mandatory-script-verify-flag-failed (OP_CHECKPQSIG shared signature group not valid)'
+CLEANSTACK = 'non-mandatory-script-verify-flag (unknown error)'
 REJECT_INVALID, REJECT_NONSTANDARD = 16, 64
+UNKNOWN_REDEEM = bytes([0x51, 0x75, 0x51])      # OP_1 OP_DROP OP_1: no known type, no signature
 
 
 class Key:
@@ -158,6 +162,12 @@ class PQSharedRelayTest(BitcoinTestFramework):
         tx.vin[0].scriptSig, tx.vin[1].scriptSig = tx.vin[1].scriptSig, tx.vin[0].scriptSig
         return tx
 
+    def behind_p2sh(self, coins, key):
+        """A valid group behind an input that spends P2SH(UNKNOWN_REDEEM), coins[0]."""
+        tx = self.shared(coins, key)
+        tx.vin[0].scriptSig = bytes([len(UNKNOWN_REDEEM)]) + UNKNOWN_REDEEM
+        return tx
+
     # -- the mempool's answers
 
     def rpc(self, i, tx):
@@ -207,11 +217,11 @@ class PQSharedRelayTest(BitcoinTestFramework):
         self.mine_to(PQ - 8)
         assert 'pqfeatures' in n0.getblockchaininfo()
         assert_equal(self.entry(), {'height': PQ, 'useheight': H, 'nextblock': False})
-        c = self.fund([a.spk] * 16 + [b.spk] * 6 + [slh.spk] * 2)
+        c = self.fund([a.spk] * 16 + [b.spk] * 6 + [slh.spk] * 2 + [v.p2sh_script(UNKNOWN_REDEEM)] + [a.spk] * 2)
         hundred = self.fund([a.spk] * 100)
         first, in_block, pushed, bad, second, late, mixed_a, pushed_late = (c[2 * i:2 * i + 2] for i in range(8))
         singly, singly_late, with_b = c[16:18], c[18:20], c[20:22]
-        slh_coins = c[22:24]
+        slh_coins, behind = c[22:24], c[24:27]
 
         self.probes = [Probe(), Probe()]
         for i, probe in enumerate(self.probes):
@@ -247,10 +257,22 @@ class PQSharedRelayTest(BitcoinTestFramework):
         assert_equal(self.template(), [txid_singly])
 
         print('A block with a shared spend is valid below the first-use height')
-        assert_equal(self.block([self.shared(in_block, a)]), None)
+        tx_in_block = self.shared(in_block, a)
+        assert_equal(self.block([tx_in_block]), None)
         assert_equal(n0.getblockcount(), PQ + 1)
         assert_equal(len(n1.getblock(n1.getbestblockhash())['tx']), 2)
         assert_equal(n0.getrawmempool(), [txid_singly])
+
+        print('That block disconnected: its shared spend does not return to the mempool')
+        tip = n0.getbestblockhash()
+        txid_in_block = n0.getblock(tip)['tx'][1]
+        for n in self.nodes:
+            n.invalidateblock(tip)
+            assert_equal(n.getblockcount(), PQ)
+            assert_equal(n.getrawmempool(), [txid_singly])
+        for i in (0, 1):
+            assert_equal(self.rpc(i, tx_in_block), (REJECT_NONSTANDARD, NOT_YET))
+        self.no_score()
 
         print('Tip H - 2: still refused')
         self.mine_to(H - 2)
@@ -280,12 +302,16 @@ class PQSharedRelayTest(BitcoinTestFramework):
         assert all(len(t) == 64 for t in shared_ids), shared_ids
         self.in_pools(shared_ids)
         assert_equal(len(n0.getrawmempool()), 5)
+        txid = self.rpc(1, tx_in_block)                        # the spend of the disconnected block, sent again
+        assert_equal(txid, txid_in_block)
+        shared_ids.append(txid)
+        self.in_pools(shared_ids)
 
         print('100 coins of one address count 20 policy sigops; two groups 40')
         for i in (0, 1):
             sigops = {t['hash']: t['sigops'] for t in self.nodes[i].getblocktemplate()['transactions']}
             # 20 for each leader, 0 for a member, and 1 for the OP_CHECKSIG of the P2PKH output
-            assert_equal(sigops, {txid_first: 21, tx_second.hash: 21, txid_slh: 21, txid_mixed: 41, txid_hundred: 21})
+            assert_equal(sigops, {txid_first: 21, tx_second.hash: 21, txid_slh: 21, txid_mixed: 41, txid_hundred: 21, txid_in_block: 21})
 
         print('A leader with an extra push, and a malformed group, are not standard')
         tx_pushed_late = self.extra_push(pushed_late, a)
@@ -294,6 +320,20 @@ class PQSharedRelayTest(BitcoinTestFramework):
         assert_equal(self.peer(0, tx_pushed), (REJECT_NONSTANDARD, NONSTANDARD_INPUTS))
         assert_equal(self.rpc(1, tx_bad), (REJECT_INVALID, GROUP))
         self.no_score()
+
+        print('Behind a P2SH input with an unknown redeem script the script check refuses them')
+        tx_behind = self.behind_p2sh(behind, a)
+        leader = tx_behind.vin[1].scriptSig
+        tx_behind.vin[1].scriptSig = b'\x00' + leader
+        assert_equal(self.rpc(0, tx_behind), (REJECT_NONSTANDARD, CLEANSTACK))
+        tx_behind.vin[1].scriptSig, tx_behind.vin[2].scriptSig = b'', leader
+        assert_equal(self.rpc(0, tx_behind), (REJECT_INVALID, GROUP))
+        tx_behind.vin[1].scriptSig, tx_behind.vin[2].scriptSig = leader, b''
+        txid = self.rpc(0, tx_behind)                          # as signed: accepted
+        assert_equal(len(txid), 64)
+        shared_ids.append(txid)
+        self.in_pools(shared_ids)
+
         tx_singly_late = self.one_by_one(singly_late, b)
         txid_singly_late = self.rpc(0, tx_singly_late)
         self.in_pools([txid_singly_late])
