@@ -1005,9 +1005,16 @@ void CTxMemPool::removeSaplingDeposits()
 
 void CTxMemPool::_clear()
 {
+    // These hold pointers to the transactions of mapTx.
+    mapRecentlyAddedTx.clear();
+    mapSproutNullifiers.clear();
+    mapSaplingNullifiers.clear();
+    mapOrchardNullifiers.clear();
+    mapYugenNullifiers.clear();
+    mapYugenDeposits.clear();
+    mapNextTx.clear();
     mapLinks.clear();
     mapTx.clear();
-    mapNextTx.clear();
     setYugenRelated.clear();
     totalTxSize = 0;
     yugenLeafBytes = 0;

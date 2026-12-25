@@ -384,4 +384,23 @@ BOOST_AUTO_TEST_CASE(SetSanityCheck) {
     BOOST_CHECK_EQUAL(pool.GetCheckFrequency(), 0);
 }
 
+// clear() leaves no pointer to a transaction it frees: the wallet notifier reads the recently added ones.
+BOOST_AUTO_TEST_CASE(ClearForgetsTheTransactions)
+{
+    CTxMemPool pool(CFeeRate(0));
+    TestMemPoolEntryHelper entry;
+    CMutableTransaction tx;
+    tx.nVersion = 2;
+    tx.vJoinSplit.resize(1);
+    tx.vJoinSplit[0].nullifiers[0] = GetRandHash();
+    tx.vJoinSplit[0].nullifiers[1] = GetRandHash();
+    pool.addUnchecked(tx.GetHash(), entry.FromTx(tx));
+    BOOST_CHECK(pool.nullifierExists(tx.vJoinSplit[0].nullifiers[0], SPROUT));
+
+    pool.clear();
+    BOOST_CHECK_EQUAL(pool.size(), 0);
+    BOOST_CHECK(!pool.nullifierExists(tx.vJoinSplit[0].nullifiers[0], SPROUT));
+    BOOST_CHECK_EQUAL(pool.DrainRecentlyAdded().first.size(), 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

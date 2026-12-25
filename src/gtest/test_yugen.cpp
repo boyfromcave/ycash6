@@ -3287,8 +3287,11 @@ TEST(Yugen, LeafPoolCapCountsLeavesOnly) {
     EXPECT_TRUE(check(pool, l3, reason, dos));   // the default (16 MB)
     EXPECT_EQ(yugen::DEFAULT_LEAF_POOL_BYTES, 16000000);
 
+    const auto nf = l2.GetYugenTransfers().at(0).nf[0];
+    EXPECT_TRUE(pool.yugenNullifierExists(nf));
     pool.clear();
     EXPECT_EQ(pool.YugenLeafBytes(), 0u);
+    EXPECT_FALSE(pool.yugenNullifierExists(nf));
 }
 
 // yugen_checktransfer "proofs": the helper request is formatted from the context taken under cs_main and the
