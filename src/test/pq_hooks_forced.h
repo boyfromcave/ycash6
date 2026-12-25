@@ -35,6 +35,17 @@ extern uint32_t multisigBranch;
 extern int bonsaiCalls;
 extern bool bonsaiOk;                           // BonsaiVerify's answer
 
+// The calls of policy/policy.cpp into policy/pqsharedpolicy.cpp and policy/pqmultisigpolicy.cpp.
+extern int policyRolesCalls;
+extern std::vector<PQShareRole> policyRoles;    // PQSharedPolicyRoles' answer
+extern int multisigInputCalls;
+extern size_t multisigInputStack;               // the pushes IsStandardPQMultisigInput was last handed
+extern bool multisigInputOk;                    // its answer
+extern size_t multisigDustSize;                 // PQMultisigDustInputSize's answer
+extern unsigned int multisigOpcodeSigOps;       // PQMultisigOpcodeSigOps' answer
+extern unsigned int multisigInputSigOps;        // PQMultisigInputSigOps' answer
+extern CScript multisigSigOpsScriptSig;         // the scriptSig it was last handed
+
 } // namespace forced
 
 #endif // YCASH_TEST_PQ_HOOKS_FORCED_H

@@ -9,8 +9,11 @@
 #include "policy/policy.h"
 
 #include "arith_uint256.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "main.h"
+#include "policy/pqmultisigpolicy.h"
+#include "policy/pqsharedpolicy.h"
 #include "primitives/transaction.h"
 #include "script/sign.h"
 #include "tinyformat.h"
@@ -169,6 +172,14 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
             reason = "scriptpubkey";
             return false;
         }
+        // An output of Falcon multisig or Bonsai only where the form is usable at the next block (doc/pqready.md).
+        // Solver gives neither while the node has not built the form.
+        if ((whichType == TX_PQMULTISIG && !IsPQFeatureUsable(chainparams.GetConsensus(), PQFeature::MULTISIG, nHeight)) ||
+            (whichType == TX_PQPKH && PQScriptScheme(txout.scriptPubKey, whichType) == pq::SCHEME_BONSAI &&
+             !IsPQFeatureUsable(chainparams.GetConsensus(), PQFeature::BONSAI, nHeight))) {
+            reason = "scriptpubkey";
+            return false;
+        }
         // No new scheme-2 (FN-DSA-512) PQPKH, V or I output before Falcon is active (quantum spec A-1):
         // the interpreter would refuse its owner/holder spend.
         if (!falconActive) {
@@ -184,7 +195,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const CChainParam
         else if ((whichType == TX_MULTISIG) && (!fIsBareMultisigStd)) {
             reason = "bare-multisig";
             return false;
-        } else if (whichType == TX_PQPKH || whichType == TX_PQCHANNEL ? txout.nValue < GetPQDustThreshold(txout, CFeeRate(ONE_THIRD_DUST_THRESHOLD_RATE))
+        } else if (whichType == TX_PQPKH || whichType == TX_PQCHANNEL || whichType == TX_PQMULTISIG ? txout.nValue < GetPQDustThreshold(txout, CFeeRate(ONE_THIRD_DUST_THRESHOLD_RATE))
                                          : txout.IsDust()) {
             reason = "dust";
             return false;
@@ -266,8 +277,14 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
     if (tx.IsCoinBase())
         return true; // Coinbases don't use vin normally
 
+    const std::vector<PQShareRole> pqRoles = PQSharedPolicyRoles(tx, mapInputs);
+
     for (unsigned int i = 0; i < tx.vin.size(); i++)
     {
+        // A member of a shared signature group has an empty scriptSig: its leader's is checked.
+        if (i < pqRoles.size() && pqRoles[i] == PQShareRole::MEMBER)
+            continue;
+
         const CTxOut& prev = mapInputs.GetOutputFor(tx.vin[i]);
 
         std::vector<std::vector<unsigned char> > vSolutions;
@@ -278,7 +295,7 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
             return false;
         // Post-quantum spends may carry MAX_STANDARD_PQ_SCRIPTSIG, every other input
         // MAX_STANDARD_SCRIPTSIG (IsStandardTx admits the larger bound without prevouts; F-6).
-        const bool pqSpend = whichType == TX_PQPKH || whichType == TX_VAULT || whichType == TX_VAULT_INTENT || whichType == TX_PQCHANNEL;
+        const bool pqSpend = whichType == TX_PQPKH || whichType == TX_VAULT || whichType == TX_VAULT_INTENT || whichType == TX_PQCHANNEL || whichType == TX_PQMULTISIG;
         if (tx.vin[i].scriptSig.size() > (pqSpend ? MAX_STANDARD_PQ_SCRIPTSIG : MAX_STANDARD_SCRIPTSIG))
             return false;
         // A template input's scriptSig (push-only, IsStandardTx) is checked by the vault rules (S-1) and, as
@@ -299,6 +316,14 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
             if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), consensusBranchId))
                 return false;
             if (stack.size() != s + p + 2)
+                return false;
+            continue;
+        }
+        if (whichType == TX_PQMULTISIG) {
+            std::vector<std::vector<unsigned char> > stack;
+            if (!EvalScript(stack, tx.vin[i].scriptSig, SCRIPT_VERIFY_NONE, BaseSignatureChecker(), consensusBranchId))
+                return false;
+            if (!IsStandardPQMultisigInput(stack))
                 return false;
             continue;
         }
@@ -374,7 +399,7 @@ bool AreInputsStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs,
 
 size_t PQSpendInputSize(uint8_t scheme)
 {
-    if (!pq::IsKnownScheme(scheme)) return 0;
+    if (!pq::IsKnownScheme(scheme) && !(scheme == pq::SCHEME_BONSAI && pq::BonsaiBuilt())) return 0;
     const size_t sigLen = pq::SigSize(scheme) + 1, pkLen = pq::PubKeySize(scheme);
     size_t ss = 0, s = 0, p = 0;
     for (size_t left = sigLen; left > 0; left -= std::min(left, pq::MAX_CHUNK), s++) {
@@ -400,6 +425,9 @@ CAmount GetPQDustThreshold(const CTxOut& txout, const CFeeRate& minRelayTxFee)
         const size_t nSize = GetSerializeSize(txout, SER_DISK, 0) + PQSpendInputSize(cp.client.scheme) + 74 + 1;
         return 3 * minRelayTxFee.GetFee(nSize);
     }
+    uint256 policyHash;
+    if (MatchPQMultisig(txout.scriptPubKey, policyHash))
+        return 3 * minRelayTxFee.GetFee(GetSerializeSize(txout, SER_DISK, 0) + PQMultisigDustInputSize());
     CTxDestination dest;
     // 6.20.0: CTxOut::GetDustThreshold has a fixed rate (ONE_THIRD_DUST_THRESHOLD_RATE, policy.h), so
     // callers pass that rate here and every other output keeps CTxOut::GetDustThreshold().
@@ -423,6 +451,8 @@ std::optional<uint8_t> PQScriptScheme(const CScript& scriptPubKey, txnouttype wh
             return cp.client.scheme;
         return std::nullopt;
     }
+    if (whichType == TX_PQMULTISIG)
+        return pq::SCHEME_FN_DSA_512;   // its keys' scheme: no such output before Falcon is active
     if (whichType == TX_VAULT) {
         vault::VaultParams vp;
         if (vault::ParseVault(scriptPubKey, vp))
@@ -444,6 +474,8 @@ unsigned int GetPQSigOpCount(const CScript& script)
     while (pc < script.end() && script.GetOp(pc, opcode)) {
         if (opcode == OP_CHECKPQSIG)
             n += pq::SIGOP_COST;
+        else if (opcode == OP_CHECKPQMULTISIG)
+            n += PQMultisigOpcodeSigOps();
     }
     return n;
 }
@@ -453,9 +485,16 @@ unsigned int GetPQSigOpCount(const CTransaction& tx, const CCoinsViewCache& mapI
     if (tx.IsCoinBase())
         return 0;
     unsigned int n = 0;
-    for (const CTxIn& txin : tx.vin) {
+    const std::vector<PQShareRole> pqRoles = PQSharedPolicyRoles(tx, mapInputs);
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        const CTxIn& txin = tx.vin[i];
+        // A member of a shared signature group is verified by its leader's signature: counted there.
+        if (i < pqRoles.size() && pqRoles[i] == PQShareRole::MEMBER)
+            continue;
         const CScript& prevScript = mapInputs.GetOutputFor(txin).scriptPubKey;
-        n += GetPQSigOpCount(txin.scriptSig) + GetPQSigOpCount(prevScript);
+        uint256 policyHash;
+        n += GetPQSigOpCount(txin.scriptSig) +
+             (MatchPQMultisig(prevScript, policyHash) ? PQMultisigInputSigOps(txin.scriptSig) : GetPQSigOpCount(prevScript));
         if (prevScript.IsPayToScriptHash()) {
             // the redeem script is the scriptSig's last push (as CScript::GetSigOpCount(scriptSig))
             CScript::const_iterator pc = txin.scriptSig.begin();

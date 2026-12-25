@@ -8,3 +8,5 @@
 #include "script/pqshared.h"
 
 bool HasPQSharedGroup(const CTransaction& tx, const std::vector<CTxOut>& spent) { return PQSharedBuilt() && ComputePQShared(tx, spent); }
+
+std::vector<PQShareRole> PQSharedPolicyRoles(const CTransaction&, const CCoinsViewCache&) { return {}; }
