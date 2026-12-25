@@ -46,7 +46,7 @@ from test_framework import vault as v
 from test_framework import yellowback_model as ym
 
 from pq_bonsai_rule import (
-    BONSAI, EVAL_FALSE, FEE, MALFORMED, MUST_SHIELD, NOT_PQ, REJECTED, SCHEME, bonsai_key, bonsai_scriptsig, bonsai_spend, coinbase_for,
+    BONSAI, EVAL_FALSE, FEE, MALFORMED, MUST_SHIELD, NOT_PQ, NOT_YET, OLD_BRANCH, REJECTED, SCHEME, bonsai_key, bonsai_scriptsig, bonsai_spend, coinbase_for,
     has_bonsai, intent_shaped, slh_key, slh_spend, vault_shaped,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
@@ -179,7 +179,8 @@ class PQBonsaiHistoryTest(BitcoinTestFramework):
             assert_equal(verdicts[i], verdicts[OLD], 'block %d (%s): node %d gives another answer' % (height, label, i))
             if script or reason == MUST_SHIELD:
                 got = self.mempool_reason(i, txs[0])
-                expected = active if reached and active is not None else self.mempool_reason(OLD, txs[0])
+                # This build's relay test answers before the script and before the shielding rule.
+                expected = active if reached and active is not None else NOT_YET if self.built else self.mempool_reason(OLD, txs[0])
                 assert got is not None and expected in got, 'block %d (%s): the mempool of node %d: %r, expected %r' % (height, label, i, got, expected)
         self.same_state(label)
         self.record(label, height, block_hex, verdicts)
@@ -236,8 +237,8 @@ class PQBonsaiHistoryTest(BitcoinTestFramework):
         self.refused_by_old('a transparent spend of the OP_3 coinbase coin of block 6', MUST_SHIELD, 'spend',
                             txs=[bonsai_spend(key, cb_low, [(cb_low[2] - FEE, t_spk)], PQREADY_BRANCH_ID)])
         self.refused_by_old('a spend with one changed signature bit', SCHEME, None, active=EVAL_FALSE,
-                            txs=[bonsai_spend(key, coins[0], to_t, PQREADY_BRANCH_ID, damage=True)])
-        wrong = bonsai_spend(other, coins[0], to_t, PQREADY_BRANCH_ID)
+                            txs=[bonsai_spend(key, coins[2], to_t, PQREADY_BRANCH_ID, damage=True)])
+        wrong = bonsai_spend(other, coins[3], to_t, PQREADY_BRANCH_ID)
         self.refused_by_old('a spend signed by another Bonsai key', SCHEME, None, active=EVAL_FALSE, txs=[wrong])
         # The vault-shaped coin is an ordinary coin: its owner branch runs <keyHash> OP_3 OP_CHECKPQSIG.
         shaped = v.make_tx([(fund.hash, 6, 0xFFFFFFFE)], to_t, lock_time=1)
@@ -284,10 +285,10 @@ class PQBonsaiHistoryTest(BitcoinTestFramework):
         self.chain('an ordinary OP_3 output at Vault, with a tag that names scheme 3', txs=[plain], tag=tag3)
         assert_equal(old.getblockcount(), VAULT_H)
         assert_equal(old.vault_getinfo()['statehash'], state)
-        self.refused_by_old('a spend of an OP_3 output under the Vault branch ID', SCHEME, 'spend',
-                            txs=[bonsai_spend(key, (plain.hash, 0, slh[1][2] - FEE), [(slh[1][2] - 2 * FEE, t_spk)], VAULT_BRANCH_ID)])
-        self.refused_by_old('the same signed for the PQREADY branch ID', SCHEME, None, active=EVAL_FALSE,
+        self.refused_by_old('a spend of an OP_3 output signed for the PQREADY branch ID, above Vault', SCHEME, None, active=OLD_BRANCH,
                             txs=[bonsai_spend(key, (plain.hash, 0, slh[1][2] - FEE), [(slh[1][2] - 2 * FEE, t_spk)], PQREADY_BRANCH_ID)])
+        self.refused_by_old('the same signed for the Vault branch ID', SCHEME, 'spend',
+                            txs=[bonsai_spend(key, (plain.hash, 0, slh[1][2] - FEE), [(slh[1][2] - 2 * FEE, t_spk)], VAULT_BRANCH_ID)])
         self.refused_by_old('creating the vault shape with an OP_3 owner above Vault', MALFORMED, None,
                             txs=[slh_spend(self.slh_sk, self.slh_spk, slh[2], [(slh[2][2] - FEE, vault_shaped(key, 3))], VAULT_BRANCH_ID)])
         self.plain(3)

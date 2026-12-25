@@ -11,8 +11,9 @@ changes a verdict.
 Regtest with -regtestshieldcoinbase. PQREADY at 5, step 1 at 8, Bonsai at 112 (H_B), first use at 118 (H_U),
 step 2 at 124, Vault at 128.
 
-- a spend of an OP_3 coin is refused in the mempool and in a block at H_B - 1 (the scheme error of 6.25.0-beta6),
-  valid in a block at H_B, refused by the mempool until H_U (pq-bonsai-not-yet) and relayed from H_U;
+- a spend of an OP_3 coin is refused in the mempool and in a block at H_B - 1, valid in a block at H_B, refused
+  by the mempool until H_U (pq-bonsai-not-yet, which a build that has the scheme answers below H_B too, before it
+  runs the script) and relayed from H_U;
 - an OP_3 coinbase output between step 1 and H_B is an ordinary output; its transparent spend below H_B is
   refused with the shielding reason, in the mempool and in a block, and valid in a block at H_B;
 - a reorganisation to below H_U only keeps the spend in the mempool, and the template of H_U - 1 leaves it out;
@@ -58,6 +59,7 @@ SCHEME = 'OP_CHECKPQSIG scheme unknown or not active'
 NOT_YET = 'pq-bonsai-not-yet'
 REJECTED = 'rejected'      # submitblock's whole answer when a script of the block fails: the mempool gives the script's reason
 EVAL_FALSE = 'Script evaluated without error but finished with a false/empty top stack element'
+OLD_BRANCH = 'old-consensus-branch-id'      # the mempool's name for a signature that verifies under the previous branch ID
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +152,8 @@ class PQBonsaiRuleTest(BitcoinTestFramework):
         base = list(YCASH_UPGRADE_ARGS) + [nuparams(PQREADY_BRANCH_ID, PQ_H), '-regtestshieldcoinbase']
         if i == 0:
             return base + [nuparams(VAULT_BRANCH_ID, VAULT_H), '-pqcoinbaseheight=%d' % STEP1, '-pqcoinbaseonlyheight=%d' % STEP2,
-                           '-pqbonsaiheight=%d' % H_B, '-pqfeaturesuseheight=%d' % H_U]
+                           '-pqbonsaiheight=%d' % H_B, '-pqfeaturesuseheight=%d' % H_U,
+                           '-disablesafemode']      # the test invalidates seven blocks, which a node reports as a fork
         # node 1: step 2 (8) below the Bonsai height (12)
         return base + ['-pqcoinbaseheight=6', '-pqcoinbaseonlyheight=8', '-pqbonsaiheight=12']
 
@@ -229,10 +232,11 @@ class PQBonsaiRuleTest(BitcoinTestFramework):
         print('== H_B - 1 = %d: refused in the mempool and in a block' % (H_B - 1))
         self.mine_to(node, H_B - 2)
         spend_a = bonsai_spend(key, coins[0], [(share - FEE, t_spk)], PQREADY_BRANCH_ID)
-        self.relay(node, spend_a, SCHEME, 'a spend of an OP_3 coin')
+        # The relay test of a build that has the scheme answers before the script does.
+        self.relay(node, spend_a, NOT_YET if built else SCHEME, 'a spend of an OP_3 coin')
         self.block(node, txs=[spend_a], expect=REJECTED, label='holding that spend')
         cb_spend = bonsai_spend(key, (cb_step1, 0, vals_step1[0]), [(vals_step1[0] - FEE, t_spk)], PQREADY_BRANCH_ID)
-        self.relay(node, cb_spend, MUST_SHIELD, 'a transparent spend of the OP_3 coinbase coin of block %d' % STEP1)
+        self.relay(node, cb_spend, NOT_YET if built else MUST_SHIELD, 'a transparent spend of the OP_3 coinbase coin of block %d' % STEP1)
         self.block(node, txs=[cb_spend], expect=MUST_SHIELD, label='holding that coinbase spend')
 
         print('== H_B = %d: valid in a block, not relayed before H_U = %d' % (H_B, H_U))
@@ -291,7 +295,7 @@ class PQBonsaiRuleTest(BitcoinTestFramework):
         pool = node.getrawmempool()
         assert txid_b not in pool and spend_a.hash not in pool and cb_spend.hash not in pool, pool
         assert_equal(self.template_txids(node), [])
-        self.relay(node, spend_b, SCHEME, 'the spend again, next block H_B - 1')
+        self.relay(node, spend_b, NOT_YET, 'the spend again, next block H_B - 1')
         node.reconsiderblock(fork_low)
         assert_equal(node.getblockcount(), H_U - 1)
         txid_b = self.relay(node, spend_b, label='the spend after the return to the longer chain')
@@ -337,7 +341,7 @@ class PQBonsaiRuleTest(BitcoinTestFramework):
         if built:
             self.relay(node, spend, label='a spend of an OP_3 coin under the Vault branch ID')
             old_branch = bonsai_spend(key, coins[3], [(share - FEE, t_spk)], PQREADY_BRANCH_ID)
-            self.relay(node, old_branch, EVAL_FALSE, 'a spend signed for the PQREADY branch ID')
+            self.relay(node, old_branch, OLD_BRANCH, 'a spend signed for the PQREADY branch ID')
             node.generate(1)
             assert_equal(node.gettxout(spend.hash, 0)['confirmations'], 1)
         else:
