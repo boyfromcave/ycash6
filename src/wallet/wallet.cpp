@@ -8967,6 +8967,8 @@ public:
 
     void operator()(const CPQKeyID &id) {} // PQ keys carry no key birth time (quantum plan Q5)
 
+    void operator()(const CPQMultisigID &id) {}
+
     void operator()(const CNoDestination &none) {}
 };
 

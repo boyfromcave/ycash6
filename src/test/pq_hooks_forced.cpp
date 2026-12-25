@@ -6,11 +6,16 @@
 // links this file in place of the features' own object files, so that its tests see each hook being reached.
 // It defines every function of script/pqshared.cpp, script/pqmultisig.cpp and crypto/pq/bonsai.cpp that another file calls: with one missing the linker takes
 // the feature's own file as well and reports duplicate symbols. Add the missing one here.
+// The same for policy/pqsharedpolicy.cpp and policy/pqmultisigpolicy.cpp: their two form tests are repeated here as
+// they are written there, and the calls of policy/policy.cpp answer what a test sets.
 
 #include "test/pq_hooks_forced.h"
 
 #include "crypto/pq/bonsai.h"
 #include "hash.h"
+#include "policy/pqfeatures.h"
+#include "policy/pqmultisigpolicy.h"
+#include "policy/pqsharedpolicy.h"
 #include "script/interpreter.h"
 #include "script/pqmultisig.h"
 
@@ -19,6 +24,7 @@
 namespace forced {
 std::vector<CTxOut> relaySpent;
 bool sharedBuilt = true, multisigBuilt = true, bonsaiBuilt = true;
+bool multisigFormsBuilt = true;
 int prechecks = 0;
 PQShareRole precheckRole = PQShareRole::NONE;
 unsigned int precheckFlags = 0;
@@ -30,11 +36,46 @@ unsigned int multisigFlags = 0;
 uint32_t multisigBranch = 0;
 int bonsaiCalls = 0;
 bool bonsaiOk = true;
+int policyRolesCalls = 0;
+std::vector<PQShareRole> policyRoles;
+int multisigInputCalls = 0;
+size_t multisigInputStack = 0;
+bool multisigInputOk = true;
+size_t multisigDustSize = 0;
+unsigned int multisigOpcodeSigOps = 0;
+unsigned int multisigInputSigOps = 0;
+CScript multisigSigOpsScriptSig;
 } // namespace forced
 
 bool PQSharedBuilt() { return forced::sharedBuilt; }
 bool PQMultisigBuilt() { return forced::multisigBuilt; }
+bool PQMultisigFormsBuilt() { return forced::multisigFormsBuilt; }
+
 bool pq::BonsaiBuilt() { return forced::bonsaiBuilt; }
+
+bool HasPQSharedGroup(const CTransaction& tx, const std::vector<CTxOut>& spent) { return PQSharedBuilt() && ComputePQShared(tx, spent); }
+bool HasPQMultisigInput(const CTransaction& tx, const std::vector<CTxOut>& spent)
+{
+    return PQMultisigBuilt() && AnyInputOpcode(tx, spent, [](opcodetype op, opcodetype) { return op == OP_CHECKPQMULTISIG; });
+}
+std::vector<PQShareRole> PQSharedPolicyRoles(const CTransaction&, const CCoinsViewCache&)
+{
+    forced::policyRolesCalls++;
+    return forced::policyRoles;
+}
+bool IsStandardPQMultisigInput(const std::vector<std::vector<unsigned char>>& stack)
+{
+    forced::multisigInputCalls++;
+    forced::multisigInputStack = stack.size();
+    return forced::multisigInputOk;
+}
+size_t PQMultisigDustInputSize() { return forced::multisigDustSize; }
+unsigned int PQMultisigOpcodeSigOps() { return forced::multisigOpcodeSigOps; }
+unsigned int PQMultisigInputSigOps(const CScript& scriptSig)
+{
+    forced::multisigSigOpsScriptSig = scriptSig;
+    return forced::multisigInputSigOps;
+}
 
 std::optional<PQSharedData> ComputePQShared(const CTransaction& tx, const std::vector<CTxOut>& spent)
 {

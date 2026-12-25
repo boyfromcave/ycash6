@@ -172,6 +172,19 @@ public:
         obj.pushKV("pqkeyhash", HexStr(id.hash.begin(), id.hash.end()));   // the 32 bytes as pushed in TX_PQPKH
         return obj;
     }
+
+    // doc/yellowback-rpc.md. k and n are null here: the address shows only the hash, a wallet that holds the policy fills them.
+    UniValue operator()(const CPQMultisigID &id) const {
+        UniValue obj(UniValue::VOBJ);
+        obj.pushKV("isscript", false);
+        obj.pushKV("pqscheme", (int)id.scheme);
+        UniValue ms(UniValue::VOBJ);
+        ms.pushKV("policyhash", HexStr(id.hash.begin(), id.hash.end()));
+        ms.pushKV("k", NullUniValue);
+        ms.pushKV("n", NullUniValue);
+        obj.pushKV("pqmultisig", ms);
+        return obj;
+    }
 };
 #endif
 
@@ -362,6 +375,18 @@ UniValue z_validateaddress(const UniValue& params, bool fHelp)
             ret.pushKV("pqscheme", (int)id->scheme);
             ret.pushKV("pqschemename", PQSchemeName(id->scheme));
             ret.pushKV("pqkeyhash", HexStr(id->hash.begin(), id->hash.end()));
+            return ret;
+        }
+        // A Falcon multisig address, with validateaddress's fields.
+        if (const CPQMultisigID* id = std::get_if<CPQMultisigID>(&dest)) {
+            ret.pushKV("isvalid", true);
+            ret.pushKV("address", strAddress);
+            ret.pushKV("address_type", "pqmultisig");
+            if (fEnableAddrTypeField) ret.pushKV("type", "pqmultisig");   // deprecated, as for the other types
+            if (pwalletMain) ret.pushKV("ismine", (IsMine(*pwalletMain, dest) & ISMINE_SPENDABLE) ? true : false);
+            ret.pushKV("isscript", false);
+            ret.pushKV("pqscheme", (int)id->scheme);
+            ret.pushKV("pqmultisig", find_value(std::visit(DescribeAddressVisitor(), dest), "pqmultisig"));
             return ret;
         }
     }
@@ -616,7 +641,7 @@ static bool getAddressFromIndex(
         address = keyIO.EncodeDestination(CScriptID(hash));
     } else if (type == CScript::P2PKH) {
         address = keyIO.EncodeDestination(CKeyID(hash));
-    } else if (type == CScript::P2PQPKH && names && names->count(std::make_pair(hash, type))) {
+    } else if ((type == CScript::P2PQPKH || type == CScript::P2PQMULTISIG) && names && names->count(std::make_pair(hash, type))) {
         address = names->at(std::make_pair(hash, type));
     } else {
         return false;
@@ -642,6 +667,12 @@ static bool getIndexKey(
         // A TX_PQPKH output's index key (CScript::AddressHash): Hash160(scheme || keyHash).
         hashBytes = GetScriptForPQKey(*pq).AddressHash();
         type = CScript::P2PQPKH;
+        return true;
+    }
+    if (const CPQMultisigID* ms = std::get_if<CPQMultisigID>(&dest)) {
+        // A TX_PQMULTISIG output's index key: Hash160(0x02 || policyHash).
+        hashBytes = GetScriptForPQMultisig(*ms).AddressHash();
+        type = CScript::P2PQMULTISIG;
         return true;
     }
     if (IsScriptDestination(dest)) {
@@ -690,7 +721,7 @@ static bool getAddressesFromParams(
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
         }
         addresses.push_back(std::make_pair(hashBytes, type));
-        if (names && type == CScript::P2PQPKH) {
+        if (names && (type == CScript::P2PQPKH || type == CScript::P2PQMULTISIG)) {
             (*names)[std::make_pair(hashBytes, type)] = it;
         }
     }

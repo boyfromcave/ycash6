@@ -918,6 +918,9 @@ UniValue listaddresses(const UniValue& params, bool fHelp)
         [&](const CPQKeyID&) -> std::optional<PaymentAddressSource> {
             return std::nullopt;
         },
+        [&](const CPQMultisigID&) -> std::optional<PaymentAddressSource> {
+            return std::nullopt;
+        },
     };
 
     // Post-quantum addresses (beta2 item 15): those of the address book (getnewaddress "" "pq"/"pqslh", a YED

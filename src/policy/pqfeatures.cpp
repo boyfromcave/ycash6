@@ -10,6 +10,7 @@
 #include "policy/pqmultisigpolicy.h"
 #include "policy/pqsharedpolicy.h"
 #include "primitives/transaction.h"
+#include "txmempool.h"
 
 #include <algorithm>
 #include <map>
@@ -52,12 +53,18 @@ std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const s
     return std::nullopt;
 }
 
-std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const CCoinsView& view, const Consensus::Params& params, int nNextHeight)
+/** A feature of this node is not usable at nNextHeight: only then can a transaction be refused. */
+static bool AnyPQFeatureWaits(const Consensus::Params& params, int nNextHeight)
 {
     bool wait = false;
     for (const PQFeature f : {PQFeature::SHARED, PQFeature::MULTISIG, PQFeature::BONSAI})
         wait |= IsPQFeatureBuilt(f) && !IsPQFeatureUsable(params, f, nNextHeight);
-    if (!wait) return std::nullopt;
+    return wait;
+}
+
+std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const CCoinsView& view, const Consensus::Params& params, int nNextHeight)
+{
+    if (!AnyPQFeatureWaits(params, nNextHeight)) return std::nullopt;
     std::vector<CTxOut> spent;
     std::map<uint256, CCoins> read;   // GetCoins copies every output of a transaction: once is enough
     for (const CTxIn& in : tx.vin) {
@@ -65,6 +72,24 @@ std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const C
         CCoins& coins = it->second;
         if (isNew && !view.GetCoins(in.prevout.hash, coins)) coins.Clear();
         spent.push_back(coins.IsAvailable(in.prevout.n) ? coins.vout[in.prevout.n] : CTxOut());
+    }
+    return PQFeatureRelayRefusal(tx, spent, params, nNextHeight);
+}
+
+std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const CCoinsViewCache& tip, const CTxMemPool& pool, const Consensus::Params& params, int nNextHeight)
+{
+    if (!AnyPQFeatureWaits(params, nNextHeight)) return std::nullopt;
+    std::vector<CTxOut> spent;
+    spent.reserve(tx.vin.size());
+    for (const CTxIn& in : tx.vin) {
+        // As CCoinsViewMemPool::GetCoins: the pool's transaction first, with its unspendable outputs cleared (CCoins).
+        if (const std::shared_ptr<const CTransaction> parent = pool.get(in.prevout.hash)) {
+            const bool have = in.prevout.n < parent->vout.size() && !parent->vout[in.prevout.n].scriptPubKey.IsUnspendable();
+            spent.push_back(have ? parent->vout[in.prevout.n] : CTxOut());
+        } else {
+            const CCoins* coins = tip.AccessCoins(in.prevout.hash);
+            spent.push_back(coins && coins->IsAvailable(in.prevout.n) ? coins->vout[in.prevout.n] : CTxOut());
+        }
     }
     return PQFeatureRelayRefusal(tx, spent, params, nNextHeight);
 }

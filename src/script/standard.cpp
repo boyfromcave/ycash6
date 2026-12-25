@@ -7,8 +7,10 @@
 
 #include "script/standard.h"
 
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "pubkey.h"
+#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "util/system.h"
 #include "util/strencodings.h"
@@ -38,6 +40,7 @@ const char* GetTxnOutputType(txnouttype t)
     case TX_VAULT_INTENT: return "vaultintent";
     case TX_PQPKH: return "pqpubkeyhash";
     case TX_PQCHANNEL: return "pqchannel";
+    case TX_PQMULTISIG: return "pqmultisig";
     }
     return NULL;
 }
@@ -64,10 +67,10 @@ static bool MatchPayToPubkeyHash(const CScript& script, valtype& pubkeyhash)
     return false;
 }
 
-/** TX_PQPKH (quantum spec §2.1): exactly 0x20 <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG, 35 bytes. */
+/** TX_PQPKH (quantum spec §2.1): exactly 0x20 <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG, 35 bytes; OP_3 too where pq::BonsaiBuilt(). */
 static bool MatchPayToPQKeyHash(const CScript& script, uint8_t& scheme, valtype& keyhash)
 {
-    if (script.size() == 35 && script[0] == 32 && (script[33] == OP_1 || script[33] == OP_2) && script[34] == OP_CHECKPQSIG) {
+    if (script.size() == 35 && script[0] == 32 && (script[33] == OP_1 || script[33] == OP_2 || (script[33] == OP_3 && pq::BonsaiBuilt())) && script[34] == OP_CHECKPQSIG) {
         scheme = (uint8_t)CScript::DecodeOP_N((opcodetype)script[33]);
         keyhash = valtype(script.begin() + 1, script.begin() + 33);
         return true;
@@ -154,6 +157,14 @@ bool Solver(const CScript& scriptPubKey, txnouttype& typeRet, std::vector<std::v
         return true;
     }
 
+    uint256 pqPolicyHash;
+    if (MatchPQMultisig(scriptPubKey, pqPolicyHash)) {
+        typeRet = TX_PQMULTISIG;
+        vSolutionsRet.push_back({pq::SCHEME_FN_DSA_512});
+        vSolutionsRet.push_back(valtype(pqPolicyHash.begin(), pqPolicyHash.end()));
+        return true;
+    }
+
     // The hybrid channel (quantum spec D-Q-19): {client scheme || hash (33), server key (33), refundHeight (script number)}.
     {
         PQChannelParams cp;
@@ -197,6 +208,7 @@ int ScriptSigArgsExpected(txnouttype t, const std::vector<std::vector<unsigned c
     case TX_VAULT_INTENT:
     case TX_PQPKH:        // variable (s + p + 2 pushes per scheme): checked in AreInputsStandard
     case TX_PQCHANNEL:    // variable (s + p + 4 cooperative, s + p + 3 refund): checked in AreInputsStandard
+    case TX_PQMULTISIG:   // variable (4k + 1): checked in AreInputsStandard; -1 keeps a P2SH wrapper non-standard
         return -1;
     case TX_PUBKEY:
         return 1;
@@ -241,6 +253,11 @@ bool ExtractDestination(const CScript& scriptPubKey, CTxDestination& addressRet)
     else if (whichType == TX_PQPKH)
     {
         addressRet = CPQKeyID(vSolutions[0][0], uint256(vSolutions[1]));
+        return true;
+    }
+    else if (whichType == TX_PQMULTISIG)
+    {
+        addressRet = CPQMultisigID(vSolutions[0][0], uint256(vSolutions[1]));
         return true;
     }
     // Multisig txns have more than one address...
@@ -317,6 +334,11 @@ public:
         *script = GetScriptForPQKey(id);
         return !script->empty();
     }
+
+    bool operator()(const CPQMultisigID &id) const {
+        *script = GetScriptForPQMultisig(id);
+        return !script->empty();
+    }
 };
 }
 
@@ -335,8 +357,23 @@ CScript GetScriptForRawPubKey(const CPubKey& pubKey)
 
 CScript GetScriptForPQKey(const CPQKeyID& id)
 {
-    if (!pq::IsKnownScheme(id.scheme)) return CScript();   // registered schemes only (review A F6)
+    // registered schemes only (review A F6)
+    if (!pq::IsKnownScheme(id.scheme) && !(id.scheme == pq::SCHEME_BONSAI && pq::BonsaiBuilt())) return CScript();
     return CScript() << ToByteVector(id.hash) << CScript::EncodeOP_N(id.scheme) << OP_CHECKPQSIG;
+}
+
+bool MatchPQMultisig(const CScript& script, uint256& policyHash)
+{
+    if (!PQMultisigFormsBuilt()) return false;
+    if (script.size() != 35 || script[0] != 32 || script[33] != OP_2 || script[34] != OP_CHECKPQMULTISIG) return false;
+    policyHash = uint256(valtype(script.begin() + 1, script.begin() + 33));
+    return true;
+}
+
+CScript GetScriptForPQMultisig(const CPQMultisigID& id)
+{
+    if (id.scheme != pq::SCHEME_FN_DSA_512) return CScript();
+    return CScript() << ToByteVector(id.hash) << OP_2 << OP_CHECKPQMULTISIG;
 }
 
 // CONSENSUS-REACHABLE through TOK-PQ (yellowback::HolderKey): changing this changes consensus after pqFalconHeight.

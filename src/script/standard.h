@@ -61,10 +61,14 @@ enum txnouttype
     TX_VAULT_INTENT, //!< intent I
     // Post-quantum pay-to-key-hash <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG (quantum spec §2.1);
     // standard only where UPGRADE_PQREADY is active at the next block (IsStandardTx).
+    // In a node that has Bonsai (pq::BonsaiBuilt) also OP_3, standard only where Bonsai is usable at the next block.
     TX_PQPKH,
     // The hybrid payment channel (quantum spec D-Q-19): a post-quantum client and a secp256k1 server
     // (cooperative), or the client alone after refundHeight; standard only where UPGRADE_PQREADY is active.
     TX_PQCHANNEL,
+    // Falcon multisig <policyHash:32> OP_2 OP_CHECKPQMULTISIG (script/pqmultisig.h). Matched only where
+    // PQMultisigFormsBuilt(); standard only where the feature is usable at the next block (IsStandardTx).
+    TX_PQMULTISIG,
 };
 
 class CNoDestination {
@@ -80,9 +84,10 @@ public:
  *  * CKeyID: TX_PUBKEYHASH destination
  *  * CScriptID: TX_SCRIPTHASH destination
  *  * CPQKeyID: TX_PQPKH destination (no plain-YEC address encoding; EncodeDestination returns "")
+ *  * CPQMultisigID: TX_PQMULTISIG destination. No decoder and no Solver gives one while !PQMultisigFormsBuilt()
  *  A CTxDestination is the internal data type encoded in a bitcoin address
  */
-typedef std::variant<CNoDestination, CKeyID, CScriptID, CPQKeyID> CTxDestination;
+typedef std::variant<CNoDestination, CKeyID, CScriptID, CPQKeyID, CPQMultisigID> CTxDestination;
 
 /** Check whether a CTxDestination is a CNoDestination. */
 bool IsValidDestination(const CTxDestination& dest);
@@ -139,7 +144,9 @@ CScript GetScriptForDestination(const CTxDestination& dest);
 CScript GetScriptForRawPubKey(const CPubKey& pubkey);
 
 /** The TX_PQPKH script <hash:32> OP_<scheme> OP_CHECKPQSIG; empty unless the scheme is registered
- *  (pq::IsKnownScheme). Consensus-reachable through RED-5 (the owner's residual intent). */
+ *  (pq::IsKnownScheme) or, in a node that has Bonsai (pq::BonsaiBuilt), is 0x03.
+ *  Consensus-reachable through RED-5 (the owner's residual intent) and yellowback::Payee::Script: both refuse
+ *  scheme 0x03 before they call (vault::ParseVault, Payee::IsValid), and must keep doing so. */
 CScript GetScriptForPQKey(const CPQKeyID& id);
 
 /**
@@ -161,6 +168,11 @@ struct PQChannelParams
 };
 /** The channel script; empty when a field is out of range. */
 CScript GetScriptForPQChannel(const CPQKeyID& client, const CPubKey& server, int64_t refundHeight);
+
+/** Exactly 0x20 <policyHash:32> OP_2 OP_CHECKPQMULTISIG, 35 bytes. False while !PQMultisigFormsBuilt(). */
+bool MatchPQMultisig(const CScript& script, uint256& policyHash);
+/** The TX_PQMULTISIG script; empty unless the scheme is 0x02. Does not ask PQMultisigFormsBuilt(). */
+CScript GetScriptForPQMultisig(const CPQMultisigID& id);
 /** Exact match (rebuild and compare): true and the fields when `script` is a TX_PQCHANNEL. */
 bool MatchPQChannel(const CScript& script, PQChannelParams& out);
 

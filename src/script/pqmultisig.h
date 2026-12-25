@@ -23,6 +23,13 @@ static const size_t MAX_PQ_MULTISIG_KEYS = 16;
 /** True when this node has Falcon multisig. While false 0xc3 is SCRIPT_ERR_BAD_OPCODE. */
 bool PQMultisigBuilt();
 
+/**
+ * True when this node also has what is not consensus for Falcon multisig: TX_PQMULTISIG in Solver, the address, the
+ * address index type, the value pool and the relay rules. While false such an output is an unknown script everywhere
+ * outside the interpreter, and the relay refusal of policy/pqfeatures.h stays as it is.
+ */
+bool PQMultisigFormsBuilt();
+
 /** A well-formed policy, k || n || keyHash_1 .. keyHash_n: 1 <= k <= n <= MAX_PQ_MULTISIG_KEYS, hashes strictly ascending. */
 struct PQMultisigPolicy {
     size_t k;
