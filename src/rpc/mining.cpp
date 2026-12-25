@@ -1152,6 +1152,8 @@ UniValue getcoinbasetemplatefor(const UniValue& params, bool fHelp)
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
         KeyIO keyIO(chainparams);
         const CTxDestination dest = keyIO.DecodeDestination(params[0].get_str());
+        if (std::holds_alternative<CPQMultisigID>(dest))
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "a multisig address cannot receive a coinbase");
         if (IsValidDestination(dest)) {
             strAddressType = std::holds_alternative<CKeyID>(dest) ? "p2pkh" : std::holds_alternative<CScriptID>(dest) ? "p2sh" : "pq";
             boost::shared_ptr<CReserveScript> payoutScript(new CReserveScript());
