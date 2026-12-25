@@ -25,8 +25,17 @@ many      more own payments in 8,064 blocks than the engine's 20 outgoing tags c
 period    the state file of a copy made at the end of an outgoing-tag period (8,064 blocks), with 12 own payments since then
           whose anchors are in that period
 behind    a node that knows the headers of blocks it does not have
-numbers   a restore finds paid one-time addresses past the 40th of a day as long as the next is at most 20 further
+numbers   a restore finds paid one-time addresses past the 40th of a day
 hostspent a payment to a short address, spent, then a restore: the hosts name the note after its spend was scanned (HOSTD only)
+stated    what a host may state of a note (its height and transaction, whatever they are) changes no balance; a payment whose
+          engine run fails after the hand-over is reported as sent
+unreadable a state file that the engine cannot read: no balance, no engine run on it, the file unchanged
+restores  one-time addresses given out between restores of one day, paid before and after the next one; one paid 5 days later;
+          no number is given out that a restore does not find
+copies    one phrase in two wallets used in turn: each finds what was paid to the other's one-time addresses
+sendscan  a payment from the account during the scan is refused
+hostwords what the first host states with a note it gives, through a proxy (HOSTD only); a queued payment whose session loses its
+          outcome
 hostreorg a payment to a short address on the new branch, in blocks the hosts were read for before (HOSTD only)
 older     another release (OLDER: its directory, with ycashd and yewd-yugen) on the same data directory, there and back, with
           payments and a reorganisation there
@@ -34,12 +43,14 @@ requests  one-time addresses past 40 a day, 9 days old: two rescans keep them; t
           a paid one stays listed
 """
 
+import http.server
 import json
 import os
 import shutil
 import sys
 import threading
 import time
+import urllib.request
 from decimal import Decimal
 
 from test_framework.authproxy import AuthServiceProxy, JSONRPCException
@@ -71,6 +82,26 @@ sys.exit(1)
 '''
 
 
+# The real engine; `change`, a file of Python, then edits its state `st`, its answer `out` and its exit `code`.
+EDITS = '''#!%s
+import json, os, subprocess, sys
+state = os.path.join(next(a for a in sys.argv if a.startswith('-datadir=')).split('=', 1)[1], 'wallet.json')
+method = next(a for a in sys.argv[1:] if not a.startswith('-'))
+change = %r
+before = json.load(open(state))
+r = subprocess.run([%r] + sys.argv[1:], stdout=subprocess.PIPE, pass_fds=(3,))
+out, code = r.stdout, r.returncode
+if os.path.exists(change):
+    st = json.load(open(state))
+    exec(open(change).read())
+    with open(state + '.edit', 'w') as f:
+        json.dump(st, f)
+    os.rename(state + '.edit', state)
+sys.stdout.buffer.write(out)
+sys.exit(code)
+'''
+
+
 class Headers:
     command = b'headers'
 
@@ -82,7 +113,8 @@ class Headers:
 
 
 PERIOD = 8064   # blocks of an outgoing-tag period (spec section 2)
-CASES = ['failed', 'killed', 'foreign', 'race', 'spent', 'backup', 'twofiles', 'unused', 'merge', 'busy', 'hold', 'changed', 'many', 'numbers', 'hostspent', 'hostreorg', 'older', 'requests', 'period', 'behind']
+CASES = ['failed', 'killed', 'foreign', 'race', 'spent', 'backup', 'twofiles', 'unused', 'merge', 'busy', 'hold', 'changed', 'many', 'numbers', 'hostspent', 'hostreorg', 'older', 'requests', 'period', 'behind',
+         'stated', 'unreadable', 'restores', 'copies', 'sendscan', 'hostwords']
 
 
 class YugenWalletStatesTest(YugenWalletRestoreTest):
@@ -259,6 +291,33 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         edited(lambda st, n: n.update(height=st['scanned']))
         assert_equal(self.state()['notes'][0]['height'], height)
 
+        print('   a note listed twice counts once, also while the engine does not run')
+        for again in ({}, {'nf': '33' * 32}):
+            stop_node(self.nodes[1], 1)
+            st = self.state()
+            st['notes'].append(dict(st['notes'][0], **again))
+            with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+                json.dump(st, f)
+            self.start1(engine='/usr/bin/false')
+            for _ in range(5):
+                b = self.balance()
+                assert b['yugen_status'] == 'scanning' and self.total() in (0, 2), b   # 0: cleared for a new scan
+                time.sleep(0.3)
+            self.restart()
+            self.right(a, 2)
+            assert_equal(len(self.state()['notes']), 1)
+
+        print('   a height of no block, and a reorganisation just above')
+        stop_node(self.nodes[1], 1)
+        st = self.state()
+        st['notes'][0]['height'] = 4294967295
+        with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+            json.dump(st, f)
+        self.other_branch(st['scanned'], [(self.other, 1)], self.nodes[0].getblockcount())
+        self.start1()
+        sync_blocks(self.nodes)
+        self.right(a, 2)
+
         print('   an earlier release made and scanned the account, a one-time address of before is not in it')
         n1 = self.restart(wipe='wallet')
         self.settled(2)
@@ -387,7 +446,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         with open(path, 'w') as f:
             f.write('yugenseed=%s\n' % OTHER)
         if replaced:
-            n1.z_importwallet(path)
+            assert_equal(n1.z_importwallet(path), None)
         else:
             self.fails(-4, 'may have been used', n1.z_importwallet, path)
         assert_equal(self.seed_lines(name + '2'), [OTHER] if replaced else own)
@@ -396,6 +455,41 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         print('   a new wallet')
         self.fresh()
         self.imports('new', True)
+
+        print('   the dump of an unused account does not take its place, made or not made yet')
+        dump = self.nodes[1].z_exportwallet('never1')   # (with the account of another dump by now)
+        n1 = self.fresh()
+        with open(n1.z_exportwallet('never2')) as f, open(dump, 'w') as g:
+            line = next(x for x in f if x.startswith('yugenseed='))
+            assert 'unused=1' in line
+            g.write(line)
+        n1 = self.fresh()
+        own = self.seed_lines('own1')
+        assert 'not imported' in n1.z_importwallet(dump)['warning']
+        assert_equal(self.seed_lines('own2'), own)
+        a = n1.z_getnewaddress('yugen', {'onetime': True})
+        self.pay(a, 4)
+        self.mine(20)
+        self.settled(4)
+        assert 'not imported' in n1.importwallet(dump)['warning']
+        self.fails(-4, 'may have been used', n1.z_importwallet, os.path.join(self.options.tmpdir, 'other'))
+        self.settled(4)
+        for engine in (None, '/usr/bin/false'):
+            n1 = self.restart(engine=engine, wipe='wallet')   # no seed record without an engine
+            if engine:
+                wait_for(lambda: os.path.exists(self.netdir('yugenwallet', 'wallet.json')))
+            assert 'not imported' in n1.z_importwallet(dump)['warning']
+            self.fails(-4, 'may have been used', n1.z_importwallet, os.path.join(self.options.tmpdir, 'other'))
+            self.restart()
+            self.settled(4)
+            assert_equal(self.seed_lines('own3' if engine else 'own4'), own)
+
+        n1 = self.restart(engine=None, wipe='fresh')
+        assert 'not imported' in n1.z_importwallet(dump)['warning']
+        self.restart()
+        self.settled(0)
+        with open(dump) as f:
+            assert self.seed_lines('own5')[0] not in f.read()
 
         print('   it gave an address out')
         n1 = self.fresh()
@@ -473,7 +567,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         dump = n1.z_exportwallet('never')
         n1 = self.fresh()
         n1.z_getnewaddress('yugen')
-        n1.z_importwallet(dump)
+        assert 'not imported' in n1.z_importwallet(dump)['warning']
         assert n1.validateaddress(k)['ismine']
 
     def case_busy(self):
@@ -614,6 +708,20 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             assert want - Decimal('0.11') < left < want - Decimal('0.1'), left
             want = left
 
+        print('   4,000 outgoing tags of payments that were never mined')
+        stop_node(self.nodes[1], 1)
+        st = self.state()
+        last = max(st['otag_counters'], key=int)
+        st['otag_counters'][last] += 4000
+        with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+            json.dump(st, f)
+        self.start1()
+        self.settled(want)
+        self.send(a, '0.1')
+        want = self.anchored()
+        self.restart(wipe='wallet')
+        self.settled(want)
+
     def case_period(self):
         n0 = self.nodes[0]
         n1 = self.fresh()
@@ -691,6 +799,326 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.settled(7)
         self.restart(wipe='wallet')
         self.settled(7)
+
+    def edits(self, text=None):
+        """What EDITS does from now on."""
+        path = os.path.join(self.options.tmpdir, 'change')
+        if text is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            self.script('change.new', text)
+            os.rename(os.path.join(self.options.tmpdir, 'change.new'), path)
+        return path
+
+    def rows(self, a, txid, height, want):
+        n1 = self.nodes[1]
+        assert self.zbalance(a) in (None, want)
+        assert Decimal(self.balance()['yugen']) in (0, want)
+        got = [(x['txid'], x['blockheight']) for x in n1.z_listunspent(0) if x.get('pool') == 'yugen']
+        assert_equal(got, [(txid, height)])
+        assert_equal([x['blockheight'] for x in n1.listtransactions('*', 1000) if x['txid'] == txid], [height])
+
+    def case_stated(self):
+        n0 = self.nodes[0]
+        n1 = self.fresh(engine=self.script('edits.py', EDITS % (sys.executable, self.edits(), WALLET)))
+        a = n1.z_getnewaddress('yugen', {'onetime': True})
+        txid = self.pay(a, 6)
+        height = next(h for h in range(n0.getblockcount(), 0, -1) if txid in n0.getblock(str(h))['tx'])
+        self.mine(20)
+        self.settled(6)
+        for h, t in ((4294967295, 'x'), (2147483648, ''), (0, txid), (5, '11' * 32)):
+            self.edits("for n in st['notes']: n.update(height=%d, txid=%r)" % (h, t))
+            self.mine(1)
+            self.settled_or_scanned(n0.getblockcount())
+            for _ in range(5):
+                self.rows(a, txid, height, 6)
+                time.sleep(0.3)
+        self.edits("for n in st['notes']: n.update(memo='ff' * 512)")   # the payer's bytes, not text
+        self.mine(1)
+        self.settled_or_scanned(n0.getblockcount())
+        assert_equal([(x['memo'], x.get('memoStr')) for x in n1.z_listunspent(0) if x['txid'] == txid], [('ff' * 512, None)])
+        self.settled(6)
+
+        print('   payments: the answer lost; lost with the state; an answer that cannot be read')
+        left = Decimal(6)
+        for change in ("out, code = b'', 1", "st, out, code = before, b'', 1", "out = b'{'"):
+            self.edits("if method == 'withdraw':\n    for n in st['notes']: n['height'] = 4294967295\n    " + change)
+            to = n1.getnewaddress()
+            sent = self.op(n1, n1.z_sendmany(a, [{'address': to, 'amount': 1}], 1))['txid']
+            assert sent in n1.getrawmempool()
+            assert_equal(self.total(), 0)   # the note is held until the payment is mined
+            n1.generate(1)
+            sync_blocks(self.nodes)
+            assert_equal(n1.getreceivedbyaddress(to), 1)
+            left -= 1 + Decimal('0.00255600')
+            assert_equal(self.anchored(), left)
+        self.edits()
+
+    def case_unreadable(self):
+        n1 = self.fresh()
+        a = n1.z_getnewaddress('yugen', {'onetime': True})
+        self.pay(a, 6)
+        self.mine(20)
+        self.settled(6)
+        path = self.netdir('yugenwallet', 'wallet.json')
+        for change in (lambda st: st.update(next_change='7'), lambda st: st.update(next_change=-1), lambda st: st.update(next_change=1 << 32),
+                       lambda st: st.pop('leaves'), lambda st: st['requests'].append([1]), lambda st: st['otag_counters'].update({'0': -1}),
+                       lambda st: st['notes'][0].pop('applied'), lambda st: st['notes'][0].update(v=1.5), lambda st: st.update(host_synced='1'),
+                       None):
+            stop_node(self.nodes[1], 1)
+            with open(path) as f:
+                good = f.read()
+            st = json.loads(good)
+            if change:
+                change(st)
+                bad = json.dumps(st)
+            else:
+                bad = json.dumps(st)[:-1] + ', "leaves": []}'   # twice
+            with open(path, 'w') as f:
+                f.write(bad)
+            n1 = self.start1()
+            for _ in range(8):
+                b = self.balance()
+                assert_equal((b['yugen_status'], b['yugen']), ('no_account', '0.00'))
+                time.sleep(0.5)
+            assert 'cannot be read' in b['yugen_sync_incomplete'], b
+            self.fails(-4, 'cannot be read', n1.z_getnewaddress, 'yugen')
+            with open(path) as f:
+                assert_equal(f.read(), bad)
+            stop_node(n1, 1)
+            with open(path, 'w') as f:
+                f.write(good)
+            self.start1()
+            self.settled(6)
+
+    def onetime(self):
+        a = self.nodes[1].z_getnewaddress('yugen', {'onetime': True})
+        return a, self.state()['requests'][-1]
+
+    def case_restores(self):
+        n0 = self.nodes[0]
+        self.fresh()
+        while n0.getblockcount() % DAY > DAY - 400:
+            self.mine(50)
+        late = []
+        given = []
+        want = 0
+        for _ in range(2):   # before each restore: one paid, one paid after it, one not paid
+            now, (day, number) = self.onetime()
+            given.append(number)
+            self.pay(now, 4)
+            want += 4
+            self.mine(20)
+            self.settled(want)
+            late.append(self.onetime()[0])
+            self.onetime()
+            self.restart(wipe='wallet')
+            self.settled(want)
+            self.pay(late.pop(), 2)
+            want += 2
+            self.mine(20)
+            self.settled(want)
+        a, (_, number) = self.onetime()
+        print('   numbers', given + [number])
+        assert given[1] >= 20 and number > given[1] + 20, (given, number)
+        for _ in range(2):
+            self.restart(wipe='wallet')
+            self.settled(want)
+        old, (day, number) = self.onetime()
+        for _ in range(10):
+            self.mine(DAY // 2)
+        self.settled(want)
+        self.restart(wipe='wallet')
+        self.settled(want)
+        self.pay(old, 8)   # given out before the restore, 5 days ago
+        self.pay(a, 16)
+        want += 24
+        self.mine(20)
+        self.settled(want)
+        self.restart(wipe='wallet')
+        self.settled(want)
+
+        print('   256 numbers beyond the highest paid one')
+        while n0.getblockcount() % DAY > DAY - 200:
+            self.mine(50)
+        for _ in range(2):
+            a, (day, number) = self.onetime()
+            self.pay(a, 32)
+            want += 32
+            self.mine(20)
+            self.settled(want)
+            stop_node(self.nodes[1], 1)
+            st = self.state()
+            st['requests'] += [[day, c] for c in range(number + 1, number + 256)]
+            with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+                json.dump(st, f)
+            self.start1()
+            self.settled(want)
+            last, got = self.onetime()
+            assert_equal(got, [day, number + 256])
+            for _ in range(2):
+                self.fails(-4, 'not paid yet', self.onetime)
+                assert_equal(self.state()['requests'][-1], [day, number + 256])
+            self.pay(last, 64)
+            self.fails(-4, 'not paid yet', self.onetime)
+            want += 64
+            self.mine(20)
+            self.settled(want)
+            assert_equal(self.onetime()[1], [day, number + 257])
+        self.restart(wipe='wallet')
+        self.settled(want)
+
+    def case_copies(self):
+        """One phrase in two wallets, used in turn: B is a finished restore of A."""
+        n0 = self.nodes[0]
+        self.fresh()
+
+        def swap(put, take):
+            stop_node(self.nodes[1], 1)
+            for d in filter(None, (put, take)):
+                os.makedirs(self.netdir('..', d), exist_ok=True)
+            for f in ('yugenwallet', 'wallet.dat'):
+                shutil.move(self.netdir(f), self.netdir('..', put, f))
+            self.wipe()
+            if take:
+                for f in ('yugenwallet', 'wallet.dat'):
+                    shutil.move(self.netdir('..', take, f), self.netdir(f))
+                self.start1()
+        swap('A', None)
+        self.start1()
+        self.restart(wipe='wallet')
+        self.settled(0)
+        swap('B', 'A')
+        want = 0
+        for days in (2, 9):
+            self.mine((n0.getblockcount() // DAY + days) * DAY + 20 - n0.getblockcount())
+            self.settled(want)
+            a, (day, number) = self.onetime()
+            self.pay(a, days)
+            want += days
+            self.mine(20)
+            self.settled(want)
+            swap('A', 'B')
+            self.settled(want)
+            b, (day2, number2) = self.onetime()
+            assert b != a and (day2, number2) == (day, number + 21), (day, number, day2, number2)
+            swap('B', 'A')
+            self.settled(want)
+
+    def case_sendscan(self):
+        n0 = self.nodes[0]
+        n1 = self.fresh()
+        a = n1.z_getnewaddress('yugen')
+        self.pay(a, 5)
+        while n0.getblockcount() < 1000:
+            self.mine(100)
+        self.mine(20)
+        self.settled(5)
+        n1 = self.restart(['-yugenscanchunk=50'], self.slow, 'wallet')
+        assert_equal(n1.z_getnewaddress('yugen'), a)
+        opid = n1.z_sendmany(a, [{'address': n0.getnewaddress(), 'amount': 1}], 1)
+        wait_for(lambda: n1.z_getoperationstatus([opid])[0]['status'] in ('success', 'failed'), 120)
+        st = n1.z_getoperationstatus([opid])[0]
+        assert st['status'] == 'failed' and 'scanned to block' in st['error']['message'], st
+        assert_equal(n1.getrawmempool(), [])
+        self.restart()
+        self.settled(5)
+
+    def case_hostwords(self):
+        if not HOSTD:
+            return
+        n0 = self.nodes[0]
+        words, asked = {}, []
+
+        class Proxy(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                try:
+                    with urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:%d' % HOST_PORTS[0], data=body), timeout=60) as r:
+                        code, answer = r.status, r.read()
+                except urllib.error.HTTPError as e:
+                    code, answer = e.code, e.read()
+                if json.loads(body)['method'] == 'yh_getpackages':
+                    v = json.loads(answer)
+                    for item in v.get('result') or []:
+                        asked.append(1)
+                        for k, w in words.items():
+                            if w == 'missing':
+                                item.pop(k, None)
+                            else:
+                                item[k] = w
+                    if words.get('twice') and v.get('result'):
+                        v['result'] += v['result']
+                    answer = json.dumps(v).encode()
+                self.send_response(code)
+                self.send_header('Content-Length', str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *a):
+                pass
+        port = HOST_PORTS[0] + 5
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Proxy)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        pair = ['-yugenhosts=127.0.0.1:%d,127.0.0.1:%d' % (port, HOST_PORTS[1])]
+        try:
+            n1 = self.fresh(pair)
+            a = n1.z_getnewaddress('yugen')
+            want = 0
+            for w in ({'height': 4294967295}, {'height': -1, 'txid': 7}, {'height': '5', 'txid': 'missing'}, {'height': 1.5, 'txid': 'x' * 70000},
+                      {'height': 'missing', 'twice': True}, {'height': 18446744073709551615, 'txid': None}):
+                words.clear()
+                words.update(w)
+                txid = self.pay(a, 2)
+                height = next(h for h in range(n0.getblockcount(), 0, -1) if txid in n0.getblock(str(h))['tx'])
+                self.mine(20)
+                want += 2
+                self.settled(want)
+                assert_equal([x['blockheight'] for x in n1.z_listunspent(0) if x['txid'] == txid], [height])
+            assert asked
+            words.clear()
+            words['height'] = 4294967295
+            left = want - 1 - Decimal('0.00255600')
+            self.send(a, 1)
+            assert_equal(self.anchored(), left)
+
+            print('   a queued payment')
+            self.script('edits.py', EDITS % (sys.executable, self.edits(), WALLET))
+            other = n0.z_getnewaddress('yugen')
+            for change in ("for p in st['pending_sends']:\n    if p['state'] == 'sent': p.update(state='failed', txid=None, error='no space left')",
+                           "if any(p['state'] == 'sent' for p in st['pending_sends']):\n    st, out, code = before, b'', 1"):
+                self.edits()
+                stop_node(n1, 1)
+                st = self.state()
+                st['resolved'] = {}   # so that the payment waits for a session again
+                with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+                    json.dump(st, f)
+                n1 = self.start1(pair, engine=os.path.join(self.options.tmpdir, 'edits.py'))
+                self.anchored()
+                self.edits(change)
+                opid = n1.z_sendmany(a, [{'address': other, 'amount': 1}], 1)
+
+                def over():
+                    n1.generate(1)
+                    sync_blocks(self.nodes)
+                    time.sleep(1)
+                    return n1.z_getoperationstatus([opid])[0]['status'] in ('success', 'failed')
+                wait_for(over, 200)
+                st = n1.z_getoperationstatus([opid])[0]
+                assert st['status'] == 'failed' and 'not known whether the queued payment was sent' in st['error']['message'], st
+                assert 'pay again only if' in st['error']['message'], st
+                self.edits()
+                left -= 1 + Decimal('0.00255600')
+                for _ in range(2):   # sent, and not sent again
+                    n1.generate(20)
+                    sync_blocks(self.nodes)
+                    assert_equal(self.anchored(), left)
+                assert 'waiting' not in [p['state'] for p in self.state()['pending_sends']]
+        finally:
+            self.edits()
+            server.shutdown()
+            self.restart()
 
     def case_hostspent(self):
         if not HOSTD:
@@ -802,7 +1230,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             have = {tuple(x) for x in self.state()['requests']}
             assert set(issued) <= have
             print('   listed: at most %d, after the scan %d' % (most, len(have)))
-            assert most <= 45 + 440
+            assert most <= 45 + 40, most
         for _ in range(4):
             self.mine(DAY // 2)
         self.settled(7)
@@ -813,17 +1241,17 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         print('   restored: a paid one stays listed after its 7 days, an unpaid one does not')
         a = n1.z_getnewaddress('yugen', {'onetime': True})
         day, number = self.state()['requests'][-1]
-        assert number < 40, number   # 20: the rescans listed 0 to 19 of this day
+        assert_equal(number, 20)   # the rescans listed 0 to 19 of this day
         self.pay(a, 2)
-        self.mine(DAY)   # a restore tries 0 to 39 of a past day, 0 to 19 of the current one
+        self.mine(DAY)
         self.settled(9)
         self.restart(wipe='wallet')
-        self.settled(2)   # (the 7 were paid to number 44 with none before it: past the gap)
+        self.settled(9)
         for _ in range(18):
             self.mine(DAY // 2)
-        self.settled(2)
+        self.settled(9)
         self.mine(20)
-        self.settled(2)
+        self.settled(9)
         have = [tuple(x) for x in self.state()['requests']]
         assert (day, number) in have and (day, number + 1) not in have, (day, number, have)
 
