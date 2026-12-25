@@ -4,7 +4,8 @@
 
 // Falcon multisig, relay policy (policy/pqmultisigpolicy.h): the input's form, the dust limit and the policy sigops,
 // against data/pq_multisig_static.json (the reference model's file). The node does not have the forms switched on:
-// `Forms` sets the switch for a test, and the last cases prove that nothing answers differently without it.
+// `Forms` sets the switch for a test, and the last cases prove that nothing answers differently without it
+// (that the node is built without it is pq_forms_tests' check).
 
 #include "chainparams.h"
 #include "coins.h"
@@ -35,10 +36,11 @@ const int NEVER = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
 const uint32_t PQREADY = 0x50515231;
 const int FALCON_HEIGHT = 5;   // PQREADY is at 1
 
-/** PQMultisigFormsBuilt()'s answer while it lives; off again afterwards. */
+/** PQMultisigFormsBuilt()'s answer while it lives; as the node is built afterwards. */
 struct Forms {
-    explicit Forms(bool on = true) { SetPQMultisigFormsBuiltForTest(on); }
-    ~Forms() { SetPQMultisigFormsBuiltForTest(false); }
+    const bool built;
+    explicit Forms(bool on = true) : built(PQMultisigFormsBuilt()) { SetPQMultisigFormsBuiltForTest(on); }
+    ~Forms() { SetPQMultisigFormsBuiltForTest(built); }
 };
 
 struct PolicySetup : public TestingSetup {
@@ -50,7 +52,6 @@ struct PolicySetup : public TestingSetup {
     }
     ~PolicySetup()
     {
-        SetPQMultisigFormsBuiltForTest(false);
         for (auto idx : {Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_OVERWINTER}) UpdateNetworkUpgradeParameters(idx, NEVER);
         UpdateRegtestPQFeatures(NEVER, 0, 0);
         mapArgs.erase("-pqfalconheight");
@@ -441,7 +442,7 @@ BOOST_AUTO_TEST_CASE(help_names_the_fields)
 // Not switched on: the four calls answer as before they were filled, whatever they are handed.
 BOOST_AUTO_TEST_CASE(off_the_four_calls)
 {
-    BOOST_REQUIRE(!PQMultisigFormsBuilt());
+    Forms off(false);
     BOOST_CHECK_EQUAL(PQMultisigOpcodeSigOps(), 0U);
     BOOST_CHECK_EQUAL(PQMultisigDustInputSize(), 0U);
     for (size_t n = 1; n <= MAX_PQ_MULTISIG_KEYS; n++) {
@@ -458,7 +459,7 @@ BOOST_AUTO_TEST_CASE(off_the_four_calls)
 // Not switched on: relay answers for the model's rows as a node without this file's rules.
 BOOST_AUTO_TEST_CASE(off_relay_answers)
 {
-    BOOST_REQUIRE(!PQMultisigFormsBuilt());
+    Forms off(false);
     // Sigops: OP_CHECKPQSIG alone is counted. The rows in the file's order.
     const std::vector<UniValue>& rows = Static()["sigops"].getValues();
     const std::vector<unsigned int> before = {0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0, 20};
@@ -495,7 +496,7 @@ BOOST_AUTO_TEST_CASE(off_relay_answers)
     BOOST_CHECK(wrapped.Standard());
     BOOST_CHECK_EQUAL(wrapped.SigOps(), 0U);
     {
-        Forms on;   // the same input with the forms: 320 is above the 15 a redeem script may have
+        Forms on(true);   // the same input with the forms: 320 is above the 15 a redeem script may have
         BOOST_CHECK(!wrapped.Standard());
         BOOST_CHECK_EQUAL(wrapped.SigOps(), 320U);
     }

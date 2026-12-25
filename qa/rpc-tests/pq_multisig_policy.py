@@ -110,6 +110,7 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
         super().__init__()
         self.num_nodes = 4
         self.cache_behavior = 'clean'
+        self.base = os.environ.get('PQ_MULTISIG_BASE_YCASHD')
 
     def node_args(self, i, extra=None):
         args = list(YCASH_UPGRADE_ARGS) + [
@@ -118,10 +119,11 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
             '-acceptnonstdtxn=0', '-txindex', '-experimentalfeatures', '-insightexplorer']
         if i < 2:
             args.append('-pqmultisigforms')
+        elif not (i == 2 and self.base):
+            args.append('-pqmultisigforms=0')       # as built today; the base binary does not know the option
         return args + list(extra or [])
 
     def setup_network(self, split=False):
-        self.base = os.environ.get('PQ_MULTISIG_BASE_YCASHD')
         self.nodes = [start_node(i, self.options.tmpdir, self.node_args(i), binary=self.base if i == 2 else None) for i in range(4)]
         for i in (1, 2, 3):
             connect_nodes_bi(self.nodes, 0, i)
@@ -347,6 +349,9 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
 
         print('== below Falcon (%d): no output to the script is relayed' % FALCON_H)
         self.mine_to(104)
+        feature = {'height': FALCON_H, 'useheight': H_U, 'nextblock': False, 'maxk': 5, 'maxn': 16}
+        for n in self.nodes:
+            assert_equal(n.getblockchaininfo()['pqfeatures']['multisig'], feature)
         self.pq_spk = hex_str_to_bytes(node.validateaddress(node.getnewaddress('pqslh'))['scriptPubKey'])
         fund_a = self.wallet_tx([(VALUE, p23.spk), (VALUE, p23.spk), (VALUE, p23.spk)])
         self.relay_refused(fund_a, 'scriptpubkey', 'an output to a 2-of-3, next block 105')
@@ -375,6 +380,9 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
 
         print('== from first use (%d): relay' % H_U)
         self.mine_to(H_U - 1)
+        feature['nextblock'] = True
+        for n in self.nodes:
+            assert_equal(n.getblockchaininfo()['pqfeatures']['multisig'], feature)
         self.relay_refused(self.wallet_tx([(2540, p23.spk)]), 'dust', 'an output of 2,540 zatoshi')
         dust_txid = self.relay_accepted(self.wallet_tx([(2541, p516.spk)]), 'an output of 2,541 zatoshi')
         wrapper = bytes([0xa9, 0x14]) + hash160(p23.spk) + bytes([0x87])
@@ -491,7 +499,7 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
         assert_start_raises_init_error(4, self.options.tmpdir, self.node_args(0, ['-mineraddress=%s' % a23]),
                                        "Invalid address for -mineraddress=<addr>: '%s' (%s)" % (a23, NO_COINBASE))
         bitcoind_processes.pop(4, None)
-        assert_start_raises_init_error(4, self.options.tmpdir, self.node_args(2, ['-mineraddress=%s' % a23]),
+        assert_start_raises_init_error(4, self.options.tmpdir, self.node_args(3, ['-mineraddress=%s' % a23]),
                                        "Invalid address for -mineraddress=<addr>: Unable to parse '%s' as a Ycash address.)" % a23)
         bitcoind_processes.pop(4, None)
         for chain, args in [('main', [])] + [(p, ['-testnet=1', '-testnetprofile=' + p]) for p in ('fast', 'slow', 'legacy')]:

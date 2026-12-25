@@ -517,7 +517,7 @@ Relay (`src/policy/pqmultisigpolicy.h`; specification 3.6), from the first-use h
 A multisig address receives no coinbase: `-mineraddress` and `getcoinbasetemplatefor` refuse it with "a multisig address
 cannot receive a coinbase". It holds no YED and funds no Yugen bundle deposit.
 
-    -pqmultisigforms    test only, regtest only: sets the switch in a build that has it off
+    -pqmultisigforms    test only, regtest only: sets the switch, whatever the build has; -pqmultisigforms=0 clears it
 
 Tests: `src/test/pq_multisig_policy_tests.cpp`, `qa/rpc-tests/pq_multisig_policy.py`.
 
