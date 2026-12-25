@@ -81,7 +81,7 @@ def sha256(b):
 
 
 def hash160(b):
-    return hashlib.new('ripemd160', sha256(b)).digest()
+    return ym.hash160(b)
 
 
 class Policy(object):
