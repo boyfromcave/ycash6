@@ -29,6 +29,9 @@ the index, the script and address calls and the help of every call.
 - the address in validateaddress, z_validateaddress, their help, z_mergetoaddress and a send above the balance
 - nodes 2 and 3 follow the same chain, know no such address, have no pq_multisig pool and answer alike
 - -pqmultisigforms is refused off regtest
+- the YED module (the second part, a network of its own with the vault upgrade and Falcon at 200, run by the first):
+  from the Falcon height a TRANSFER or a MINT with its YED output at the script is refused by the mempool and in a
+  block, bad-yed-holder; the same TRANSFER to a Falcon key is taken
 
     ZCASHD=<ycashd> python qa/rpc-tests/pq_multisig_policy.py --portseed=<n> --tmpdir=<dir>
 """
@@ -37,7 +40,9 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
+from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import CTxOut
@@ -48,7 +53,12 @@ from test_framework.util import (
 )
 from test_framework import pq
 from test_framework import vault as v
-from test_framework.yellowback_util import YCASH_UPGRADE_ARGS, mine_block_raw, template_coinbase
+from test_framework import yellowback_model as ym
+from test_framework.yellowback_attest import ArmedModeMixin
+from test_framework.yellowback_util import (
+    POOLS, REF_LAG, YCASH_UPGRADE_ARGS, YellowbackTestFramework, _select_funding, _spk_of_address, build_mint_tx,
+    mine_block_raw, template_coinbase,
+)
 
 PQ_H, FALCON_H, H_U, STEP1, STEP2 = 5, 110, 120, 160, 170
 OP_CHECKPQMULTISIG = 0xc3
@@ -536,6 +546,85 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
             same('help', command)
         print('    %d blocks, the pools, the index, the script and address calls and the help of %d calls' % (node.getblockcount() + 1, len(commands)))
 
+        print('== the YED module, on a network of its own')
+        run = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), '--yed', '--srcdir=' + self.options.srcdir,
+                              '--tmpdir=' + os.path.join(self.options.tmpdir, 'yed'), '--portseed=%d' % (self.options.port_seed + 1)],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1500)
+        print(run.stdout.decode())
+        assert_equal(run.returncode, 0)
+
+
+YED_FALCON_H = 200
+HOLDER = 'bad-yed-holder'
+
+
+class PQMultisigYedTest(ArmedModeMixin, YellowbackTestFramework):
+    """bad-yed-holder for a YED output at the script, from the Falcon height (specification 5)."""
+
+    def add_options(self, parser):
+        super().add_options(parser)
+        parser.add_option('--yed', dest='yed', default=False, action='store_true', help='this part of the test')
+
+    def node_args(self, i, extra=None):
+        return super().node_args(i, list(extra or []) + ['-pqfalconheight=%d' % YED_FALCON_H, '-pqmultisigforms'])
+
+    def raw_transfer(self, node, coin, spk):
+        """A TRANSFER of the wallet's P2PKH token `coin` to one YED output at `spk`, with a funding input and change."""
+        utxos, total = _select_funding(node, 10000)
+        vouts = [(10000, spk), (coin['valueZat'] + total - 20000, _spk_of_address(node.getnewaddress())),
+                 (0, bytes([ym.OP_RETURN]) + ym.push(ym.encode_transfer([(0, coin['cents'])])))]
+        ins = [(coin['txid'], coin['vout'], b'', 0xFFFFFFFF)] + [(u['txid'], u['vout'], b'', 0xFFFFFFFF) for u in utxos]
+        signed = node.signrawtransaction(ym.serialize_tx_v4(ins, vouts, 0, node.getblockcount() + 30).hex())
+        assert signed['complete'], signed
+        return signed['hex']
+
+    def refused(self, node, hex_, label):
+        try:
+            node.sendrawtransaction(hex_)
+            raise AssertionError('%s: relayed' % label)
+        except JSONRPCException as e:
+            assert HOLDER in e.error['message'], (label, e.error['message'])
+        best = node.getbestblockhash()
+        result, _ = mine_block_raw(self.nodes[POOLS[2]], [hex_])
+        assert_equal(result, 'bad-yellowback-' + HOLDER, label)
+        assert_equal(node.getbestblockhash(), best)
+        print('    refused   %s, by the mempool and in a block: %s' % (label, result))
+
+    def run_test(self):
+        user = self.nodes[0]
+        hashes = [bytes([i + 1]) + bytes(31) for i in range(3)]
+        spk = bytes([32]) + sha256(b'YcashPQMultisig1\x02' + bytes([2, 3]) + b''.join(hashes)) + bytes([0x52, OP_CHECKPQMULTISIG])
+        assert_equal(user.decodescript(spk.hex())['type'], 'pqmultisig')
+        falcon = pq.pqpkh_script(pq.SCHEME_FN_DSA_512, bytes(range(32)))
+
+        self.activate(POOLS, quote_usd=Decimal('4.00'))
+        self.mine_round_robin(POOLS, REF_LAG + 1)
+        self.mint(user, 10000, 48)                       # below the Falcon height: the token is at a P2PKH key of the wallet
+        self.sync_all()
+        self.mine(POOLS[1])
+        coin = [c for c in user.yed_listunspent() if c['cents'] == 10000 and len(c['address']) == 35][0]
+        assert user.getblockcount() < YED_FALCON_H - 1, user.getblockcount()
+        self.mine_round_robin(POOLS, YED_FALCON_H - 1 - user.getblockcount())
+        assert_equal(user.yed_getinfo()['params']['pq']['falconHeight'], YED_FALCON_H)
+        print('    the next block is %d, the Falcon height' % (user.getblockcount() + 1))
+
+        self.refused(user, self.raw_transfer(user, coin, spk), 'a TRANSFER to the script')
+        r = user.yed_getinfo()['height'] - REF_LAG
+        coll = user.yed_estimatecollateral(10000, 48)['requiredZat']
+        payee = user.yed_getfeepayee(r)['default']['payoutAddress']
+        mint, _ = build_mint_tx(user, 10000, 48, r, coll, fee_addr=payee, token_script=spk)
+        self.refused(user, mint, 'a MINT with its token at the script')
+        assert any((c['txid'], c['vout']) == (coin['txid'], coin['vout']) for c in user.yed_listunspent())   # not burned
+        # The same TRANSFER to a Falcon key is taken and mined: the refusals above are the script's.
+        txid = user.sendrawtransaction(self.raw_transfer(user, coin, falcon))
+        self.sync_all()
+        self.mine(POOLS[0])
+        assert_equal([a['cents'] for a in user.yed_gettxinfo(txid)['assigned'] if a['cents'] > 0], [10000])
+        print('    ACCEPTED  the same TRANSFER to a Falcon key, block %d' % user.getblockcount())
+
 
 if __name__ == '__main__':
-    PQMultisigPolicyTest().main()
+    if '--yed' in sys.argv:
+        PQMultisigYedTest().main()
+    else:
+        PQMultisigPolicyTest().main()
