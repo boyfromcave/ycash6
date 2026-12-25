@@ -10,17 +10,29 @@
 #include "chainparams.h"
 #include "clientversion.h"
 #include "coins.h"
+#include "addressindex.h"
 #include "consensus/validation.h"
+#include "crypto/pq/sign.h"
 #include "crypto/pq/scheme.h"
+#include "experimental_features.h"
 #include "hash.h"
 #include "key_io.h"
+#include "keystore.h"
 #include "main.h"
 #include "policy/policy.h"
 #include "policy/pqfeatures.h"
+#include "pqkey.h"
+#include "rpc/server.h"
+#include "script/ismine.h"
+#include "script/sign.h"
+#include "spentindex.h"
 #include "script/standard.h"
 #include "streams.h"
 #include "test/pq_hooks_forced.h"
 #include "test/test_bitcoin.h"
+#include "txdb.h"
+#include "undo.h"
+#include "txmempool.h"
 #include "util/strencodings.h"
 #include "valuepools.h"
 #include "vault/template.h"
@@ -32,6 +44,12 @@
 #include <boost/test/unit_test.hpp>
 
 #include <set>
+
+#include <univalue.h>
+
+// rpc/rawtransaction.cpp, rpc/blockchain.cpp
+CTxDestination SpentInfoDestination(const COutPoint& prevout, CSpentIndexValue& spentInfo, std::map<uint256, CTransaction>* prevTxs);
+UniValue blockToDeltasJSON(const CBlock& block, const CBlockIndex* blockindex);
 
 typedef std::vector<unsigned char> valtype;
 
@@ -85,6 +103,40 @@ CMutableTransaction Tx(size_t inputs, uint32_t lockTime)
     for (size_t i = 0; i < inputs; i++) m.vin.push_back(CTxIn(COutPoint(uint256S("77"), i)));
     m.vout.push_back(CTxOut(1000, CScript() << OP_TRUE));
     return m;
+}
+
+std::string MultisigAddress()
+{
+    valtype data = {0x4C, 0x55, 0x84};
+    data.insert(data.end(), HASH.begin(), HASH.end());
+    return EncodeBase58Check(data);
+}
+
+/** The answer of an RPC, or its error text after "error: ". */
+UniValue Call(const std::string& name, const UniValue& params)
+{
+    try {
+        const CRPCCommand* cmd = tableRPC[name];
+        BOOST_REQUIRE_MESSAGE(cmd, name);
+        return (*cmd->actor)(params, false);
+    } catch (const UniValue& e) {
+        return UniValue("error: " + find_value(e, "message").get_str());
+    }
+}
+
+/** The address index key of the multisig output of HASH. */
+uint160 MultisigIndexKey()
+{
+    valtype data = {0x02};
+    data.insert(data.end(), HASH.begin(), HASH.end());
+    return Hash160(data);
+}
+
+UniValue Params1(const UniValue& a)
+{
+    UniValue params(UniValue::VARR);
+    params.push_back(a);
+    return params;
 }
 
 } // namespace
@@ -482,6 +534,289 @@ BOOST_AUTO_TEST_CASE(relay_refusal_with_two_parents)
     // The coins handed on are those of the inputs, in input order; an output that does not exist is an empty one.
     BOOST_CHECK_EQUAL(ask({b2, a1, b0, a0, b9}, forced::GROUP_LOCKTIME, 17), "pq-shared-signature-not-yet");
     BOOST_CHECK(forced::relaySpent == (std::vector<CTxOut>{txB.vout[2], txA.vout[1], txB.vout[0], txA.vout[0], CTxOut()}));
+}
+
+// The pool's parents are read without a copy for an announcement: the same answer and the same coins as the view gives.
+BOOST_AUTO_TEST_CASE(relay_refusal_without_copies)
+{
+    Consensus::Params p = Params().GetConsensus();
+    p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 10;
+    p.pqFalconHeight = 0;
+    p.pqBonsaiHeight = 16;
+    p.nPQFeaturesUseHeight = 18;
+    CCoinsViewDummy base;
+    CCoinsViewCache tip(&base);
+    CTxMemPool pool(::minRelayTxFee);
+    // A in the chain with output 1 spent; B in the pool only; C in both, the chain's copy with output 0 spent.
+    CMutableTransaction a = Tx(1, 1), b = Tx(1, 2), c = Tx(1, 3);
+    a.vout = {CTxOut(1, PQPKH(BONSAI)), CTxOut(2, PQPKH(BONSAI)), CTxOut(3, CScript() << OP_NOP)};
+    b.vout = {CTxOut(4, CScript() << OP_DROP), CTxOut(5, PQPKH(BONSAI)), CTxOut(6, CScript() << OP_RETURN << OP_3 << OP_CHECKPQSIG)};
+    c.vout = {CTxOut(7, Multisig()), CTxOut(8, CScript() << OP_DUP)};
+    const CTransaction txA(a), txB(b), txC(c);
+    tip.ModifyCoins(txA.GetHash())->FromTx(txA, 1);
+    tip.ModifyCoins(txA.GetHash())->Spend(1);
+    tip.ModifyCoins(txC.GetHash())->FromTx(txC, 1);
+    tip.ModifyCoins(txC.GetHash())->Spend(0);
+    TestMemPoolEntryHelper entry;
+    pool.addUnchecked(txB.GetHash(), entry.FromTx(b));
+    pool.addUnchecked(txC.GetHash(), entry.FromTx(c));
+    const CCoinsViewMemPool view(&tip, pool);
+
+    const auto out = [](const CTransaction& tx, uint32_t n) { return COutPoint(tx.GetHash(), n); };
+    const COutPoint unknown(uint256S("99"), 0);
+    struct Case { std::vector<COutPoint> outs; const char* at17; };
+    const Case cases[] = {
+        {{out(txA, 2)}, ""},
+        {{out(txA, 0)}, "pq-bonsai-not-yet"},                 // a coin of the chain
+        {{out(txA, 1)}, ""},                                  // spent in the chain
+        {{out(txA, 9)}, ""},                                  // no such output
+        {{out(txB, 0)}, ""},
+        {{out(txB, 1)}, "pq-bonsai-not-yet"},                 // a coin of the pool
+        {{out(txB, 2)}, ""},                                  // unspendable: not a coin
+        {{out(txB, 9)}, ""},
+        {{out(txC, 0)}, "pq-multisig-not-yet"},               // the pool's transaction, not the chain's spent copy
+        {{out(txC, 1)}, ""},
+        {{unknown}, ""},
+        {{out(txA, 2), unknown, out(txB, 0), out(txC, 0)}, "pq-multisig-not-yet"},
+        {{out(txC, 1), out(txB, 1), out(txA, 0)}, "pq-bonsai-not-yet"},
+    };
+    for (const Case& k : cases) {
+        for (const int h : {17, 18}) {
+            for (const uint32_t lockTime : {0U, forced::GROUP_LOCKTIME}) {
+                CMutableTransaction m = Tx(k.outs.size(), lockTime);
+                for (size_t i = 0; i < k.outs.size(); i++) m.vin[i].prevout = k.outs[i];
+                const CTransaction tx(m);
+                forced::relaySpent.clear();
+                const std::string copied = PQFeatureRelayRefusal(tx, view, p, h).value_or("");
+                const std::vector<CTxOut> copiedSpent = forced::relaySpent;
+                forced::relaySpent.clear();
+                const std::string direct = PQFeatureRelayRefusal(tx, tip, pool, p, h).value_or("");
+                BOOST_CHECK_EQUAL(direct, copied);
+                BOOST_CHECK(forced::relaySpent == copiedSpent);
+                BOOST_CHECK_EQUAL(forced::relaySpent.size(), h == 17 ? k.outs.size() : 0U);
+                if (lockTime == 0) BOOST_CHECK_EQUAL(direct, h == 17 ? k.at17 : "");
+                else BOOST_CHECK_EQUAL(direct, h == 17 ? "pq-shared-signature-not-yet" : "");
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_address_answers)
+{
+    const std::string rqk = MultisigAddress();
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        const UniValue v = Call("validateaddress", Params1(rqk));
+        BOOST_REQUIRE(v.isObject());
+        BOOST_CHECK_EQUAL(find_value(v, "isvalid").get_bool(), on);
+        const UniValue z = Call("z_validateaddress", Params1(rqk));
+        BOOST_REQUIRE(z.isObject());
+        BOOST_CHECK_EQUAL(find_value(z, "isvalid").get_bool(), on);
+        if (!on) {
+            BOOST_CHECK_EQUAL(v.size(), 1U);
+            BOOST_CHECK_EQUAL(z.size(), 1U);
+            continue;
+        }
+        BOOST_CHECK_EQUAL(find_value(v, "address").get_str(), rqk);
+        BOOST_CHECK_EQUAL(find_value(v, "scriptPubKey").get_str(), HexStr(Multisig()));
+        if (v.exists("ismine")) BOOST_CHECK_EQUAL(find_value(v, "ismine").get_bool(), false);
+        BOOST_CHECK_EQUAL(find_value(v, "isscript").get_bool(), false);
+        BOOST_CHECK(find_value(v, "pqkeyhash").isNull());
+        BOOST_CHECK_EQUAL(find_value(z, "address").get_str(), rqk);
+        BOOST_CHECK_EQUAL(find_value(z, "address_type").get_str(), "pqmultisig");
+        if (z.exists("ismine")) BOOST_CHECK_EQUAL(find_value(z, "ismine").get_bool(), false);
+        for (const UniValue* answer : {&v, &z}) {
+            BOOST_CHECK_EQUAL(find_value(*answer, "pqscheme").get_int(), 2);
+            const UniValue ms = find_value(*answer, "pqmultisig");
+            BOOST_REQUIRE(ms.isObject());
+            BOOST_CHECK_EQUAL(ms.size(), 3U);
+            BOOST_CHECK_EQUAL(find_value(ms, "policyhash").get_str(), HexStr(HASH.begin(), HASH.end()));
+            BOOST_CHECK(ms.exists("k") && ms["k"].isNull());
+            BOOST_CHECK(ms.exists("n") && ms["n"].isNull());
+        }
+    }
+}
+
+// getaddressutxos: the request's address gives the key of type 5, and the row found under it is named as asked.
+BOOST_AUTO_TEST_CASE(rpc_address_index)
+{
+    const std::string rqk = MultisigAddress();
+    const bool before = fExperimentalInsightExplorer, beforeIndex = fAddressIndex;
+    fExperimentalInsightExplorer = fAddressIndex = true;
+    const uint160 key = MultisigIndexKey();
+    {
+        Switches s(true, true);
+        BOOST_CHECK(Multisig().AddressHash() == key);
+    }
+    // One row under each type with this hash: only the multisig one is the address's.
+    BOOST_REQUIRE(pinsightExplorerDB->UpdateAddressUnspentIndex({
+        {CAddressUnspentKey(CScript::P2PQMULTISIG, key, uint256S("51"), 1), CAddressUnspentValue(500, Multisig(), 7)},
+        {CAddressUnspentKey(CScript::P2PQPKH, key, uint256S("52"), 2), CAddressUnspentValue(900, PQPKH(FALCON), 8)},
+    }));
+    UniValue request(UniValue::VOBJ), addresses(UniValue::VARR);
+    addresses.push_back(rqk);
+    request.pushKV("addresses", addresses);
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        const UniValue r = Call("getaddressutxos", Params1(request));
+        if (!on) {
+            BOOST_CHECK_EQUAL(r.get_str(), "error: Invalid address");
+            continue;
+        }
+        BOOST_REQUIRE_MESSAGE(r.isArray(), r.write());
+        BOOST_REQUIRE_EQUAL(r.size(), 1U);
+        BOOST_CHECK_EQUAL(find_value(r[0], "address").get_str(), rqk);
+        BOOST_CHECK_EQUAL(find_value(r[0], "txid").get_str(), uint256S("51").GetHex());
+        BOOST_CHECK_EQUAL(find_value(r[0], "satoshis").get_int64(), 500);
+    }
+    fExperimentalInsightExplorer = before;
+    fAddressIndex = beforeIndex;
+}
+
+BOOST_AUTO_TEST_CASE(rpc_spent_and_block_deltas)
+{
+    const std::string rqk = MultisigAddress();
+    const KeyIO keyIO(Params());
+    CMutableTransaction parent = Tx(1, 0);
+    parent.vout = {CTxOut(500, Multisig()), CTxOut(600, PQPKH(FALCON))};
+    const CTransaction parentTx(parent);
+    CMutableTransaction cb = parent;
+    cb.vin[0].prevout.SetNull();
+    CBlock block;
+    block.vtx.push_back(CTransaction(cb));
+    BOOST_REQUIRE(block.vtx[0].IsCoinBase());
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        const uint160 key = MultisigIndexKey();
+        // The input of a spend: the index row says type 5 and the key; the address is read from the parent.
+        std::map<uint256, CTransaction> prevTxs = {{parentTx.GetHash(), parentTx}};
+        CSpentIndexValue info(uint256S("53"), 0, 9, 500, CScript::P2PQMULTISIG, key);
+        CTxDestination dest = SpentInfoDestination(COutPoint(parentTx.GetHash(), 0), info, &prevTxs);
+        BOOST_CHECK(dest == (on ? CTxDestination(CPQMultisigID(FALCON, HASH)) : CTxDestination(CNoDestination())));
+        // A row that does not match the parent's output names nothing: the other output, another key, type 4.
+        BOOST_CHECK(!IsValidDestination(SpentInfoDestination(COutPoint(parentTx.GetHash(), 1), info, &prevTxs)));
+        CSpentIndexValue otherKey(uint256S("53"), 0, 9, 500, CScript::P2PQMULTISIG, uint160(std::vector<unsigned char>(20, 1)));
+        BOOST_CHECK(!IsValidDestination(SpentInfoDestination(COutPoint(parentTx.GetHash(), 0), otherKey, &prevTxs)));
+        CSpentIndexValue asKey(uint256S("53"), 0, 9, 500, CScript::P2PQPKH, key);
+        BOOST_CHECK(!IsValidDestination(SpentInfoDestination(COutPoint(parentTx.GetHash(), 0), asKey, &prevTxs)));
+
+        // getblockdeltas: the output's address.
+        LOCK(cs_main);
+        const UniValue deltas = blockToDeltasJSON(block, chainActive.Tip());
+        const UniValue outputs = find_value(find_value(deltas, "deltas")[0], "outputs");
+        BOOST_REQUIRE_EQUAL(outputs.size(), 2U);
+        if (on) BOOST_CHECK_EQUAL(find_value(outputs[0], "address").get_str(), rqk);
+        else BOOST_CHECK(!outputs[0].exists("address"));
+        BOOST_CHECK_EQUAL(find_value(outputs[0], "satoshis").get_int64(), 500);
+        BOOST_CHECK_EQUAL(find_value(outputs[1], "address").get_str(), keyIO.EncodeDestination(CPQKeyID(FALCON, HASH)));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(rpc_transparent_pools)
+{
+    const fs::path dir = fs::temp_directory_path() / fs::unique_path("pq-hooks-pools-%%%%-%%%%");
+    const auto ids = [](const UniValue& arr, const char* key) {
+        std::vector<std::string> v;
+        for (size_t i = 0; i < arr.size(); i++) v.push_back(find_value(arr[i], key).getValStr());
+        return v;
+    };
+    const auto zat = [](const UniValue& arr, const char* key, const std::string& id) -> int64_t {
+        for (size_t i = 0; i < arr.size(); i++)
+            if (find_value(arr[i], key).getValStr() == id) return find_value(arr[i], "chainValueZat").get_int64();
+        return -1;
+    };
+    const std::vector<std::string> pools = {"transparent_ecc", "transparent_pq", "pq_channel", "vault", "vault_intent"};
+    for (const bool on : {true, false}) {
+        for (const int bonsaiHeight : {300, NEVER}) {
+            Switches s(on, on);
+            UpdateRegtestPQFeatures(bonsaiHeight, 0, 0);
+            valuepools::Open(dir, true);
+            BOOST_REQUIRE(valuepools::IsOpen());
+            uint256 hGenesis = Params().GenesisBlock().GetHash(), h1 = uint256S("61");
+            CBlockIndex iGenesis, i1;
+            iGenesis.phashBlock = &hGenesis;
+            iGenesis.nHeight = 0;
+            i1.phashBlock = &h1;
+            i1.pprev = &iGenesis;
+            i1.nHeight = 1;
+            CMutableTransaction cb = Tx(1, 0);
+            cb.vin[0].prevout.SetNull();
+            cb.vout = {CTxOut(500, Multisig()), CTxOut(70, PQPKH(BONSAI)), CTxOut(30, PQPKH(FALCON)), CTxOut(9, CScript() << OP_TRUE)};
+            CBlock b1;
+            b1.vtx.push_back(CTransaction(cb));
+            valuepools::BlockConnected(b1, CBlockUndo(), &i1);
+            const UniValue j = valuepools::TransparentPoolsToJSON(&i1, true);
+            valuepools::Close();
+            BOOST_REQUIRE_MESSAGE(find_value(j, "monitored").get_bool(), j.write());
+
+            std::vector<std::string> expectedPools = pools;
+            if (on) expectedPools.push_back("pq_multisig");
+            BOOST_CHECK(ids(find_value(j, "pools"), "id") == expectedPools);
+            std::vector<std::string> expectedSchemes = {"1", "2"};
+            if (on && bonsaiHeight != NEVER) expectedSchemes.push_back("3");
+            BOOST_CHECK(ids(find_value(j, "pq_by_scheme"), "pqscheme") == expectedSchemes);
+            BOOST_CHECK_EQUAL(zat(find_value(j, "pq_by_scheme"), "pqscheme", "2"), 30);
+            if (on) {
+                BOOST_CHECK_EQUAL(zat(find_value(j, "pools"), "id", "pq_multisig"), 500);
+                BOOST_CHECK_EQUAL(zat(find_value(j, "pools"), "id", "transparent_pq"), 100);
+                if (bonsaiHeight != NEVER) {
+                    BOOST_CHECK_EQUAL(zat(find_value(j, "pq_by_scheme"), "pqscheme", "3"), 70);
+                    BOOST_CHECK_EQUAL(find_value(find_value(j, "pq_by_scheme")[2], "pqschemename").get_str(), "Bonsai");
+                }
+            } else {
+                BOOST_CHECK_EQUAL(zat(find_value(j, "pools"), "id", "transparent_pq"), 30);
+            }
+        }
+    }
+    fs::remove_all(dir);
+}
+
+BOOST_AUTO_TEST_CASE(rpc_coinbase_template_refusal)
+{
+    UniValue tmpl(UniValue::VOBJ);
+    tmpl.pushKV("previousblockhash", uint256S("71").GetHex());
+    tmpl.pushKV("txids", UniValue(UniValue::VARR));
+    UniValue params(UniValue::VARR);
+    params.push_back(MultisigAddress());
+    params.push_back(tmpl);
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        BOOST_CHECK_EQUAL(Call("getcoinbasetemplatefor", params).getValStr(),
+                          on ? "error: a multisig address cannot receive a coinbase" : "error: Invalid address");
+    }
+}
+
+// The wallet's key store holds a Falcon key whose hash is the policy hash of the output: the output is still not the
+// wallet's to select, and the one-key signer does not sign it.
+BOOST_AUTO_TEST_CASE(not_mine_and_not_signed_by_one_key)
+{
+    CPQKey key;
+    BOOST_REQUIRE(key.Set(FALCON, CPQKey::Secret(pq::SeedSize(FALCON), 5)));
+    const CPQKeyID id = key.GetID();
+    BOOST_REQUIRE_EQUAL((int)id.scheme, (int)FALCON);
+    CBasicKeyStore keystore;
+    BOOST_REQUIRE(keystore.AddPQKey(key));
+    const CScript keyScript = GetScriptForPQKey(id);
+    const CScript multisig = CScript() << valtype(id.hash.begin(), id.hash.end()) << OP_2 << OP_CHECKPQMULTISIG;
+    CMutableTransaction spend = Tx(1, 0);
+    const uint32_t branch = 0x50515231;
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        BOOST_CHECK_EQUAL(IsMine(keystore, keyScript), ISMINE_SPENDABLE);
+        BOOST_CHECK_EQUAL(IsMine(keystore, multisig), ISMINE_NO);
+        BOOST_CHECK_EQUAL(IsMine(keystore, CTxDestination(CPQMultisigID(FALCON, id.hash))), ISMINE_NO);
+
+        const PrecomputedTransactionData txdata(spend, {CTxOut(1000, multisig)});
+        SignatureData one;
+        BOOST_CHECK(!ProduceSignature(MutableTransactionSignatureCreator(&keystore, &spend, txdata, 0, 1000, SIGHASH_ALL), multisig, one, branch));
+        BOOST_CHECK(one.scriptSig.empty());
+
+        // Two partly signed copies: the longer one is kept, as for every form one call cannot combine.
+        const SignatureData shorter(CScript() << valtype(10, 1)), longer(CScript() << valtype(10, 2) << valtype(20, 3));
+        const BaseSignatureChecker checker;
+        BOOST_CHECK(CombineSignatures(multisig, checker, shorter, longer, branch).scriptSig == longer.scriptSig);
+        BOOST_CHECK(CombineSignatures(multisig, checker, longer, shorter, branch).scriptSig == longer.scriptSig);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
