@@ -533,7 +533,28 @@ below `H_U` and its disconnection, the exception above, the templates after a re
 
 ### Falcon multisig
 
-Not in this build yet.
+The rule of `OP_CHECKPQMULTISIG` is in this build. What is not consensus is built and **not switched on**
+(`PQMultisigFormsBuilt()`, `src/script/pqmultisig.h`): the script type `pqmultisig`, the `sqk…`/`tqk…`/`rqk…` address, the
+address index type, the value pool `pq_multisig` and the relay rules below. Until the switch is set the output is an unknown
+script everywhere outside the interpreter, as in 6.25.0-beta6.
+
+Relay (`src/policy/pqmultisigpolicy.h`; specification 3.6), from the first-use height:
+
+| | Rule | Refusal |
+|---|---|---|
+| Output | standard where multisig is usable at the next block | `scriptpubkey` |
+| Dust | priced as the largest standard spend, 5-of-16: 2,541 zatoshi at 100 zatoshi per 1,000 bytes | `dust` |
+| Input | the scriptSig is at most 9,000 bytes, has exactly `4k + 1` pushes and ends with a well-formed policy. So `k` is at most 5. The number of pushes and the policy are not tested for an input after a P2SH input whose redeem script is of an unknown type (`AreInputsStandard` stops there); its sigops are counted | `scriptsig-size`, `bad-txns-nonstandard-inputs` |
+| Sigops | `20k` for an input whose scriptSig has only pushes and ends with a well-formed policy, else 320; 320 for the opcode in any other script. At most 4,000 in a transaction | `bad-txns-too-many-sigops` |
+| P2SH wrapper | not standard | `bad-txns-nonstandard-inputs` |
+
+A multisig address receives no coinbase: `-mineraddress` and `getcoinbasetemplatefor` refuse it with "a multisig address
+cannot receive a coinbase". It holds no YED and funds no Yugen bundle deposit.
+
+    -pqmultisigforms    test only, regtest only: sets the switch, whatever the build has; -pqmultisigforms=0 clears it.
+                        Not in -help, so that the help of this build stays as before
+
+Tests: `src/test/pq_multisig_policy_tests.cpp`, `qa/rpc-tests/pq_multisig_policy.py`.
 
 ### Bonsai
 

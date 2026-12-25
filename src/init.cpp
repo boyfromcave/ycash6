@@ -38,6 +38,7 @@
 #include "policy/policy.h"
 #include "rpc/server.h"
 #include "rpc/register.h"
+#include "script/pqmultisig.h"
 #include "script/standard.h"
 #include "script/sigcache.h"
 #include "scheduler.h"
@@ -1792,7 +1793,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     {
         const bool fRegtest = chainparams.NetworkIDString() == "regtest";
         if (!fRegtest) {
-            for (const char* opt : {"-pqbonsaiheight", "-pqfeaturesuseheight", "-pqfeaturesprotocolversion"}) {
+            for (const char* opt : {"-pqbonsaiheight", "-pqfeaturesuseheight", "-pqfeaturesprotocolversion", "-pqmultisigforms"}) {
                 if (mapArgs.count(opt)) return InitError(strprintf("%s may only be used on regtest.", opt));
             }
         } else {
@@ -1812,6 +1813,8 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError("-pqfeaturesprotocolversion must be a protocol version (>= 0).");
             }
             UpdateRegtestPQFeatures(bonsai, useHeight, version);
+            // Test only: what is not consensus of Falcon multisig, on or off whatever the build has.
+            if (mapArgs.count("-pqmultisigforms")) SetPQMultisigFormsBuiltForTest(GetBoolArg("-pqmultisigforms", false));
         }
         const Consensus::Params& consensus = chainparams.GetConsensus();
         if (const auto err = PQFeatureParamsError(consensus)) return InitError(err.value());
@@ -2059,6 +2062,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
             std::get<CPQKeyID>(keyIO.DecodeDestination(mapArgs["-mineraddress"])).scheme == pq::SCHEME_FN_DSA_512) {
             return InitError(strprintf(
                 _("Invalid address for -mineraddress=<addr>: '%s' (an FN-DSA-512 address: this network has no height for that signature scheme, so the reward could never be spent; use an SLH-DSA-SHA2-128s address)"),
+                mapArgs["-mineraddress"]));
+        }
+        if (!addr.has_value() && std::holds_alternative<CPQMultisigID>(keyIO.DecodeDestination(mapArgs["-mineraddress"]))) {
+            return InitError(strprintf(
+                _("Invalid address for -mineraddress=<addr>: '%s' (a multisig address cannot receive a coinbase)"),
                 mapArgs["-mineraddress"]));
         }
         if (!addr.has_value() && !fPQMinerAddress) {

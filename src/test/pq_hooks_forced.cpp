@@ -50,6 +50,7 @@ CScript multisigSigOpsScriptSig;
 bool PQSharedBuilt() { return forced::sharedBuilt; }
 bool PQMultisigBuilt() { return forced::multisigBuilt; }
 bool PQMultisigFormsBuilt() { return forced::multisigFormsBuilt; }
+void SetPQMultisigFormsBuiltForTest(bool built) { forced::multisigFormsBuilt = built; }
 
 bool pq::BonsaiBuilt() { return forced::bonsaiBuilt; }
 

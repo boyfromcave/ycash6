@@ -14,6 +14,7 @@
 #include "net.h"
 #include "netbase.h"
 #include "rpc/server.h"
+#include "script/pqmultisig.h"
 #include "txmempool.h"
 #include "util/system.h"
 #ifdef ENABLE_WALLET
@@ -208,6 +209,12 @@ UniValue validateaddress(const UniValue& params, bool fHelp)
             "  \"pqscheme\" : n,                 (numeric) A post-quantum address only: 1 = SLH-DSA-SHA2-128s (sqs…/tqs…/rqs…), 2 = FN-DSA-512 (sqf…/tqf…/rqf…)\n"
             "  \"pqschemename\" : \"name\",       (string) A post-quantum address only: \"SLH-DSA-SHA2-128s\" or \"FN-DSA-512\"\n"
             "  \"pqkeyhash\" : \"hex\",          (string) A post-quantum address only: SHA256(scheme || public key), as in its TX_PQPKH script\n"
+            + std::string(!PQMultisigFormsBuilt() ? "" :
+            "  \"pqmultisig\" : {              (object) A Falcon multisig address only (sqk…/tqk…/rqk…), with \"pqscheme\" 2 and no \"pqschemename\" or \"pqkeyhash\"\n"
+            "    \"policyhash\" : \"hex\",       (string) The policy hash, as in its TX_PQMULTISIG script\n"
+            "    \"k\" : n,                      (numeric) Signatures needed; null unless this wallet holds the policy\n"
+            "    \"n\" : n                       (numeric) Keys of the policy; null unless this wallet holds the policy\n"
+            "  },\n") +
             "  \"yed_holder\" : true,           (boolean) Where Yellowback is live, present only on a YED holder key of this wallet:\n"
             "                                  the Yellowback index holds a YED token of this wallet at this address\n"
             "  \"account\" : \"account\"         (string) DEPRECATED. The account associated with the address, \"\" is the default account\n"
@@ -337,6 +344,13 @@ UniValue z_validateaddress(const UniValue& params, bool fHelp)
             "  \"pqscheme\" : n,                (numeric) [pq] 1 = SLH-DSA-SHA2-128s (sqs…/tqs…/rqs…), 2 = FN-DSA-512 (sqf…/tqf…/rqf…)\n"
             "  \"pqschemename\" : \"name\",     (string) [pq] \"SLH-DSA-SHA2-128s\" or \"FN-DSA-512\"\n"
             "  \"pqkeyhash\" : \"hex\",         (string) [pq] SHA256(scheme || public key), as in its TX_PQPKH script\n"
+            + std::string(!PQMultisigFormsBuilt() ? "" :
+            "  \"isscript\" : false,            (boolean) [pqmultisig] A Falcon multisig address (sqk…/tqk…/rqk…): \"address_type\" is \"pqmultisig\", \"pqscheme\" is 2\n"
+            "  \"pqmultisig\" : {               (object) [pqmultisig]\n"
+            "    \"policyhash\" : \"hex\",        (string) The policy hash, as in its TX_PQMULTISIG script\n"
+            "    \"k\" : n,                       (numeric) Signatures needed; null unless this wallet holds the policy\n"
+            "    \"n\" : n                        (numeric) Keys of the policy; null unless this wallet holds the policy\n"
+            "  },\n") +
             "  \"payingkey\" : \"hex\",         (string) [sprout] The hex value of the paying key, a_pk\n"
             "  \"transmissionkey\" : \"hex\",   (string) [sprout] The hex value of the transmission key, pk_enc\n"
             "  \"diversifier\" : \"hex\",       (string) [sapling] The hex value of the diversifier, d\n"
