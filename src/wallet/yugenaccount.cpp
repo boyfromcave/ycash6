@@ -845,6 +845,31 @@ try {
     fork = -1;
     const int scanned = ScannedOf(st);
     if (scanned < 0) return ScannedOn::CHAIN;
+    // read before the lock: a state of a long chain takes long, and blocks wait for cs_main
+    const UniValue &sizes = find_value(st, "sizes"), &leaves = find_value(st, "leaves"), &notes = find_value(st, "notes");
+    if (!sizes.isObject() || !leaves.isArray() || !notes.isArray()) return ScannedOn::FORK;
+    std::map<int, int64_t> have;
+    for (size_t i = 0; i < sizes.size(); i++) {
+        const int h = atoi(sizes.getKeys()[i]);
+        if (h <= scanned) have[h] = sizes.getValues()[i].get_int64();
+    }
+    const auto last = have.find(scanned);
+    if (last == have.end() || last->second != (int64_t)leaves.size()) return ScannedOn::FORK;
+    std::vector<std::vector<unsigned char>> cms;   // the leaves; empty: not hex, equal to none
+    cms.reserve(leaves.size());
+    for (const auto& l : leaves.getValues()) cms.push_back(ParseHex(l.getValStr()));
+    // the notes: each is the leaf at its place, once. One beyond the scanned blocks (the hosts can be ahead of this node) says
+    // nothing. The height and the transaction are a host's word: Settle puts them right.
+    std::set<int64_t> places;
+    std::vector<Hash32> spent;
+    for (const auto& note : notes.getValues()) {
+        const int64_t pos = note["pos"].get_int64();
+        if (pos < (int64_t)leaves.size() && (pos < 1 || leaves[pos].getValStr() != NoteCm(note) || !places.insert(pos).second)) return ScannedOn::FORK;
+        if (!note["spent_in"].isStr()) continue;
+        const std::vector<unsigned char> b = ParseHex(note["nf"].getValStr());
+        spent.emplace_back(Hash32{});
+        if (b.size() == spent.back().size()) std::copy(b.begin(), b.end(), spent.back().begin());
+    }
     LOCK(cs_main);
     const yugen::PoolState& pool = yugen::Current(Params());
     const int act = ActivationHeight(), top = std::min(scanned, pool.tipHeight);
@@ -853,38 +878,19 @@ try {
         const auto next = pool.blocks.find(h + 1);
         return next == pool.blocks.end() ? (int64_t)pool.cms.size() + 1 : (int64_t)next->second.treeSizeBefore;
     };
-    const UniValue &sizes = find_value(st, "sizes"), &leaves = find_value(st, "leaves"), &notes = find_value(st, "notes");
-    if (!sizes.isObject() || !leaves.isArray() || !notes.isArray()) return ScannedOn::FORK;
-    std::map<int, int64_t> have;
-    for (size_t i = 0; i < sizes.size(); i++) {
-        const int h = atoi(sizes.getKeys()[i]);
-        if (h <= scanned) have[h] = sizes.getValues()[i].get_int64();
+    if (scanned <= pool.tipHeight) for (const auto& nf : spent) {
+        const auto at = pool.nfHeight.find(nf);
+        if (at == pool.nfHeight.end() || at->second > scanned) return ScannedOn::FORK;
     }
-    // the notes: each is the leaf at its place, once. One beyond the scanned blocks (the hosts can be ahead of this node) says
-    // nothing. The height and the transaction are a host's word: Settle puts them right.
-    std::set<int64_t> places;
-    for (const auto& note : notes.getValues()) {
-        const int64_t pos = note["pos"].get_int64();
-        if (pos < (int64_t)leaves.size() && (pos < 1 || leaves[pos].getValStr() != NoteCm(note) || !places.insert(pos).second)) return ScannedOn::FORK;
-        if (note["spent_in"].isStr() && scanned <= pool.tipHeight) {
-            const std::vector<unsigned char> b = ParseHex(note["nf"].getValStr());
-            Hash32 nf{};
-            if (b.size() == nf.size()) std::copy(b.begin(), b.end(), nf.begin());
-            const auto at = pool.nfHeight.find(nf);
-            if (at == pool.nfHeight.end() || at->second > scanned) return ScannedOn::FORK;
-        }
-    }
-    const auto last = have.find(scanned);
-    if (last == have.end() || last->second != (int64_t)leaves.size()) return ScannedOn::FORK;
     int bad = std::max(top, act - 1) + 1;   // the first block that differs
     for (int h = act; h < bad; h++) {
         const auto it = have.find(h);
         if (it == have.end() || it->second != nodeSize(h)) bad = h;
     }
-    const int64_t n = std::min<int64_t>(leaves.size(), nodeSize(bad - 1));
+    const int64_t n = std::min<int64_t>(cms.size(), nodeSize(bad - 1));
     for (int64_t i = 1; i < n; i++) {
         const auto& cm = pool.cms[i - 1];
-        if (!leaves[i].isStr() || leaves[i].get_str() != HexStr(cm.begin(), cm.end())) {
+        if (!std::equal(cms[i].begin(), cms[i].end(), cm.begin(), cm.end())) {
             for (int h = act; h < bad; h++) if (have[h] > i) bad = h;
             break;
         }
@@ -1108,11 +1114,15 @@ static int PrepareScan(const CKeyingMaterial& seed, bool step)
 // After an engine run, whatever its result: the state may have been saved before it failed.
 static void FinishRun()
 try {
-    {
+    const auto tip = [] { LOCK(cs_main); return chainActive.Tip() == nullptr ? uint256() : chainActive.Tip()->GetBlockHash(); };
+    for (int i = 0; i < 5; i++) {   // the spends of the chain the state holds, not of another: again if a block came in between
+        const uint256 before = tip();
         UniValue v = ReadStore();
         int fork;
-        LOCK(cs_main);   // the spends of the chain the state holds, not of another
-        if (OwnState(v, AccountFp()) && CompareWithChain(v, fork) == ScannedOn::CHAIN && Settle(v)) WritePrivate(StoreFile(), v.write(1), false);
+        if (!OwnState(v, AccountFp()) || CompareWithChain(v, fork) != ScannedOn::CHAIN || !Settle(v)) break;
+        if (tip() != before) continue;
+        WritePrivate(StoreFile(), v.write(1), false);
+        break;
     }
     const Look l = StateLook();
     if (!l.own || l.scanned < 0 || l.on != ScannedOn::CHAIN || Tip() - l.scanned > SCAN_LAG) return;
