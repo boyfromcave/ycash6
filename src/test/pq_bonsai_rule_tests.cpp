@@ -389,16 +389,23 @@ BOOST_AUTO_TEST_CASE(vector_keys_and_addresses)
         UpdateRegtestPQFeatures(NEVER, 0, 0);
     }
     SelectParams(CBaseChainParams::MAIN);
+    // Every row on its own network. A row for "a chain without a Bonsai height" is asked on one: the slow testnet,
+    // not the fast one, which gets a height.
     int rows = 0;
-    for (const std::string network : {"main", "test", "regtest"}) {
-        SelectParams(network);
-        const KeyIO keyIO(Params());
-        for (const UniValue& a : v.doc["invalid_addresses"].getValues()) {
-            if (a["network"].get_str() != network) continue;
-            rows++;
-            BOOST_CHECK_MESSAGE(!keyIO.IsValidDestinationString(a["address"].get_str()), network << " " << a["reason"].get_str());
+    for (const bool withoutHeight : {false, true}) {
+        if (withoutHeight) SelectTestnetProfile("slow");
+        for (const std::string network : {"main", "test", "regtest"}) {
+            SelectParams(network);
+            const KeyIO keyIO(Params());
+            for (const UniValue& a : v.doc["invalid_addresses"].getValues()) {
+                if (a["network"].get_str() != network || (a["bonsaiHeight"].get_str() == "none") != withoutHeight) continue;
+                rows++;
+                if (withoutHeight) BOOST_CHECK_EQUAL(Params().GetConsensus().pqBonsaiHeight, NEVER);
+                BOOST_CHECK_MESSAGE(!keyIO.IsValidDestinationString(a["address"].get_str()), network << " " << a["reason"].get_str());
+            }
         }
     }
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
     SelectParams(CBaseChainParams::MAIN);
     BOOST_CHECK_EQUAL(rows, 24);
 }
