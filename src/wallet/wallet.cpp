@@ -405,7 +405,17 @@ CPubKey CWallet::GenerateNewKey(bool external)
         throw std::runtime_error("CWallet::GenerateNewKey(): Writing HD chain model failed");
     }
 
-    TopUpLegacyTKeys();   // beta2: the lookahead moves with the counter
+    try {
+        TopUpLegacyTKeys();   // beta2: the lookahead moves with the counter
+    } catch (const std::runtime_error&) {
+        if (!IsLocked()) throw;   // locked during the top-up: the key itself is issued and written
+    }
+    // The wallet was unlocked above, so a short window means that it locked before the top-up was done.
+    if (LegacyTKeyLookaheadShort()) {
+        LogPrintf("CWallet::GenerateNewKey(): the wallet was locked during the top-up of its transparent keys "
+                  "(getwalletinfo lookahead_incomplete)\n");
+        SetLegacyTKeyLookaheadIncomplete(std::max(nLegacyTKeyProcessedHeight, 0));
+    }
     return pubkey.value();
 }
 
@@ -858,8 +868,16 @@ bool CWallet::MarkLegacyTKeyUsed(const CKeyID& id)
                   KeyIO(Params()).EncodeDestination(id));
         return written;
     }
-    TopUpKeyPool();
-    TopUpLegacyTKeys();
+    try {
+        TopUpKeyPool();
+        TopUpLegacyTKeys();
+    } catch (const std::runtime_error& e) {
+        // The timer of walletpassphrase locks the wallet without cs_wallet, so also here: report the short window
+        // (lookahead_incomplete); the next unlock tops it up.
+        if (!IsLocked()) throw;
+        LogPrintf("MarkLegacyTKeyUsed: the wallet was locked during the top-up of its transparent keys: %s\n", e.what());
+        return false;
+    }
     return written;
 }
 
@@ -888,6 +906,7 @@ bool CWallet::NoteLegacyTKeysUsed(const CTransaction& tx, int nHeight)
     const uint32_t n = LegacyTKeyLookahead(GetArg("-keypool", DEFAULT_KEYPOOL_SIZE));
     const bool locked = IsLocked() || !HaveMnemonicSeed();   // the wallet cannot derive its lookahead now
     bool written = true;
+    bool marked = false;
     bool unknown = false;   // an output paying a transparent key the wallet neither holds nor watches
     std::optional<std::pair<CKeyID, int>> shortAfter;   // a paid key that leaves the locked wallet's window short
     for (const CTxOut& out : tx.vout) {
@@ -907,6 +926,7 @@ bool CWallet::NoteLegacyTKeysUsed(const CTransaction& tx, int nHeight)
         if (HaveKey(id.value())) {
             if (locked && nHeight >= 0)
                 position = LegacyTKeyPosition(id.value());   // before the mark moves the counter
+            marked = true;
             if (!MarkLegacyTKeyUsed(id.value()))
                 written = false;
         } else {
@@ -934,10 +954,15 @@ bool CWallet::NoteLegacyTKeysUsed(const CTransaction& tx, int nHeight)
         if (known > 0 && LegacyTKeyLookaheadEnd(position.value().second + 1, n) > known)
             shortAfter = std::make_pair(id.value(), (int)position.value().second);
     }
+    // Unlocked at entry, the wallet has its full window after the marks, unless the timer of walletpassphrase (which
+    // takes no cs_wallet) locked it before a top-up was done. The window itself is checked, not the lock state.
+    if (!locked && marked && LegacyTKeyLookaheadShort())
+        written = false;
     if (!written) {
         // Review L-a: a key or counter write failed (logged above): the mark path cannot throw to an RPC caller, so
         // the flag tells the user; a scan with the lookahead held writes the key again and clears it.
-        LogPrintf("NoteLegacyTKeysUsed: error: a key of transaction %s could not be written: getwalletinfo lookahead_incomplete set\n",
+        LogPrintf("NoteLegacyTKeysUsed: error: a key of transaction %s could not be written, or the wallet was locked "
+                  "during the top-up: getwalletinfo lookahead_incomplete set\n",
                   tx.GetHash().ToString());
         SetLegacyTKeyLookaheadIncomplete(std::max(nHeight, 0));
     }
@@ -1150,6 +1175,8 @@ void CWallet::SeedPQIssued(uint8_t scheme)
             continue;
         if (key.Index() + 1 > next) next = key.Index() + 1;
     }
+    if (IsLocked())
+        return;   // locked during the loop: the next unlock writes the record
     SetPQIssued(scheme, next);
 }
 
@@ -1232,9 +1259,11 @@ void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
     // also covers a foreign key a wallet stored with its index before that rule, whenever the wallet can read
     // the secret. A locked wallet trusts the stored index (its keys come from its own derivation or an import
     // made while unlocked).
+    // The lock state is read again after the reads. The timer of walletpassphrase locks without cs_wallet;
+    // unlocking needs cs_wallet, held here.
     if (!IsLocked()) {
         CPQKey key;
-        if (!GetPQKey(id, key) || !IsOwnPQKey(key))
+        if ((!GetPQKey(id, key) || !IsOwnPQKey(key)) && !IsLocked())
             return;
     }
     if (!SetPQIssued(id.scheme, index + 1))
@@ -1364,7 +1393,8 @@ bool CWallet::LoadCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& crypted,
 libzcash::transparent::AccountKey CWallet::GetLegacyAccountKey() const {
     auto seedOpt = GetMnemonicSeed();
     if (!seedOpt.has_value()) {
-        throw std::runtime_error(
+        throw std::runtime_error(IsLocked() ?
+                "Error: Please enter the wallet passphrase with walletpassphrase first." :
                 "CWallet::GenerateNewKey(): Wallet does not have a mnemonic seed.");
     }
     auto seed = seedOpt.value();
@@ -3174,7 +3204,12 @@ CWallet::GenerateChangeAddressForAccount(
         // We only call this method with this account ID for legacy transparent addresses.
         for (OutputPool t : changeOptions) {
             if (t == OutputPool::Transparent) {
-                return GenerateNewKey(false).GetID();
+                try {
+                    return GenerateNewKey(false).GetID();
+                } catch (const std::runtime_error&) {
+                    if (!IsLocked()) throw;
+                    throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
+                }
             }
         }
         return tl::make_unexpected(AccountChangeAddressFailure::TransparentChangeNotPermitted);
@@ -3483,6 +3518,10 @@ bool CWallet::IsSproutSpent(const uint256& nullifier, const std::optional<int>& 
             return true; // Spent
         }
     }
+    // As in IsSpent: a known spender mined in a block the wallet is not yet notified of.
+    if (range.first != range.second && !asOfHeight.has_value() && pcoinsTip != nullptr && pcoinsTip->GetNullifier(nullifier, SPROUT)) {
+        return true;
+    }
     return false;
 }
 
@@ -3497,6 +3536,10 @@ bool CWallet::IsSaplingSpent(const uint256& nullifier, const std::optional<int>&
         if (mit != mapWallet.end() && mit->second.GetDepthInMainChain(asOfHeight) >= 0) {
             return true; // Spent
         }
+    }
+    // As in IsSpent: a known spender mined in a block the wallet is not yet notified of.
+    if (range.first != range.second && !asOfHeight.has_value() && pcoinsTip != nullptr && pcoinsTip->GetNullifier(nullifier, SAPLING)) {
+        return true;
     }
     return false;
 }
@@ -6087,6 +6130,8 @@ void CWallet::SetHasExternalImports() {
 HDSeed CWallet::GetHDSeedForRPC() const {
     auto seed = GetMnemonicSeed();
     if (!seed.has_value()) {
+        if (IsLocked())
+            throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
         throw JSONRPCError(RPC_WALLET_ERROR, "HD seed not found");
     }
     return seed.value();
@@ -6695,8 +6740,8 @@ std::optional<int> CWallet::ScanForWalletTransactions(
         CBlockIndex* pindexScanStart = pindex;
         const uint64_t growthAtScanStart = nKeyLookaheadGrowth;
         // Review L-2: a scan with the full lookahead held, from at or below the height the flag dates from, reads
-        // every block a locked wallet may have missed a payment in: it clears the flag (cs_wallet is held
-        // throughout, so the wallet cannot be locked during the scan).
+        // every block a locked wallet may have missed a payment in: it clears the flag, if the wallet is still
+        // unlocked at the end (the timer of walletpassphrase locks without cs_wallet; unlocking needs cs_wallet).
         const bool lookaheadFull = mnemonicHDChain.has_value() && !IsLocked() && !LegacyTKeyLookaheadShort();
         if (pindex && LegacyTKeyLookaheadShort()) {
             LogPrintf("ScanForWalletTransactions(): the wallet is locked, so it does not hold its transparent key lookahead: "
@@ -6858,7 +6903,7 @@ std::optional<int> CWallet::ScanForWalletTransactions(
             again = grew;
         }
 
-        if (fLegacyTKeyLookaheadIncomplete && lookaheadFull && pindexScanStart != nullptr &&
+        if (fLegacyTKeyLookaheadIncomplete && lookaheadFull && !IsLocked() && pindexScanStart != nullptr &&
             pindexScanStart->nHeight <= nLegacyTKeyIncompleteFrom) {
             LogPrintf("ScanForWalletTransactions(): the scan from height %d held the full transparent key lookahead: "
                       "lookahead_incomplete cleared\n", pindexScanStart->nHeight);
@@ -7993,9 +8038,11 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
 
                             // Reserve a new key pair from key pool
                             CPubKey vchPubKey;
-                            bool ret;
-                            ret = reservekey.GetReservedKey(vchPubKey);
-                            assert(ret); // should never fail, as we just unlocked
+                            if (!reservekey.GetReservedKey(vchPubKey)) {
+                                // The key pool is empty and the wallet is locked.
+                                strFailReason = _("Keypool ran out, please call keypoolrefill first");
+                                return false;
+                            }
 
                             scriptChange = GetScriptForDestination(vchPubKey.GetID());
                         }
@@ -8470,8 +8517,13 @@ void CWallet::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& keypool)
     {
         LOCK(cs_wallet);
 
-        if (!IsLocked())
-            TopUpKeyPool();
+        if (!IsLocked()) {
+            try {
+                TopUpKeyPool();
+            } catch (const std::runtime_error&) {
+                if (!IsLocked()) throw;   // locked during the top-up: use the keys that are there, as a locked wallet does
+            }
+        }
 
         // Get the oldest key
         if(setKeyPool.empty())

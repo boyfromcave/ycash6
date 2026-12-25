@@ -662,6 +662,76 @@ BOOST_AUTO_TEST_CASE(pq_key_lookahead_restore)
     BOOST_CHECK_EQUAL(c.mapPQIssued[1], 3U);
 }
 
+/** A wallet the timer of walletpassphrase locks just before the nth key or seed read (the timer takes no cs_wallet). */
+class LocksAtRead : public CWallet
+{
+public:
+    using CWallet::CWallet;
+    mutable int nReads = 0;
+    void Step() const
+    {
+        if (nReads > 0 && --nReads == 0)
+            const_cast<LocksAtRead*>(this)->Lock();
+    }
+    bool GetPQKey(const CPQKeyID& id, CPQKey& keyOut) const override
+    {
+        Step();
+        return CWallet::GetPQKey(id, keyOut);
+    }
+    std::optional<MnemonicSeed> GetMnemonicSeed() const override
+    {
+        Step();
+        return CWallet::GetMnemonicSeed();
+    }
+};
+
+BOOST_AUTO_TEST_CASE(pq_key_index_while_the_wallet_locks)
+{
+    // MarkPQKeyUsed when the wallet locks at one of its reads. The index and, after the next unlock, the
+    // lookahead are those of a wallet that did not lock.
+    bitdb.MakeMock();
+    const fs::path cwd = fs::current_path();
+    fs::current_path(GetArg("-datadir", ""));   // EncryptWallet rewrites the file in the working directory
+    for (int nRead : {1, 2, 3}) {               // the key; the seed it is checked against; the seed of the top-up
+        LocksAtRead w(Params(), strprintf("pq-lock-%d.dat", nRead));
+        bool fFirstRun;
+        BOOST_REQUIRE_EQUAL(w.LoadWallet(fFirstRun), DB_LOAD_OK);
+        LOCK2(cs_main, w.cs_wallet);
+        BOOST_REQUIRE(w.SetMnemonicSeed(TestMnemonicSeed()));
+        w.TopUpPQKeys();
+        BOOST_REQUIRE(w.EncryptWallet("pass"));
+        BOOST_REQUIRE(w.Unlock("pass"));
+        const CPQKeyID paid = WalletDerived(1, 2).GetID(), last = WalletDerived(1, 2 + PQ_KEY_LOOKAHEAD).GetID();
+        BOOST_REQUIRE(w.HavePQKey(paid) && !w.HavePQKey(last));
+
+        w.nReads = nRead;
+        w.NotePQKeysUsed(CTransaction(SpendTx(GetScriptForDestination(paid), 1000)));
+        BOOST_CHECK_EQUAL(w.nReads, 0);
+        BOOST_CHECK(w.IsLocked());
+        BOOST_CHECK_EQUAL(w.mapPQIssued[1], 3U);
+
+        BOOST_REQUIRE(w.Unlock("pass"));
+        BOOST_CHECK(w.HavePQKey(last));
+        CPQKeyID next;
+        BOOST_REQUIRE(w.GetNewPQKey(1, next));
+        BOOST_CHECK(next == WalletDerived(1, 3).GetID());
+
+        // SeedPQIssued in a wallet without the "pqissued" record that locks after two of its keys were read: the next
+        // unlock writes the record.
+        w.mapPQIssued.erase(1);
+        w.nReads = 5;
+        w.SeedPQIssued(1);
+        BOOST_CHECK(w.IsLocked());
+        BOOST_CHECK_EQUAL(w.mapPQIssued.count(1), 0U);
+        BOOST_REQUIRE(w.Unlock("pass"));
+        BOOST_CHECK_EQUAL(w.mapPQIssued[1], 4U + PQ_KEY_LOOKAHEAD);
+        w.Lock();
+    }
+    bitdb.Flush(true);
+    bitdb.Reset();
+    fs::current_path(cwd);
+}
+
 BOOST_AUTO_TEST_CASE(pre_d9_address_book_records_rewritten_at_load)
 {
     // D-9 (quantum spec §4.1): a wallet written before D-9 keys its post-quantum address-book records by the

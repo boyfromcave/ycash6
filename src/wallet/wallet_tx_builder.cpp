@@ -18,6 +18,25 @@
 
 using namespace libzcash;
 
+/** A spending key that cannot be read: the wallet locked since the inputs were selected (the timer of
+ *  walletpassphrase locks it without cs_wallet). The operation unlocks its coins and notes and fails. */
+[[noreturn]] static void ThrowKeyNotReadable()
+{
+    throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED,
+        "Error: The wallet was locked before the transaction was built; nothing was sent. "
+        "Please enter the wallet passphrase with walletpassphrase first.");
+}
+
+static std::pair<uint256, uint256> LegacyOVKsForShielding(const CWallet& wallet)
+{
+    try {
+        return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+    } catch (const std::runtime_error&) {
+        if (wallet.IsLocked()) ThrowKeyNotReadable();   // the seed cannot be read
+        throw;
+    }
+}
+
 int GetAnchorHeight(const CChain& chain, uint32_t anchorConfirmations)
 {
     int nextBlockHeight = chain.Height() + 1;
@@ -858,7 +877,7 @@ WalletTxBuilder::PreparePQTransaction(
         // beta2 D-4: change from a post-quantum address returns to that address (same scheme, no new key).
         resolved.AddPQPayment({source, change, true});
     }
-    const auto ovks = wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+    const auto ovks = LegacyOVKsForShielding(wallet);
     // Lock the selected coins before cs_wallet is released: the operation signs them for up to ~33 s (100 SLH-DSA
     // inputs) after this returns, and a concurrent send from the same address would otherwise select the same coins
     // and fail only after its own signing. The operation's LockSpendable re-locks them (a no-op) and its
@@ -1262,20 +1281,20 @@ std::pair<uint256, uint256> WalletTxBuilder::SelectOVKs(
 {
     return examine(selector.GetPattern(), match {
         [&](const CKeyID& keyId) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const CScriptID& keyId) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SproutPaymentAddress&) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SproutViewingKey&) {
-            return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+            return LegacyOVKsForShielding(wallet);
         },
         [&](const libzcash::SaplingPaymentAddress& addr) {
             libzcash::SaplingExtendedSpendingKey extsk;
-            assert(wallet.GetSaplingExtendedSpendingKey(addr, extsk));
+            if (!wallet.GetSaplingExtendedSpendingKey(addr, extsk)) ThrowKeyNotReadable();
             return extsk.ToXFVK().GetOVKs();
         },
         [](const libzcash::SaplingExtendedFullViewingKey& sxfvk) {
@@ -1293,7 +1312,7 @@ std::pair<uint256, uint256> WalletTxBuilder::SelectOVKs(
         },
         [&](const AccountZTXOPattern& acct) {
             if (acct.GetAccountId() == ZCASH_LEGACY_ACCOUNT) {
-                return wallet.GetLegacyAccountKey().ToAccountPubKey().GetOVKsForShielding();
+                return LegacyOVKsForShielding(wallet);
             } else {
                 auto ufvk = wallet.GetUnifiedFullViewingKeyByAccount(acct.GetAccountId());
                 // By definition, we have a UFVK for every known non-legacy account.
@@ -1411,7 +1430,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
         saplingNotes.push_back(t.note);
 
         libzcash::SaplingExtendedSpendingKey saplingKey;
-        assert(wallet.GetSaplingExtendedSpendingKey(t.address, saplingKey));
+        if (!wallet.GetSaplingExtendedSpendingKey(t.address, saplingKey)) ThrowKeyNotReadable();
         saplingKeys.push_back(saplingKey);
 
         totalSpend += t.note.value();
@@ -1561,7 +1580,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
     for (int i = 0; i < spendable.sproutNoteEntries.size(); i++) {
         const auto& t = spendable.sproutNoteEntries[i];
         libzcash::SproutSpendingKey sk;
-        assert(wallet.GetSproutSpendingKey(t.address, sk));
+        if (!wallet.GetSproutSpendingKey(t.address, sk)) ThrowKeyNotReadable();
 
         builder.AddSproutInput(sk, t.note, vSproutWitnesses[i].value());
 

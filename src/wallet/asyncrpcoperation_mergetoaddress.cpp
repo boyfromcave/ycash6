@@ -81,6 +81,7 @@ void AsyncRPCOperation_mergetoaddress::main()
 
     set_state(OperationStatus::EXECUTING);
     start_execution_clock();
+    SendBegins();
 
 #ifdef ENABLE_MINING
     GenerateBitcoins(false, 0, Params());
@@ -109,6 +110,10 @@ void AsyncRPCOperation_mergetoaddress::main()
     } catch (...) {
         set_error_code(-2);
         set_error_message("unknown error");
+    }
+    if (!txid.has_value() && LockedBeforeCommit()) {
+        set_error_code(RPC_WALLET_UNLOCK_NEEDED);
+        set_error_message(LOCKED_BEFORE_COMMIT);
     }
 
 #ifdef ENABLE_MINING
@@ -142,6 +147,10 @@ main_impl(
         bool testmode)
 {
     try {
+        // A block may have connected since the call: read the witnesses of a wallet that knows it. No lock is held here.
+        WaitForWalletNotified();
+        EnsureWalletIsUnlocked();   // it can lock during the wait, and the keys are read below
+
         const auto& spendable = effects.GetSpendable();
         const auto& payments = effects.GetPayments();
         spendable.LogInputs(id);

@@ -22,7 +22,9 @@ With a stub transfer builder (-yugenbuilder: build, check, submit, status; no pr
    deposit becomes "submitted";
 no leaf in the mempool while the bundler holds them;
 5. after -yugenbundlerwait blocks the leaf fallback is tried (logged) (the stub's proofs fail the node's verifier, so
-   it is "failed") and the coins are unlocked.
+   it is "failed") and the coins are unlocked;
+7. the wallet locks while the builder proves: the operation ends with the unlock error, no deposit is recorded and no
+   coin stays locked; it locks while the bundler is asked: the operation keeps the bundler's refusal.
 Needs yugen-leafverify (the pool tree), as the other yugen_* scripts.
 """
 
@@ -56,6 +58,8 @@ ctl = json.load(open(os.path.join(d, 'control.json')))
 open(os.path.join(d, 'calls.log'), 'a').write(json.dumps({'mode': mode, 't': time.time(), 'in': {k: v for k, v in inp.items() if k != 'tx'}}) + '\n')
 def out(v):
     print(json.dumps(v)); sys.exit(0)
+while mode in ctl.get('hold', []) and not os.path.exists(os.path.join(d, 'go')):
+    time.sleep(0.05)
 if mode in ('check', 'resolve'):
     to = inp.get('to', '')
     if not to.startswith('yq'):
@@ -71,6 +75,8 @@ if mode == 'build':
 if mode == 'submit':
     b = inp['bundlers'][0]
     s = ctl.get('submit', 'accept')
+    if s == 'refuse':
+        out({'error': 'refused'})
     if s == 'transport':
         out({'error': 'transport: every bundler failed'})
     if ctl.get('submit_sleep'):
@@ -163,6 +169,27 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
 
     def locked(self):
         return sorted((c['txid'], c['vout']) for c in self.nodes[0].listlockunspent())
+
+    def lock_during(self, mode, source, code, message):
+        """The wallet locks while the operation waits for the builder's `mode`."""
+        node = self.nodes[0]
+        node.walletpassphrase('test', 600)
+        records, coins = len(node.yugen_depositstatus()), self.locked()
+        self.control({'hold': [mode], 'submit': 'refuse'})
+        calls = os.path.join(self.stub, 'calls.log')
+        before = open(calls).read().count('"mode": "%s"' % mode)
+        op = node.z_sendmany(source, [{'address': DEST, 'amount': Decimal('1')}], 1)
+        t0 = time.time()
+        while open(calls).read().count('"mode": "%s"' % mode) == before:
+            assert time.time() - t0 < 60, mode
+            time.sleep(0.05)
+        node.walletlock()
+        open(os.path.join(self.stub, 'go'), 'w').close()
+        error = self.wait_ops([op], 60)[op]['error']
+        os.remove(os.path.join(self.stub, 'go'))
+        assert_equal((error['code'], message in error['message']), (code, True), str(error))
+        assert_equal(self.locked(), coins)
+        return len(node.yugen_depositstatus()) - records
 
     def run_test(self):
         node = self.nodes[0]
@@ -336,6 +363,15 @@ class YugenDepositAsyncTest(BitcoinTestFramework):
         open(path, 'w').close()
         self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
         assert_equal(self.nodes[0].yugen_depositstatus(), [])
+
+        # 7. the wallet locks while the operation runs
+        self.args.append('-developerencryptwallet')
+        self.restart()
+        self.nodes[0].encryptwallet('test')
+        wait_bitcoinds()
+        self.nodes[0] = start_node(0, self.options.tmpdir, self.args)
+        assert_equal(self.lock_during('build', ta[0], -13, 'nothing was sent'), 0)
+        assert_equal(self.lock_during('submit', ta[0], -26, 'refused'), 1)
 
 if __name__ == '__main__':
     YugenDepositAsyncTest().main()

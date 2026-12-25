@@ -97,6 +97,7 @@ void AsyncRPCOperation_sendmany::main() {
 
     set_state(OperationStatus::EXECUTING);
     start_execution_clock();
+    SendBegins();
 
 #ifdef ENABLE_MINING
     GenerateBitcoins(false, 0, Params());
@@ -128,6 +129,10 @@ void AsyncRPCOperation_sendmany::main() {
     } catch (...) {
         set_error_code(-2);
         set_error_message("unknown error");
+    }
+    if (!txid.has_value() && LockedBeforeCommit()) {
+        set_error_code(RPC_WALLET_UNLOCK_NEEDED);
+        set_error_message(LOCKED_BEFORE_COMMIT);
     }
 
 #ifdef ENABLE_MINING
@@ -165,6 +170,10 @@ void AsyncRPCOperation_sendmany::main() {
 // At least #4 differs from the Rust transaction builder.
 tl::expected<uint256, InputSelectionError>
 AsyncRPCOperation_sendmany::main_impl(CWallet& wallet) {
+    // A block may have connected since the call: select from a wallet that knows it. No lock is held here.
+    WaitForWalletNotified();
+    EnsureWalletIsUnlocked();   // it can lock during the wait, and the keys are read below
+
     // The Yellowback second check (review m2, audit L-ii): an ECC from address, ANY_TADDR or a unified account never
     // spends a YED token, vault or carrier whose coin lock was removed; the send goes on with the other inputs and is
     // refused, naming them, only if it needs them (the selection then reports insufficient funds).

@@ -21,6 +21,14 @@
 
 extern UniValue signrawtransaction(const UniValue& params, bool fHelp);
 
+static thread_local bool fCommitBegan = false;
+const std::string LOCKED_BEFORE_COMMIT = "Error: The wallet was locked before the transaction was sent; nothing was sent. "
+                                         "Please enter the wallet passphrase with walletpassphrase first.";
+
+void SendBegins() { fCommitBegan = false; }
+void CommitBegins() { fCommitBegan = true; }
+bool LockedBeforeCommit() { return !fCommitBegan && pwalletMain->IsLocked(); }
+
 // This is only a helper for tests.
 std::pair<CTransaction, UniValue> SignSendRawTransaction(UniValue obj, std::optional<std::reference_wrapper<CReserveKey>> reservekey, bool testmode) {
     // Sign the raw transaction
