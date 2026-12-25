@@ -589,7 +589,7 @@ BOOST_AUTO_TEST_CASE(import_completed_by_a_second_call_is_new)
     const auto fvk = TestSaplingKey(3).ToXFVK();
     BOOST_REQUIRE(w->AddSaplingPaymentAddress(fvk.ToIncomingViewingKey(), fvk.DefaultAddress()));
     BOOST_CHECK(AddViewingKeyToWallet(w.get(), true)(fvk) == KeyAdded);
-    // the address was there with another viewing key (z_importivk takes the pair as given): never a success
+    // the address was there with another viewing key (an earlier z_importivk took any pair): never a success
     const auto wrong = TestSaplingKey(9).ToXFVK().ToIncomingViewingKey();
     for (unsigned k : {4, 5}) BOOST_REQUIRE(w->AddSaplingPaymentAddress(wrong, TestSaplingKey(k).ToXFVK().DefaultAddress()));
     for (int i = 0; i < 2; i++) {
@@ -709,6 +709,20 @@ BOOST_FIXTURE_TEST_CASE(rpc_calls_report_the_failure, RPCKeyStoreSetup)
         BOOST_CHECK(pwalletMain->mapVaultRecipients.empty());
         BOOST_CHECK(pwalletMain->SetVaultRecipient(uint256S("01"), dest));
         BOOST_CHECK(Load(file)->mapVaultRecipients == pwalletMain->mapVaultRecipients);
+    }
+
+    // An incoming viewing key is taken with an address of its own only.
+    {
+        const std::string ivk = keyIO.EncodeIVK(TestSaplingKey(7).ToXFVK().ToIncomingViewingKey());
+        auto address = [](unsigned k) { return TestSaplingKey(k).ToXFVK().DefaultAddress(); };
+        auto zaddr = [&](unsigned k) { return keyIO.EncodePaymentAddress(address(k)); };
+        auto call = [&](unsigned k) { return CallRPC("z_importivk " + ivk + " " + zaddr(k) + " no"); };
+        BOOST_CHECK_EXCEPTION(call(8), std::runtime_error, [](const std::runtime_error& e) {
+            return std::string(e.what()) == "Zaddr and viewing key are not consistent.";
+        });
+        BOOST_CHECK(!pwalletMain->HaveSaplingIncomingViewingKey(address(8)));
+        BOOST_CHECK_NO_THROW(call(7));
+        BOOST_CHECK(pwalletMain->HaveSaplingIncomingViewingKey(address(7)));
     }
 
     const std::string z = CallRPC("z_getnewaddress sapling").get_str();

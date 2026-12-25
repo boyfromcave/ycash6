@@ -1753,15 +1753,10 @@ UniValue z_importivk(const UniValue& params, bool fHelp)
                            "z_importivk requires a Sapling address.");
     }
 
-    // Confirm the supplied ivk actually corresponds to the supplied zaddr.
-    // SaplingIncomingViewingKey::address(diversifier) returns the zaddr for a
-    // given diversifier, but here we have the address and want to verify the
-    // ivk produces it. Cheapest correct check: round-trip via the keystore's
-    // own derivation -- if the wallet successfully stores the (ivk, addr)
-    // pair, addresses-by-ivk lookup will find it. For an unverified pair we
-    // accept on faith: an ivk + addr mismatch makes the key useless but isn't
-    // a security risk (no spend authority involved).
     libzcash::SaplingIncomingViewingKey ivk = ivkOpt.value();
+    if (!(*saplingAddr == ivk.address(saplingAddr->d))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Zaddr and viewing key are not consistent.");
+    }
 
     bool keyAlreadyPresent = pwalletMain->HaveSaplingIncomingViewingKey(*saplingAddr);
     if (keyAlreadyPresent && fIgnoreExistingKey) {
