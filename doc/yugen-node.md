@@ -1201,28 +1201,45 @@ each spend. The result does not depend on how the file came to be (a run that fa
 release, a reorganisation, a copy). A state that differs is not final; it goes back to the fork if no Yugen output was
 scanned above it, else the account is scanned again from the activation height, as with `-rescan`. An engine that keeps
 block hashes goes back by itself where it sees the fork. A state of another wallet file (`seed_fp`) is never shown, changed
-or scanned.
+or scanned. The same holds for a file that the engine cannot read (a missing or repeated field, a value of another type):
+no engine runs on it, and the status is `no_account` with the reason. Move the directory aside then: the account
+is made and scanned again; payments still queued for a short address are not, send those again.
 
-**What ycashd adds to the state file.** The pinned engine marks a note as spent only when it reads the block with the spend;
-a note the hosts name later stays unspent. ycashd marks it from its own nullifier set after each run and in each answer.
-A note beyond the scanned blocks (the hosts can be ahead) is not shown.
+**What ycashd adds to the state file.** After each run and in each answer ycashd marks the notes that its own nullifier set
+holds as spent, and takes a note's height and transaction from its place in the tree. A note beyond the scanned blocks (the
+hosts can be ahead) is not shown.
 
 **Outgoing tags.** The engine finds the change of the account's own payments by their outgoing tags (spec §7.5) and tries 20
 beyond its counter of the period of 8,064 blocks, which a restored wallet does not have. Before each run ycashd derives the
 account's tags (`src/wallet/yugentags.h`), looks for them in the blocks the engine is about to read, up to 4,096 beyond the
 last one found, and sets the counter. So all change is found, and no tag on the chain is used again after a restore.
 
-**One-time addresses.** A state does not list the one-time addresses given out before a restore or by a copy of the wallet.
-So the first scan of an account (not of a new wallet's), of every state an earlier release made, and each `-rescan` also
-tries numbers 0 to 19 of the current day (spec §9.3, SPEC-62) and 0 to 39 of every earlier one, and 20 beyond the last paid
-one of a day (after a restore, that day's new addresses start at 20 or higher). They are listed only while the scan is at the
-7 days in which they can be paid (440 at a time if no higher number was paid, about 14 us each per output). Addresses the
-wallet issued itself, and paid ones, always stay listed. `ycashd-firstscan.txt` holds the progress, `ycashd-gap.txt` the
-numbers ycashd listed.
+**Payments from the account.** An engine run can fail after its transfer was handed to the node (`submittransfer`). The payment
+is then reported as sent, with its transaction. If the run ended while the node was still handing it on, `z_sendmany` fails with
+"it is not known whether the payment was sent" and the last block that can hold it; pay again only if `listtransactions` does
+not show it after that block. After the end of a run nothing it asked for is sent. If a session with the hosts ends so, the
+payments still queued are taken off the queue with the same answer, and not sent again.
 
-Not found by a restore: a payment to a one-time address after 20 or more unpaid ones of the same day (40 for the first of a
-past day); one made more than 7 days after the address was given out (the engine's sender refuses it). A copy of the whole
-data directory counts as scanned: start it once with `-rescan`.
+**One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
+or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each
+day whose addresses can still be paid, up to 256 beyond the highest paid one (spec §9.3, SPEC-62), in the blocks the engine is
+about to read, and lists the paid ones for it. `z_getnewaddress` gives out no number further on (error -4 until one of the last
+256 is paid and has 10 confirmations, or the next day of 1,152 blocks). So every payment to a one-time address of this release
+is found, after any number of restores and with several wallets of one phrase.
+
+The search takes about 1.2 ms per transfer on one core: 2 s for a block with 1,500 transfers, 9 s for one with 8,600, as many
+as the size rule allows. It runs before the engine, in the thread that needs the scan, and holds no lock of the node except
+while it copies the tags of one block (0.2 ms for 8,600 transfers), so new blocks do not wait for it. A scan step ends after 5,000 transfers
+(or one block); a balance call that would need more leaves the scan to the background thread.
+
+In the first scan of an account, of every state an earlier release made, and after `-rescan`, the numbers 0 to 19 of the day are
+listed too, and 20 beyond a paid one that this wallet did not give out, so that they are not given out again. An unpaid address
+of another wallet with this phrase, or of the time before a restore, can still be given out a second time: both payments
+arrive, but the two payers can see that they paid the same address. `ycashd-firstscan.txt` holds the progress,
+`ycashd-gap.txt` the numbers ycashd listed.
+
+Not found: a payment made more than 7 days after the address was given out (the engine's sender refuses it), and one to a number
+more than 256 beyond the highest paid one of its day, which only an earlier release or other software gave out.
 
 **`z_gettotalbalance`** adds four fields; `last_sync` and `sync_incomplete` are the engine's names.
 
@@ -1244,8 +1261,7 @@ data directory counts as scanned: start it once with `-rescan`.
 
 A client takes only `complete` and `inactive` for a balance. After every 16th block the status is `scanning` until the
 session with the hosts has run (about a minute). A session reads at most 1,536 blocks and there is one per 16 blocks: after a
-month offline the status is `scanning` for about 8 hours. The pinned engine reads the packages from the first host only: one
-that this host leaves out is not noticed, and the status is `complete`.
+month offline the status is `scanning` for about 8 hours.
 
 **`z_getbalance`** of a Yugen address gives an amount with `complete`, `incomplete` and `inactive`, and between a 16-block
 boundary and its session if the hosts were read to the boundary before; payments to the short address of the last 32 blocks
@@ -1265,12 +1281,13 @@ ones, with `yugen_error`.
 **Backups.** Every dump of a wallet with an account has the `yugenseed=` line, marked `unused=1` if nobody can have an address
 of it. An import with another Yugen seed takes the place of such an account only: the wallet's phrase was made in this data
 directory (`ycashd-unused.txt`, removed before the first engine call that is not a scan), no address was given out, and the
-finished scan found no note. Otherwise the wallet keeps its account, imports and scans for everything else, and reports the
-other account as not imported (no error if its line says `unused=1`: that is as of the dump, so import an old dump of a wallet
-used since into a new wallet). A copy of the data directory made before the first use
-passes for unused until its scan finds a payment. `importwallet` of a file with that line, and `encryptwallet`, wait up to a
-minute for a running engine call (they fail at once, with nothing changed, while half of the RPC threads wait already);
-`importwallet` another minute for the scan of an account it may replace.
+finished scan found no note (or the account is not made yet). Otherwise the wallet keeps its account, imports and scans for
+everything else, and fails with the reason. An account marked `unused=1` never takes the place of the wallet's own; the import
+then succeeds and returns a `warning`. The mark is as of the dump: if that wallet was used since, restore its recovery phrase.
+An account that came with a dump is not the one of this wallet's phrase: back it up with a new dump. A copy of the data
+directory made before the first use passes for unused until its scan finds a payment. `importwallet` of a file with that line,
+and `encryptwallet`, wait up to a minute for a running engine call (they fail at once, with nothing changed, while half of the
+RPC threads wait already); `importwallet` another minute for the scan of an account it may replace.
 
 `listtransactions` and `gettransaction` rows of the account carry `time` (and `blocktime`).
 
