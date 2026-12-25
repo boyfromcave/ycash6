@@ -1780,9 +1780,11 @@ TEST(WalletTests, NoteWitnessesFollowReplacedBlocks) {
     chain.Expect(0, n - 1, WITNESS_CACHE_SIZE, chain.before[n]);
     chain.Expect(n - 6, n - 1, 6, chain.before[n]);
 
-    // Block n - 5 is replaced by an empty one, n - 4 by one with the transactions of n - 2 and n - 5.
+    // Block n - 5 is replaced by an empty one, n - 4 by one with those of n - 2 and n - 5.
     chain.Connect(n - 5, CBlock(), trees);
+    // The transactions of others make the new trees larger than the old ones: test Sapling commitments can be all equal.
     CBlock block;
+    for (int i = 0; i < 5; i++) block.vtx.push_back(GetValidSproutReceive(libzcash::SproutSpendingKey::random(), 1, true));
     block.vtx.push_back(chain.blocks[n - 2].vtx[0]);
     block.vtx.push_back(chain.blocks[n - 5].vtx[0]);
     chain.Connect(n - 4, block, trees);
