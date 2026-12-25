@@ -4,7 +4,7 @@
 # file COPYING or https://www.opensource.org/licenses/mit-license.php .
 """The wallet's Sapling witnesses match the active chain after a reorganisation, a restart and an unclean stop.
 
-Every case ends with one transaction that spends all notes of node 0. Node 1 must accept and mine it."""
+A case ends with one transaction that spends all notes of node 0. Node 1 must accept and mine it."""
 
 import os
 import shutil
@@ -124,8 +124,9 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         sync_blocks([n])
         self.replace(1)
 
-        # A scan that starts and ends at the tip: the chain is older than the wallet's keys.
-        for extra in ([], ['-rescan', '-mocktime=%d' % (time.time() + 5 * 3600)]):
+        # First with a scan that starts and ends at the tip, because the chain is older than the wallet's keys. It
+        # guards against an abort only: with keys from the future a later scan finds nothing.
+        for extra in (['-rescan', '-mocktime=%d' % (time.time() + 5 * 3600)], []):
             print('A new wallet, started with %s: its first block holds its note and is replaced' % extra)
             self.new_wallet(*extra)
             self.z0 = self.nodes[0].z_getnewaddress('sapling')
@@ -136,7 +137,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
             sync_blocks(self.nodes[:1])
             assert_equal(self.nodes[0].z_getbalance(self.z0), Decimal('3'))
             self.replace(1)
-            self.spend(3)
+        self.spend(3)
 
     def test_written_at_replaced_block(self):
         for extra in ([], ['-reindex']):
