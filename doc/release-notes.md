@@ -22,6 +22,12 @@ Next release (beta7), changes since 6.25.0-beta6
   refuse this node's Yellowback.
 - `getblockchaininfo` has a new object `pqfeatures` on a network with a PQREADY height: which of shared signatures, Falcon
   multisig and Bonsai the node has and whether a wallet may use them in the next block (doc/yellowback-rpc.md).
+- **`getaddressutxos` no longer lists coins that were created and spent in the same block** (`-insightexplorer` or
+  `-lightwalletd`). At its first start this release checks the address index once and erases such rows; no `-reindex` is
+  needed. The check takes seconds on the fast testnet and about half a minute on mainnet, longer on a slow disk, and
+  about 400 MB of memory for a moment; `debug.log` has `address unspent index checked`. After `-reindex` it runs at the
+  next start. A node that goes back to an older release and then forward again is not checked a second time: use
+  `-reindex` then.
 - **The fast testnet's peer protocol version is 270400**, advertised at once. From the block before the first-use height of the
   new features, nodes of the fast testnet disconnect peers below it. Mainnet keeps 270200 and has no new minimum.
 

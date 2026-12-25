@@ -298,6 +298,7 @@ BASE_SCRIPTS= [
     'nodehandling.py',
     'reindex.py',
     'addressindex.py',
+    'addressindex_same_block.py',
     'lightwalletd_only.py',
     'yellowback_lightwalletd.py',
     'z_validateaddress_nowallet.py',
