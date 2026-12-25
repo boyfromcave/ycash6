@@ -5,10 +5,10 @@
 #
 # A node never serves insight indexes that lack blocks. A run without -insightexplorer that leaves the chain where it
 # was needs nothing; after one that moved it, -insightexplorer is refused until -reindex or -reindex-chainstate, which
-# build new indexes. An insight database whose blocks were never checked is checked at start.
+# build new indexes. Every start with -insightexplorer looks for the blocks in the insight database.
 
-import glob
 import os
+import shutil
 import time
 
 from test_framework.test_framework import BitcoinTestFramework
@@ -23,8 +23,7 @@ from test_framework.util import (
 
 OFF = ['-txindex', '-experimentalfeatures', '-allowdeprecated=getnewaddress']
 ON = OFF + ['-insightexplorer']
-REFUSED = 'the address index lacks blocks'
-CHECKED = 'insight index checked for every block'
+REFUSED = 'address index lacks blocks of the chain'
 
 
 class InsightIndexToggleTest(BitcoinTestFramework):
@@ -63,10 +62,6 @@ class InsightIndexToggleTest(BitcoinTestFramework):
             assert time.time() < deadline, option
             time.sleep(0.5)
         assert_equal(self.node.getblockcount(), self.height)
-
-    def checks(self):
-        with open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log'), encoding='utf8') as f:
-            return sum(CHECKED in line for line in f)
 
     def block(self):
         """One block that pays 1 YEC to the address."""
@@ -107,7 +102,6 @@ class InsightIndexToggleTest(BitcoinTestFramework):
         paid.append(self.block())
         self.restart(ON)
         self.compare(paid)
-        assert_equal(self.checks(), 1)
 
         # Off for a block, and once more: refused. -reindex-chainstate and -reindex each build new indexes.
         for rebuild in ('-reindex-chainstate', '-reindex'):
@@ -141,18 +135,28 @@ class InsightIndexToggleTest(BitcoinTestFramework):
             self.refused()
             self.rebuild(ON, '-reindex')
 
-        # A new database whose blocks were not checked, with rows missing: the log of its first run is cut before the
-        # record of the check.
+        # An older copy of the insight database put back. A release that records no stop leaves the same state when it runs
+        # without the index for a block.
         self.stop()
-        logs = glob.glob(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'blocks', 'insight-index', '*.log'))
-        assert_equal(len(logs), 1)
-        with open(logs[0], 'r+b') as f:
-            at = f.read().find(b'everyblockchecked')
-            assert at > 0
-            f.truncate(at)
-        for _ in range(2):
-            assert_start_raises_init_error(0, self.options.tmpdir, ON, REFUSED)
+        index = os.path.join(self.options.tmpdir, 'node0', 'regtest', 'blocks', 'insight-index')
+        shutil.copytree(index, index + '.old')
+        self.start(ON)
+        self.block()
+        self.stop()
+        shutil.rmtree(index)
+        os.rename(index + '.old', index)
+        assert_start_raises_init_error(0, self.options.tmpdir, ON, REFUSED)
+        self.start(OFF)     # the refusal names this way out
+        self.refused()
         self.rebuild(ON, '-reindex')
+
+        # Off while the last block is only taken back: the index has a row for every block left, only the record shows it.
+        self.node.generate(1)
+        self.restart(OFF)
+        self.node.invalidateblock(self.node.getbestblockhash())
+        self.restart(OFF)
+        self.refused()
+        self.rebuild(ON, '-reindex-chainstate')
 
 
 if __name__ == '__main__':

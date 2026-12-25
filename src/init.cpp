@@ -2563,18 +2563,17 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                         if (!fStopped) pblocktree->WriteInsightIndexStop(tip ? tip->GetBlockHash() : uint256());
                     } else {
                         bool fComplete = !fStopped || fNewInsightExplorerDB || (tip && tip->GetBlockHash() == stop);
-                        // Releases up to 6.25.0-beta6 did not record it: look for the blocks once per insight database.
-                        bool fChecked = false;
-                        if (fComplete && fExperimentalInsightExplorer &&
-                            !(pinsightExplorerDB->ReadFlag("everyblockchecked", fChecked) && fChecked)) {
+                        // Look for the blocks too: releases up to 6.25.0-beta6 record no stop, and an older copy of the
+                        // insight database may have been put back. -lightwalletd alone writes no timestamp rows.
+                        if (fComplete && fExperimentalInsightExplorer) {
                             const int64_t nCheckStart = GetTimeMillis();
                             fComplete = pinsightExplorerDB->HasEveryBlock(chainActive);
-                            if (fComplete) pinsightExplorerDB->WriteFlag("everyblockchecked", true);
                             LogPrintf("init: insight index checked for every block in %dms\n", GetTimeMillis() - nCheckStart);
                         }
                         if (!fComplete) {
-                            strLoadError = _("The node ran without -insightexplorer and the address index lacks blocks. "
-                                             "You need to rebuild the database using -reindex");
+                            strLoadError = _("The address index lacks blocks of the chain, or may lack them. "
+                                             "You need to rebuild the database using -reindex or -reindex-chainstate. "
+                                             "The node still starts without -insightexplorer");
                             break;
                         }
                         if (fStopped) pblocktree->EraseInsightIndexStop();
