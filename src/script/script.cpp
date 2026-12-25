@@ -7,6 +7,9 @@
 
 #include "script.h"
 
+#include "crypto/pq/bonsai.h"
+#include "script/pqmultisig.h"
+
 #include "hash.h"
 #include "tinyformat.h"
 #include "util/strencodings.h"
@@ -269,10 +272,17 @@ bool CScript::IsPushOnly() const
 }
 
 // insightexplorer: 0x20 <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG, the TX_PQPKH shape (quantum spec §2.1). Used only by
-// the address index (GetType / AddressHash), never by script evaluation or standardness.
+// the address index (GetType / AddressHash), never by script evaluation or standardness. OP_3 too in a node that has
+// Bonsai, at every height: the index key of a script does not depend on the block.
 static bool IsPQPKHForIndex(const CScript& s)
 {
-    return s.size() == 35 && s[0] == 0x20 && (s[33] == OP_1 || s[33] == OP_2) && s[34] == OP_CHECKPQSIG;
+    return s.size() == 35 && s[0] == 0x20 && (s[33] == OP_1 || s[33] == OP_2 || (s[33] == OP_3 && pq::BonsaiBuilt())) && s[34] == OP_CHECKPQSIG;
+}
+
+// insightexplorer: 0x20 <policyHash:32> OP_2 OP_CHECKPQMULTISIG, the TX_PQMULTISIG shape. Index only, as above.
+static bool IsPQMultisigForIndex(const CScript& s)
+{
+    return PQMultisigFormsBuilt() && s.size() == 35 && s[0] == 0x20 && s[33] == OP_2 && s[34] == OP_CHECKPQMULTISIG;
 }
 
 // insightexplorer
@@ -286,6 +296,8 @@ CScript::ScriptType CScript::GetType() const
         return CScript::P2PK;
     if (IsPQPKHForIndex(*this))
         return CScript::P2PQPKH;
+    if (IsPQMultisigForIndex(*this))
+        return CScript::P2PQMULTISIG;
     // We don't know this script type
     return CScript::UNKNOWN;
 }
@@ -299,9 +311,10 @@ uint160 CScript::AddressHash() const
         start = 3;
     else if (this->IsPayToScriptHash())
         start = 2;
-    else if (IsPQPKHForIndex(*this)) {
+    else if (IsPQPKHForIndex(*this) || IsPQMultisigForIndex(*this)) {
         // A post-quantum key hash is 32 bytes and the index key 20: index it by Hash160(scheme || keyHash), the
-        // scheme byte being OP_1 / OP_2 - OP_RESERVED.
+        // scheme byte being OP_1 / OP_2 / OP_3 - OP_RESERVED. A multisig the same way, Hash160(0x02 || policyHash),
+        // under its own type.
         unsigned char id[33];
         id[0] = (*this)[33] - OP_RESERVED;
         std::copy(this->begin() + 1, this->begin() + 33, id + 1);

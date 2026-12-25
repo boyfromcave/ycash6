@@ -629,7 +629,7 @@ static bool getAddressFromIndex(
         address = keyIO.EncodeDestination(CScriptID(hash));
     } else if (type == CScript::P2PKH) {
         address = keyIO.EncodeDestination(CKeyID(hash));
-    } else if (type == CScript::P2PQPKH && names && names->count(std::make_pair(hash, type))) {
+    } else if ((type == CScript::P2PQPKH || type == CScript::P2PQMULTISIG) && names && names->count(std::make_pair(hash, type))) {
         address = names->at(std::make_pair(hash, type));
     } else {
         return false;
@@ -655,6 +655,12 @@ static bool getIndexKey(
         // A TX_PQPKH output's index key (CScript::AddressHash): Hash160(scheme || keyHash).
         hashBytes = GetScriptForPQKey(*pq).AddressHash();
         type = CScript::P2PQPKH;
+        return true;
+    }
+    if (const CPQMultisigID* ms = std::get_if<CPQMultisigID>(&dest)) {
+        // A TX_PQMULTISIG output's index key: Hash160(0x02 || policyHash).
+        hashBytes = GetScriptForPQMultisig(*ms).AddressHash();
+        type = CScript::P2PQMULTISIG;
         return true;
     }
     if (IsScriptDestination(dest)) {
@@ -703,7 +709,7 @@ static bool getAddressesFromParams(
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid address");
         }
         addresses.push_back(std::make_pair(hashBytes, type));
-        if (names && type == CScript::P2PQPKH) {
+        if (names && (type == CScript::P2PQPKH || type == CScript::P2PQMULTISIG)) {
             (*names)[std::make_pair(hashBytes, type)] = it;
         }
     }

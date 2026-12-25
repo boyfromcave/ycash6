@@ -229,7 +229,7 @@ UniValue blockToDeltasJSON(const CBlock& block, const CBlockIndex* blockindex)
                 dest = CScriptID(addrhash);
             } else if (out.scriptPubKey.IsPayToPublicKeyHash()) {
                 dest = CKeyID(addrhash);
-            } else if (out.scriptPubKey.GetType() == CScript::P2PQPKH) {
+            } else if (out.scriptPubKey.GetType() == CScript::P2PQPKH || out.scriptPubKey.GetType() == CScript::P2PQMULTISIG) {
                 ExtractDestination(out.scriptPubKey, dest);   // the sq…/tq…/rq… address (D-Q-20)
             }
             if (IsValidDestination(dest)) {

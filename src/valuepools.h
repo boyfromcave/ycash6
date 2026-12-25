@@ -39,7 +39,8 @@ namespace valuepools {
 
 /** The class of a transparent output script; the first match in this order wins (note §1.2). */
 enum class PoolClass : uint8_t {
-    TRANSPARENT_PQ,  //!< TX_PQPKH: exactly 0x20 <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG
+    TRANSPARENT_PQ,  //!< TX_PQPKH: exactly 0x20 <keyHash:32> OP_1|OP_2 OP_CHECKPQSIG; OP_3 too where pq::BonsaiBuilt()
+    PQ_MULTISIG,     //!< TX_PQMULTISIG (MatchPQMultisig): never while !PQMultisigFormsBuilt()
     PQ_CHANNEL,      //!< TX_PQCHANNEL (MatchPQChannel)
     VAULT,           //!< TX_VAULT (vault::ParseVault)
     VAULT_INTENT,    //!< TX_VAULT_INTENT (vault::ParseIntent)
@@ -48,11 +49,12 @@ enum class PoolClass : uint8_t {
 
 struct ScriptClass {
     PoolClass cls = PoolClass::TRANSPARENT_ECC;
-    uint8_t pqScheme = 0; //!< TRANSPARENT_PQ: the scheme byte (1 or 2); 0 otherwise
+    uint8_t pqScheme = 0; //!< TRANSPARENT_PQ: the scheme byte (1, 2 or 3); 0 otherwise
     bool yed = false;     //!< VAULT or VAULT_INTENT whose template tag is the YED module's
 };
 
-/** The class of `script`. Pure, byte-level: the same answer on every node, whatever its options. */
+/** The class of `script`. Pure, byte-level: the same answer on every node that has built the same forms, whatever its
+ *  options and at every height. */
 ScriptClass ClassifyTransparentScript(const CScript& script);
 
 /** The chain totals after one block, in zatoshis. transparent_ecc is derived (transparent minus the rest). */
@@ -60,14 +62,16 @@ struct Record {
     CAmount transparent = 0;
     CAmount pq1 = 0;       //!< transparent_pq, scheme 1 (SLH-DSA-SHA2-128s)
     CAmount pq2 = 0;       //!< transparent_pq, scheme 2 (FN-DSA-512)
+    CAmount pq3 = 0;       //!< transparent_pq, scheme 3 (Bonsai)
+    CAmount multisig = 0;  //!< pq_multisig
     CAmount channel = 0;   //!< pq_channel
     CAmount vault = 0;     //!< vault
     CAmount intent = 0;    //!< vault_intent
     CAmount vaultYed = 0;  //!< the YED module's part of vault
     CAmount intentYed = 0; //!< the YED module's part of vault_intent
 
-    CAmount TransparentPQ() const { return pq1 + pq2; }
-    CAmount TransparentECC() const { return transparent - pq1 - pq2 - channel - vault - intent; }
+    CAmount TransparentPQ() const { return pq1 + pq2 + pq3; }
+    CAmount TransparentECC() const { return transparent - pq1 - pq2 - pq3 - multisig - channel - vault - intent; }
     /** Every stored amount and the derived ECC amount is non-negative and within MAX_MONEY. */
     bool IsSane() const;
     bool operator==(const Record& o) const;
@@ -75,18 +79,23 @@ struct Record {
 
     ADD_SERIALIZE_METHODS;
 
+    // Version 1 has the first eight amounts, version 2 also pq3 and multisig. Version 1 is written while both are 0,
+    // so that a release which reads version 1 only (6.25.0-beta6 and older) opens the store until the first such output.
     template <typename Stream, typename Operation>
     inline void SerializationOp(Stream& s, Operation ser_action)
     {
-        uint64_t version = 1;
+        uint64_t version = (pq3 != 0 || multisig != 0) ? 2 : 1;
         READWRITE(VARINT(version));
-        if (ser_action.ForRead() && version != 1) throw std::ios_base::failure("valuepools: unknown record version");
-        uint64_t v[8] = {(uint64_t)transparent, (uint64_t)pq1, (uint64_t)pq2, (uint64_t)channel,
-                         (uint64_t)vault, (uint64_t)intent, (uint64_t)vaultYed, (uint64_t)intentYed};
-        for (int i = 0; i < 8; i++) READWRITE(VARINT(v[i]));
+        if (ser_action.ForRead() && version != 1 && version != 2) throw std::ios_base::failure("valuepools: unknown record version");
+        uint64_t v[10] = {(uint64_t)transparent, (uint64_t)pq1, (uint64_t)pq2, (uint64_t)channel,
+                          (uint64_t)vault, (uint64_t)intent, (uint64_t)vaultYed, (uint64_t)intentYed,
+                          (uint64_t)pq3, (uint64_t)multisig};
+        const int n = version == 2 ? 10 : 8;
+        for (int i = 0; i < n; i++) READWRITE(VARINT(v[i]));
         if (ser_action.ForRead()) {
             transparent = (CAmount)v[0]; pq1 = (CAmount)v[1]; pq2 = (CAmount)v[2]; channel = (CAmount)v[3];
             vault = (CAmount)v[4]; intent = (CAmount)v[5]; vaultYed = (CAmount)v[6]; intentYed = (CAmount)v[7];
+            pq3 = n == 10 ? (CAmount)v[8] : 0; multisig = n == 10 ? (CAmount)v[9] : 0;
         }
     }
 };

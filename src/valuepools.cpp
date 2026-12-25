@@ -6,11 +6,13 @@
 
 #include "chain.h"
 #include "chainparams.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "dbwrapper.h"
 #include "logging.h"
 #include "main.h"
 #include "rpc/server.h"
+#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "ui_interface.h"
@@ -181,6 +183,7 @@ std::string SchemeName(uint8_t scheme)
     switch (scheme) {
         case pq::SCHEME_SLH_DSA_SHA2_128S: return "SLH-DSA-SHA2-128s";
         case pq::SCHEME_FN_DSA_512:        return "FN-DSA-512";
+        case pq::SCHEME_BONSAI:            return "Bonsai";
         default:                           return "unknown";
     }
 }
@@ -207,9 +210,14 @@ ScriptClass ClassifyTransparentScript(const CScript& s)
     ScriptClass c;
     // TX_PQPKH: the byte compare of script/standard.cpp MatchPayToPQKeyHash (static there; the unit test pins this
     // copy to Solver), as the wallet's PQSchemeOfScript does.
-    if (s.size() == 35 && s[0] == 32 && (s[33] == OP_1 || s[33] == OP_2) && s[34] == OP_CHECKPQSIG) {
+    if (s.size() == 35 && s[0] == 32 && (s[33] == OP_1 || s[33] == OP_2 || (s[33] == OP_3 && pq::BonsaiBuilt())) && s[34] == OP_CHECKPQSIG) {
         c.cls = PoolClass::TRANSPARENT_PQ;
         c.pqScheme = (uint8_t)CScript::DecodeOP_N((opcodetype)s[33]);
+        return c;
+    }
+    uint256 policyHash;
+    if (MatchPQMultisig(s, policyHash)) {
+        c.cls = PoolClass::PQ_MULTISIG;
         return c;
     }
     // TX_PQCHANNEL starts with OP_IF; the matcher rebuilds and compares.
@@ -240,7 +248,7 @@ ScriptClass ClassifyTransparentScript(const CScript& s)
 
 bool Record::IsSane() const
 {
-    for (CAmount v : {transparent, pq1, pq2, channel, vault, intent, vaultYed, intentYed}) {
+    for (CAmount v : {transparent, pq1, pq2, pq3, multisig, channel, vault, intent, vaultYed, intentYed}) {
         if (!MoneyRange(v)) return false;
     }
     return vaultYed <= vault && intentYed <= intent && MoneyRange(TransparentECC());
@@ -248,7 +256,7 @@ bool Record::IsSane() const
 
 bool Record::operator==(const Record& o) const
 {
-    return transparent == o.transparent && pq1 == o.pq1 && pq2 == o.pq2 && channel == o.channel &&
+    return transparent == o.transparent && pq1 == o.pq1 && pq2 == o.pq2 && pq3 == o.pq3 && multisig == o.multisig && channel == o.channel &&
            vault == o.vault && intent == o.intent && vaultYed == o.vaultYed && intentYed == o.intentYed;
 }
 
@@ -259,7 +267,10 @@ void AddOutput(Record& r, const CTxOut& out, int sign)
     const ScriptClass c = ClassifyTransparentScript(out.scriptPubKey);
     switch (c.cls) {
         case PoolClass::TRANSPARENT_PQ:
-            if (c.pqScheme == 1) r.pq1 += v; else r.pq2 += v;
+            if (c.pqScheme == 1) r.pq1 += v; else if (c.pqScheme == 2) r.pq2 += v; else r.pq3 += v;
+            break;
+        case PoolClass::PQ_MULTISIG:
+            r.multisig += v;
             break;
         case PoolClass::PQ_CHANNEL:
             r.channel += v;
@@ -282,7 +293,7 @@ namespace {
 //! overflow, whatever the undo data or a parent record read from disk holds.
 bool Bounded(const Record& r)
 {
-    for (CAmount v : {r.transparent, r.pq1, r.pq2, r.channel, r.vault, r.intent, r.vaultYed, r.intentYed}) {
+    for (CAmount v : {r.transparent, r.pq1, r.pq2, r.pq3, r.multisig, r.channel, r.vault, r.intent, r.vaultYed, r.intentYed}) {
         if (v < -MAX_MONEY || v > MAX_MONEY) return false;
     }
     return true;
@@ -640,14 +651,22 @@ UniValue TransparentPoolsToJSON(const CBlockIndex* pindex, bool withDelta)
     };
     UniValue arr(UniValue::VARR);
     for (const Pool& p : pools) arr.push_back(Entry(withId("id", p.id), value(p.f), delta(p.f)));
+    // Last, so that the entries before it keep their place. Absent while the node has not built the form.
+    if (PQMultisigFormsBuilt()) {
+        CAmount (*f)(const Record&) = [](const Record& x) { return x.multisig; };
+        arr.push_back(Entry(withId("id", "pq_multisig"), value(f), delta(f)));
+    }
     result.pushKV("pools", arr);
 
-    // Both schemes always, in the wallet's order (rpcwallet.cpp PQ_BALANCE_SCHEMES).
+    // Both schemes always, in the wallet's order (rpcwallet.cpp PQ_BALANCE_SCHEMES). Bonsai after them, in a node
+    // that has it, on a network with a Bonsai height.
     struct Scheme { uint8_t scheme; CAmount (*f)(const Record&); };
-    const Scheme schemes[] = {
+    std::vector<Scheme> schemes = {
         {pq::SCHEME_SLH_DSA_SHA2_128S, [](const Record& x) { return x.pq1; }},
         {pq::SCHEME_FN_DSA_512,        [](const Record& x) { return x.pq2; }},
     };
+    if (pq::BonsaiBuilt() && Params().GetConsensus().pqBonsaiHeight != Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT)
+        schemes.push_back({pq::SCHEME_BONSAI, [](const Record& x) { return x.pq3; }});
     UniValue byScheme(UniValue::VARR);
     for (const Scheme& s : schemes) {
         UniValue o(UniValue::VOBJ);

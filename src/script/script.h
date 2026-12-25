@@ -618,6 +618,7 @@ public:
         P2SH = 2,
         P2PK = 3,
         P2PQPKH = 4, //!< TX_PQPKH (quantum spec §2.1); index-only, no consensus meaning (D-Q-20 SQ task; 3 on v4.5.0, where P2PK is absent)
+        P2PQMULTISIG = 5, //!< TX_PQMULTISIG, key Hash160(0x02 || policyHash); index-only (4 on v4.5.0)
     };
     bool IsPayToPublicKeyHash() const;
     bool IsPayToScriptHash() const;
@@ -697,7 +698,6 @@ struct CPQKeyID
     }
 };
 
-class CReserveScript
 /**
  * A Falcon multisig policy's id, the TX_PQMULTISIG destination (script/pqmultisig.h): the scheme byte of its keys
  * (0x02) and policyHash. A type of its own, so that no code takes a policy hash for a key hash.
@@ -718,6 +718,7 @@ struct CPQMultisigID
     }
 };
 
+class CReserveScript
 {
 public:
     CScript reserveScript;
