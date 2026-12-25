@@ -6460,11 +6460,11 @@ void CWallet::SetHasExternalImports() {
     if (fHasExternalImports) {
         return;
     }
-    fHasExternalImports = true;
     if (fFileBacked && !CWalletDB(strWalletFile).WriteHasExternalImports(true)) {
         throw std::runtime_error(
                 "CWallet::SetHasExternalImports(): writing external-imports flag failed");
     }
+    fHasExternalImports = true;
     LogPrintf("Wallet now contains imported keys outside the ZIP-32 derivation tree; "
               "the recovery phrase alone will not back up these keys.\n");
 }

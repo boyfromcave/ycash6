@@ -752,6 +752,29 @@ BOOST_AUTO_TEST_CASE(yugen_seed_enters_an_encrypted_wallet_with_its_record)
     BOOST_CHECK(f->GetYugenSeed() == std::make_optional(seed));
 }
 
+BOOST_FIXTURE_TEST_CASE(external_import_flag_is_in_the_file, RPCKeyStoreSetup)
+{
+    // The partial-backup warning: a repeated call writes the flag the first one could not.
+    KeyIO keyIO(Params());
+    const std::string wif = "importprivkey " + keyIO.EncodeSecret(TestKey(8)) + " \"\" false";
+    const std::string pq = "z_importpqkey 2:" + std::string(96, '7') + " false";
+    for (const std::string& call : {wif, pq}) {
+        pwalletMain->LoadHasExternalImports(false);
+        BOOST_REQUIRE(CWalletDB(file).WriteHasExternalImports(false));
+        FailingDb::Arm(0, false, "hasexternalimports");
+        for (int i = 0; i < 2; i++) {
+            BOOST_CHECK_THROW(CallRPC(call), std::runtime_error);
+            BOOST_CHECK(!pwalletMain->HasExternalImports());
+        }
+        BOOST_CHECK_EQUAL(FailingDb::nFailed, 2);
+        FailingDb::Arm(1, false, "hasexternalimports");
+        BOOST_CHECK_NO_THROW(CallRPC(call));
+        BOOST_CHECK_EQUAL(FailingDb::nWrites, 1);
+        FailingDb::Disarm();
+        BOOST_CHECK(pwalletMain->HasExternalImports());
+    }
+}
+
 BOOST_FIXTURE_TEST_CASE(yugen_seed_is_used_only_from_disk, RPCKeyStoreSetup)
 {
     // the account of this wallet's recovery phrase: an import may not take its place with another seed

@@ -207,15 +207,15 @@ UniValue importprivkey(const UniValue& params, bool fHelp)
         // for a key that is there writes no marker.
         if (!MarkVaultKeyImported(*pwalletMain, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "cannot write the vault sign-once restore marker");
+        // Imported key is not derived from the mnemonic seed; mark the wallet
+        // so getwalletinfo reports a partial-backup warning. Before the key, as above.
+        pwalletMain->SetHasExternalImports();
         if (!pwalletMain->AddKeyPubKey(key, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
         // whenever a key is imported, we need to scan the whole chain
         pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
 
-        // Imported key is not derived from the mnemonic seed; mark the wallet
-        // so getwalletinfo reports a partial-backup warning.
-        pwalletMain->SetHasExternalImports();
         MaybeAutoExportAfterImport("importprivkey");
 
         if (fRescan) {
@@ -571,10 +571,10 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
     std::vector<unsigned char> pk;
     uint32_t storedIndex = CPQKey::PQ_INDEX_NONE;
     pwalletMain->GetPQKeyInfo(id, pk, storedIndex);
-    if (r == PQImport::ADDED && storedIndex == CPQKey::PQ_INDEX_NONE) {
+    if (storedIndex == CPQKey::PQ_INDEX_NONE) {
         // 6.20.0: a key not derived from the mnemonic seed; getwalletinfo reports a partial-backup warning.
-        pwalletMain->SetHasExternalImports();
-        MaybeAutoExportAfterImport("z_importpqkey");
+        pwalletMain->SetHasExternalImports();   // also for a key that is there: an earlier write may have failed
+        if (r == PQImport::ADDED) MaybeAutoExportAfterImport("z_importpqkey");
     }
 
     if (r == PQImport::ADDED && fRescan) {
