@@ -36,6 +36,7 @@ size_t PQMultisigSpendInputSize(size_t k, size_t n);
 /**
  * AreInputsStandard: `stack` is the pushes of the scriptSig that spends a TX_PQMULTISIG coin. True if the last push
  * is a well-formed policy and there are exactly 4k + 1 pushes. The scriptSig's size is the caller's test.
+ * Not asked for an input after a P2SH input whose redeem script Solver does not know: AreInputsStandard stops there.
  */
 bool IsStandardPQMultisigInput(const std::vector<std::vector<unsigned char>>& stack);
 

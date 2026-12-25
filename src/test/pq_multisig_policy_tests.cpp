@@ -283,12 +283,17 @@ BOOST_AUTO_TEST_CASE(sigops_after_p2sh_input)
     const CScript redeem = CScript() << OP_NOP << OP_TRUE;
     const CScript p2sh = GetScriptForDestination(CScriptID(redeem));
     const CScript p2shSig = CScript() << valtype(redeem.begin(), redeem.end());
+    CScript cutAfter = CScript() << policy;
+    cutAfter.push_back(OP_PUSHDATA2);
     const std::vector<std::pair<CScript, unsigned int>> cases = {
         {CScript() << OP_7, 320},                                     // no policy
         {CScript(), 320},
         {CScript() << policy << OP_1, 320},                           // an extra push after the policy
         {CScript() << policy, 40},                                    // the policy alone
         {CScript() << OP_0 << policy, 40},                            // any pushes before it
+        {CScript() << OP_1 << policy, 40},                            // OP_1 to OP_16 are pushes
+        {CScript() << OP_16 << policy, 40},
+        {cutAfter, 320},                                              // cut short in a push after the policy
         {ScriptSig(Pushes(2, policy)), 40},
         {CScript() << OP_NOP << policy, 320},                         // not only pushes
         {CScript() << policy << OP_CHECKPQMULTISIG, 640},             // and its own opcode counted
@@ -436,6 +441,7 @@ BOOST_AUTO_TEST_CASE(help_names_the_fields)
             for (const char* field : {"\"pqmultisig\" : {", "\"policyhash\" : \"hex\"", "\"k\" : n", "\"n\" : n"})
                 BOOST_CHECK_MESSAGE((help.find(field) != std::string::npos) == on, call << " " << field);
         }
+        BOOST_CHECK_EQUAL(tableRPC.help("z_validateaddress").find("\"isscript\" : false,") != std::string::npos, on);
     }
 }
 
