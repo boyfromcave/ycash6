@@ -8,6 +8,8 @@
 //
 // To write the fuzz corpus again, only when the grammar of fuzzing/PQBonsai/harness.h changes:
 //   PQ_BONSAI_CORPUS_WRITE=src/fuzzing/PQBonsai/input src/test/test_bitcoin --run_test=pq_bonsai_rule_tests/fuzz_seeds
+// fuzz_corpus_files reads src/fuzzing/PQBonsai from the working directory (src/, the top directory or src/test/), or
+// from the directory that PQ_BONSAI_CORPUS names.
 
 #include "chainparams.h"
 #include "coins.h"
@@ -15,6 +17,7 @@
 #include "consensus/validation.h"
 #include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
+#include "fs.h"
 #include "fuzzing/PQBonsai/harness.h"
 #include "key_io.h"
 #include "main.h"
@@ -40,12 +43,14 @@
 #include <climits>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
+#include <sodium.h>
 
 typedef std::vector<unsigned char> valtype;
 
@@ -230,6 +235,55 @@ std::string VaultVerdict(const CScript& script)
     return err ? *err : "";
 }
 
+/** The scriptSig of a PQPKH spend: the signature and its hash type in chunks, their count, the key, its count. */
+CScript PQScriptSig(valtype sig, uint8_t hashType, const valtype& pk)
+{
+    sig.push_back(hashType);
+    CScript out;
+    int chunks = 0;
+    for (size_t at = 0; at < sig.size(); at += 520, chunks++) out << valtype(sig.begin() + at, sig.begin() + std::min(sig.size(), at + 520));
+    return out << chunks << pk << OP_1;
+}
+
+/** The key position that a signature uses: 32 bits of the message digest, after the 180 bits of the few-time
+ *  indices (library specification, "message digest"; qa/rpc-tests/test_framework/bonsai_verify.py message_digest). */
+uint32_t BonsaiPosition(const valtype& pk, const uint256& msg, const valtype& sig)
+{
+    static const unsigned char MSG[16] = {'Z', 'P', 'Q', 'M', 'S', 'G', 'v', '1'}, DGS[16] = {'Z', 'P', 'Q', 'D', 'G', 'S', 'v', '1'};
+    static const std::string context = "YcashT";
+    const valtype r(sig.begin(), sig.begin() + 20);
+    valtype in = r;
+    in.insert(in.end(), pk.begin(), pk.end());
+    in.push_back(0);
+    in.push_back((unsigned char)context.size());
+    in.insert(in.end(), context.begin(), context.end());
+    in.insert(in.end(), msg.begin(), msg.end());
+    unsigned char first[64], d[64];
+    BOOST_REQUIRE(crypto_generichash_blake2b_salt_personal(first, 64, in.data(), in.size(), nullptr, 0, nullptr, MSG) == 0);
+    in = r;
+    in.insert(in.end(), pk.begin(), pk.begin() + 20);
+    in.insert(in.end(), first, first + 64);
+    BOOST_REQUIRE(crypto_generichash_blake2b_salt_personal(d, 64, in.data(), in.size(), nullptr, 0, nullptr, DGS) == 0);
+    uint64_t v = 0;
+    for (int i = 22; i < 27; i++) v = (v << 8) | d[i];   // bits 176 to 215
+    return (uint32_t)(v >> 4);
+}
+
+fs::path CorpusDir()
+{
+    if (const char* dir = std::getenv("PQ_BONSAI_CORPUS")) return fs::path(dir);
+    for (const char* c : {"fuzzing/PQBonsai", "src/fuzzing/PQBonsai", "../fuzzing/PQBonsai"}) {
+        if (fs::is_directory(fs::path(c) / "input")) return fs::path(c);
+    }
+    return fs::path();
+}
+
+valtype FileBytes(const fs::path& path)
+{
+    std::ifstream f(path.string().c_str(), std::ios::binary);
+    return valtype((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pq_bonsai_rule_tests, BasicTestingSetup)
@@ -283,8 +337,8 @@ BOOST_AUTO_TEST_CASE(vectors_under_the_flags_of_a_height)
     const Vectors v;
     const bool built = pq::BonsaiBuilt();
     const unsigned int plain = BASE | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_PQ_BONSAI;
-    // The Bonsai height at PQREADY's, above it, and none.
-    for (const int bonsai : {10, 16, NEVER}) {
+    // The Bonsai height below PQREADY's (nothing before PQREADY), at it, above it, and none.
+    for (const int bonsai : {8, 10, 16, NEVER}) {
         const Consensus::Params p = Schedule(12, 14, bonsai);
         for (int h = 8; h <= 18; h++) {
             const unsigned int flags = BASE | GetVaultScriptFlags(h, p);
@@ -718,6 +772,95 @@ BOOST_AUTO_TEST_CASE(consensus_callers_refuse_scheme_3_first)
     SelectParams(CBaseChainParams::MAIN);
 }
 
+// A network that has a Bonsai height in a build without the scheme would refuse every block that spends an OP_3 coin,
+// which the nodes with the scheme accept. So a height in the parameters requires pq::BonsaiBuilt(): once both switch
+// lines are in, turning the scheme off again fails here.
+BOOST_AUTO_TEST_CASE(a_height_in_the_parameters_needs_the_scheme)
+{
+    int asked = 0;
+    for (const std::string profile : {CBaseChainParams::TESTNET_FAST, std::string("slow")}) {
+        SelectTestnetProfile(profile);
+        for (const std::string network : {CBaseChainParams::MAIN, CBaseChainParams::TESTNET, CBaseChainParams::REGTEST}) {
+            SelectParams(network);
+            asked++;
+            if (Params().GetConsensus().pqBonsaiHeight != NEVER) BOOST_CHECK_MESSAGE(pq::BonsaiBuilt(), network << " (" << profile << ") has a Bonsai height and this build has no scheme 3");
+        }
+    }
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
+    SelectParams(CBaseChainParams::MAIN);
+    BOOST_CHECK_EQUAL(asked, 6);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().pqBonsaiHeight, NEVER);
+}
+
+// A custody key uses all 32 bits of the position; a regular key leaves the pruned bits zero. Spends by a custody
+// key through the script path, at positions with bit 31 set and not set (the library's own row custody-high-position
+// has no spend).
+BOOST_AUTO_TEST_CASE(custody_positions_through_the_script_path)
+{
+    const bool built = pq::BonsaiBuilt();
+    const unsigned int flags = BASE | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_PQ_BONSAI;
+    const uint32_t branch = 0x50515231;
+    const CAmount amount = 7 * COIN;
+    valtype seed(pq::BONSAI_SEED_SIZE);
+    for (size_t i = 0; i < seed.size(); i++) seed[i] = (unsigned char)(0xc0 + i);
+    int high = 0, low = 0;
+    for (const pq::BonsaiMode mode : {pq::BonsaiMode::REGULAR, pq::BonsaiMode::CUSTODY}) {
+        valtype pk;
+        BOOST_REQUIRE(pq::BonsaiKeyGen(seed, mode, pk));
+        const CScript script = PQPKH(BONSAI, pq::KeyHash(BONSAI, pk));
+        const bool custody = mode == pq::BonsaiMode::CUSTODY;
+        int highHere = 0, lowHere = 0;
+        for (uint32_t lock = 1; lock <= 40 && (custody ? highHere < 2 || lowHere < 2 : lock <= 3); lock++) {
+            CMutableTransaction m;
+            m.fOverwintered = true;
+            m.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+            m.nVersion = SAPLING_TX_VERSION;
+            m.vin.assign(1, CTxIn(COutPoint(uint256S("c0"), 1), CScript(), 0xfffffffe));
+            m.vout.push_back(CTxOut(amount - 1000, CScript() << OP_TRUE));
+            m.nLockTime = lock;
+            valtype sig;
+            std::string error;
+            uint256 digest;
+            {
+                const CTransaction unsignedTx(m);
+                const PrecomputedTransactionData txdata(unsignedTx, {CTxOut(amount, script)});
+                digest = SignatureHash(script, unsignedTx, 0, SIGHASH_ALL, amount, branch, txdata);
+            }
+            BOOST_REQUIRE_MESSAGE(pq::BonsaiSign(seed, mode, digest, sig, error), error);
+            const uint32_t position = BonsaiPosition(pk, digest, sig);
+            if (!custody) {
+                BOOST_CHECK_MESSAGE((position & 0xFE008080) == 0, "a regular key at position " << position);
+            } else {
+                int& seen = (position >> 31) != 0 ? highHere : lowHere;
+                if (seen >= 2) continue;
+                seen++;
+            }
+            const auto verdict = [&](const valtype& with) {
+                m.vin[0].scriptSig = PQScriptSig(with, SIGHASH_ALL, pk);
+                const CTransaction tx(m);
+                const PrecomputedTransactionData txdata(tx, {CTxOut(amount, script)});
+                const TransactionSignatureChecker checker(&tx, txdata, 0, amount);
+                ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+                VerifyScript(tx.vin[0].scriptSig, script, flags, checker, branch, &err);
+                return Text(err);
+            };
+            BOOST_TEST_CONTEXT((custody ? "custody" : "regular") << " key, lock time " << lock << ", position " << position) {
+                BOOST_CHECK_EQUAL(verdict(sig), built ? "" : SCHEME_TEXT);
+                // The randomizer selects the position: one changed bit of it is another position and no signature.
+                valtype other = sig;
+                other[0] ^= 1;
+                BOOST_CHECK_EQUAL(verdict(other), built ? ScriptErrorString(SCRIPT_ERR_EVAL_FALSE) : SCHEME_TEXT);
+            }
+        }
+        if (custody) {
+            high = highHere;
+            low = lowHere;
+        }
+    }
+    BOOST_CHECK_EQUAL(high, 2);
+    BOOST_CHECK_EQUAL(low, 2);
+}
+
 // ---- src/fuzzing/PQBonsai: its seeds, each with the verdict of a node that has the scheme, and random inputs ----
 
 namespace {
@@ -813,6 +956,33 @@ BOOST_AUTO_TEST_CASE(fuzz_seeds)
         BOOST_CHECK_MESSAGE(got.err == (reachesScheme3 ? SCRIPT_ERR_PQ_SCHEME : seed.err), seed.name << ": " << ScriptErrorString(got.err));
         BOOST_CHECK_MESSAGE(got.valid == (built && seed.valid), seed.name);
     }
+}
+
+// Every file of input/ and crashes/, also those the weekly run adds (fuzz-*.bin, crash files): each holds the
+// properties. The other files of input/ are the rows of Seeds(), name for name and byte for byte.
+BOOST_AUTO_TEST_CASE(fuzz_corpus_files)
+{
+    const fs::path dir = CorpusDir();
+    BOOST_REQUIRE_MESSAGE(!dir.empty(), "src/fuzzing/PQBonsai not found from " << fs::current_path().string() << ": set PQ_BONSAI_CORPUS");
+    std::map<std::string, valtype> seeds, found;
+    for (const Seed& seed : Seeds()) seeds[std::string(seed.name) + ".bin"] = seed.data;
+    int ran = 0;
+    for (const char* sub : {"input", "crashes"}) {
+        BOOST_REQUIRE_MESSAGE(fs::is_directory(dir / sub), (dir / sub).string());
+        for (fs::directory_iterator it(dir / sub), end; it != end; ++it) {
+            const std::string name = it->path().filename().string();
+            if (name == ".gitkeep" || !fs::is_regular_file(it->path())) continue;
+            const valtype data = FileBytes(it->path());
+            int rc = 1;
+            BOOST_CHECK_NO_THROW(rc = pq_bonsai_fuzz::Run(data));
+            BOOST_CHECK_MESSAGE(rc == 0, sub << "/" << name << ": property " << -rc);
+            ran++;
+            if (std::string(sub) == "input" && name.compare(0, 5, "fuzz-") != 0) found[name] = data;
+        }
+    }
+    BOOST_CHECK_GE(ran, (int)seeds.size());
+    for (const auto& s : seeds) BOOST_CHECK_MESSAGE(found.count(s.first) && found[s.first] == s.second, "input/" << s.first << " is not the row of Seeds()");
+    for (const auto& f : found) BOOST_CHECK_MESSAGE(seeds.count(f.first), "input/" << f.first << " is no row of Seeds()");
 }
 
 BOOST_AUTO_TEST_CASE(fuzz_random_inputs)
