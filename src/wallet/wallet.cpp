@@ -251,6 +251,14 @@ bool CWallet::AddSaplingFullViewingKey(const libzcash::SaplingExtendedFullViewin
     return CCryptoKeyStore::AddSaplingFullViewingKey(extfvk);
 }
 
+bool CWallet::HoldsSaplingAddress(
+    const libzcash::SaplingIncomingViewingKey &ivk,
+    const libzcash::SaplingPaymentAddress &addr) const
+{
+    libzcash::SaplingIncomingViewingKey held;
+    return GetSaplingIncomingViewingKey(addr, held) && held == ivk;
+}
+
 // Add payment address -> incoming viewing key map entry
 bool CWallet::AddSaplingPaymentAddress(
     const libzcash::SaplingIncomingViewingKey &ivk,
@@ -259,7 +267,8 @@ bool CWallet::AddSaplingPaymentAddress(
     AssertLockHeld(cs_wallet); // mapSaplingZKeyMetadata
 
     if (HaveSaplingIncomingViewingKey(addr)) {
-        return true;   // in the file already; the database refuses a second record
+        // in the file already, and the database refuses a second record: another key for the address is an error
+        return HoldsSaplingAddress(ivk, addr);
     }
 
     if (fFileBacked && !CWalletDB(strWalletFile).WriteSaplingPaymentAddress(addr, ivk)) {
@@ -10594,7 +10603,7 @@ KeyAddResult AddViewingKeyToWallet::operator()(const libzcash::SaplingExtendedFu
     }
     // A key without its address is not there yet (a failed write): it is completed, and is new to the caller's rescan.
     const bool held = m_wallet->HaveSaplingFullViewingKey(extfvk.ToIncomingViewingKey());
-    if (held && (!addDefaultAddress || m_wallet->HaveSaplingIncomingViewingKey(extfvk.DefaultAddress()))) {
+    if (held && (!addDefaultAddress || m_wallet->HoldsSaplingAddress(extfvk.ToIncomingViewingKey(), extfvk.DefaultAddress()))) {
         return KeyAlreadyExists;
     }
     if ((held || m_wallet->AddSaplingFullViewingKey(extfvk)) &&
@@ -10636,7 +10645,7 @@ KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::SaplingExtendedS
     // Don't throw error in case a key is already there
     // A key without its address is not there yet (a failed write): it is completed, and is new to the caller's rescan.
     const bool held = m_wallet->HaveSaplingSpendingKey(extfvk);
-    if (held && (!addDefaultAddress || m_wallet->HaveSaplingIncomingViewingKey(addr))) {
+    if (held && (!addDefaultAddress || m_wallet->HoldsSaplingAddress(ivk, addr))) {
         return KeyAlreadyExists;
     } else {
         if (!(

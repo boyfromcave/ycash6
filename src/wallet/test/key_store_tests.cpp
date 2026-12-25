@@ -549,6 +549,13 @@ BOOST_AUTO_TEST_CASE(import_completed_by_a_second_call_is_new)
     const auto fvk = TestSaplingKey(3).ToXFVK();
     BOOST_REQUIRE(w->AddSaplingPaymentAddress(fvk.ToIncomingViewingKey(), fvk.DefaultAddress()));
     BOOST_CHECK(AddViewingKeyToWallet(w.get(), true)(fvk) == KeyAdded);
+    // the address was there with another viewing key (z_importivk takes the pair as given): never a success
+    const auto wrong = TestSaplingKey(9).ToXFVK().ToIncomingViewingKey();
+    for (unsigned k : {4, 5}) BOOST_REQUIRE(w->AddSaplingPaymentAddress(wrong, TestSaplingKey(k).ToXFVK().DefaultAddress()));
+    for (int i = 0; i < 2; i++) {
+        BOOST_CHECK(AddSpendingKeyToWallet(w.get(), Params().GetConsensus())(TestSaplingKey(4)) == KeyNotAdded);
+        BOOST_CHECK(AddViewingKeyToWallet(w.get(), true)(TestSaplingKey(5).ToXFVK()) == KeyNotAdded);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(seed_enters_the_wallet_with_its_record)
