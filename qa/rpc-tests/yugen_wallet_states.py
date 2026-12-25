@@ -314,8 +314,9 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
             json.dump(st, f)
         self.other_branch(st['scanned'], [(self.other, 1)], self.nodes[0].getblockcount())
-        self.start1()
+        self.start1(engine=None)   # the node follows; an engine run on the old branch would put the height right first
         sync_blocks(self.nodes)
+        self.restart()
         self.right(a, 2)
 
         print('   an earlier release made and scanned the account, a one-time address of before is not in it')
@@ -977,6 +978,14 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.restart(wipe='wallet')
         self.settled(want)
 
+    def read_on(self):
+        """A session with the hosts reads at most 1,536 blocks, and there is one per 16 blocks: more blocks until it is done."""
+        read = lambda: self.state()['host_synced']
+        while HOSTD and read() != self.nodes[0].getblockcount() // 16 * 16:
+            last = read()
+            self.mine(16)
+            wait_for(lambda: read() != last, 120)
+
     def case_copies(self):
         """One phrase in two wallets, used in turn: B is a finished restore of A."""
         n0 = self.nodes[0]
@@ -1008,10 +1017,12 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             self.mine(20)
             self.settled(want)
             swap('A', 'B')
+            self.read_on()
             self.settled(want)
             b, (day2, number2) = self.onetime()
             assert b != a and (day2, number2) == (day, number + 21), (day, number, day2, number2)
             swap('B', 'A')
+            self.read_on()
             self.settled(want)
 
     def case_sendscan(self):
@@ -1177,7 +1188,10 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.join()
         # no new boundary since: the hosts are read again because of the reorganisation, not because of a later block
         assert_equal(n1.getblockcount() // 16, (built + 16) // 16)
-        wait_for(lambda: self.balance()['yugen_status'] == 'complete', 120)
+        t0 = time.time()
+        while self.balance()['yugen_status'] != 'complete':
+            assert time.time() - t0 < 120, self.balance()
+            time.sleep(0.2)
         self.right(a, 4)
 
     def case_older(self):

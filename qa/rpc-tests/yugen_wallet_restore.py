@@ -245,7 +245,7 @@ class YugenWalletRestoreTest(BitcoinTestFramework):
             assert_equal(e.error['code'], code)
             assert text in e.error['message'], e.error
             return
-        raise AssertionError('no error: %s' % r)
+        raise AssertionError('no error: %s' % (r,))
 
     def run_test(self):
         try:
