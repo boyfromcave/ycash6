@@ -37,6 +37,10 @@ sendscan  a payment from the account during the scan is refused
 hostwords what the first host states with a note it gives, through a proxy (HOSTD only); a queued payment whose session loses its
           outcome
 hostreorg a payment to a short address on the new branch, in blocks the hosts were read for before (HOSTD only)
+hostheld  the same, the reorganisation during a session with the hosts, and seen first by a balance call's engine run
+          (HOSTD only)
+searched  a reorganisation between the node's search for one-time addresses and the engine's read of the same blocks: the
+          payment on the new branch is found
 older     another release (OLDER: its directory, with ycashd and yewd-yugen) on the same data directory, there and back, with
           payments and a reorganisation there
 requests  one-time addresses past 40 a day, 9 days old: two rescans keep them; the numbers listed stay few; after a restore
@@ -72,6 +76,20 @@ while os.path.exists(hold):
     time.sleep(0.2)
 sys.stdout.buffer.write(r.stdout)
 sys.exit(r.returncode)
+'''
+
+# The real engine; while the file exists its scan runs (syncstatus) are held before they start, after the node's search.
+HELD_SCAN = '''#!%s
+import os, sys, time
+hold = %r
+try:
+    while 'syncstatus' in sys.argv[1:] and os.path.exists(hold):
+        with open(hold, 'r+') as f:
+            f.write('held')
+        time.sleep(0.2)
+except FileNotFoundError:
+    pass
+os.execv(%r, [%r] + sys.argv[1:])
 '''
 
 # An engine whose every run fails after a moment: the state stays behind the chain, and every read tries again.
@@ -113,7 +131,7 @@ class Headers:
 
 
 PERIOD = 8064   # blocks of an outgoing-tag period (spec section 2)
-CASES = ['failed', 'killed', 'foreign', 'race', 'spent', 'backup', 'twofiles', 'unused', 'merge', 'busy', 'hold', 'changed', 'many', 'numbers', 'hostspent', 'hostreorg', 'older', 'requests', 'period', 'behind',
+CASES = ['failed', 'killed', 'foreign', 'race', 'spent', 'backup', 'twofiles', 'unused', 'merge', 'busy', 'hold', 'changed', 'many', 'numbers', 'hostspent', 'hostreorg', 'hostheld', 'searched', 'older', 'requests', 'period', 'behind',
          'stated', 'unreadable', 'restores', 'copies', 'sendscan', 'hostwords']
 
 
@@ -1201,6 +1219,104 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             assert time.time() - t0 < 120, self.balance()
             time.sleep(0.2)
         self.right(a, 4)
+
+    def built_alone(self, t, a, amount):
+        """A payment of `amount` from `t` to `a` that node 0 built, with node 1 stopped, and forgot: no branch holds it yet."""
+        n0 = self.nodes[0]
+        height = n0.getblockcount()
+        stop_node(self.nodes[1], 1)
+        raw = n0.getrawtransaction(self.op(n0, n0.z_sendmany(t, [{'address': a, 'amount': amount}], 1))['txid'])
+        assert_equal(n0.getblockcount(), height)
+        stop_node(n0, 0)
+        self.nodes[0] = n0 = self.start(0, ['-zapwallettxes=1'])
+        wait_for(lambda: n0.getblockcount() == height)
+        return raw
+
+    def case_hostheld(self):
+        if not HOSTD:
+            return
+        hold = os.path.join(self.options.tmpdir, 'hold')
+        busy = self.script('busy.py', BUSY % (sys.executable, hold, WALLET, WALLET))
+        n0 = self.nodes[0]
+        n1 = self.fresh()
+        a = n1.z_getnewaddress('yugen')
+        t = n0.getnewaddress()
+        n0.sendtoaddress(t, 5)
+        self.mine(40)
+        while n0.getblockcount() % 16 != 2:
+            self.mine(1)
+        self.settled(0)
+        built = n0.getblockcount()
+        raw = self.built_alone(t, a, 4)
+        # the first engine run after a start is the background thread's session with the hosts: held, nothing to scan
+        self.script('hold', '')
+        n1 = self.start1(engine=busy)
+        wait_for(lambda: os.path.getsize(hold) > 0, 120)
+        assert_equal((self.state()['scanned'], self.state()['host_synced']), (built, built - 2))
+        self.other_branch(built - 14, [], built, [raw])
+        self.join()
+        assert_equal(n1.getblockcount() // 16, built // 16)   # no new boundary: no session falls due by itself
+        stop = threading.Event()
+
+        def read():   # waits for the engine: its run sees the reorganisation before the background thread looks
+            node = AuthServiceProxy(n1.url, timeout=120)
+            while not stop.is_set():
+                node.z_gettotalbalance()
+        thread = threading.Thread(target=read)
+        thread.start()
+        try:
+            time.sleep(2)
+            assert os.path.getsize(hold) > 0
+            os.remove(hold)
+            t0 = time.time()
+            while self.balance()['yugen_status'] != 'complete':
+                assert time.time() - t0 < 120, self.balance()
+                time.sleep(0.2)
+        finally:
+            stop.set()
+            thread.join()
+        assert_equal(n1.getblockcount() // 16, built // 16)
+        self.right(a, 4)
+        self.restart()
+
+    def case_searched(self):
+        hold = os.path.join(self.options.tmpdir, 'hold')
+        held = self.script('heldscan.py', HELD_SCAN % (sys.executable, hold, WALLET, WALLET))
+        n0 = self.nodes[0]
+        n1 = self.fresh()
+        while n0.getblockcount() % DAY > DAY - 300:
+            self.mine(20)
+        a = [n1.z_getnewaddress('yugen', {'onetime': True}) for _ in range(30)]
+        t = n0.getnewaddress()
+        n0.sendtoaddress(t, 5)
+        self.mine(20)
+        self.off_boundary()
+        self.settled(0)
+        raw = self.built_alone(t, a[25], 4)
+        self.wipe()   # the phrase restored: the numbers given out are not known
+        n1 = self.start1(['-mnemonicfile=' + self.phrase_file], engine=held)
+        self.settled(0)
+        assert_equal([x for x in self.state().get('requests') or [] if x[1] == 25], [])
+        t0 = n0.getblockcount()
+        self.script('hold', '')
+        self.mine(4)   # more than a balance call leaves unscanned
+        # the balance call's scan is held and given up after 10 s; the background thread's follows, with 300 s
+        self.balance()
+        with open(hold, 'w'):
+            pass
+        wait_for(lambda: os.path.getsize(hold) > 0, 120)   # blocks t0 + 1 to t0 + 4 searched, the engine held
+        assert_equal(self.state()['scanned'], t0)
+        self.other_branch(t0 + 1, [], t0 + 4, [raw])   # the payment is in the first new block
+        self.join()
+        assert os.path.getsize(hold) > 0
+        os.remove(hold)
+        t1 = time.time()
+        while time.time() - t1 < 10:
+            b = self.balance()
+            assert b['yugen_status'] != FINAL or Decimal(b['yugen']) + Decimal(b['yugen_pending']) == 4, b
+        self.mine(20)
+        self.settled(4)
+        self.restart()
 
     def case_older(self):
         older = os.environ.get('OLDER')
