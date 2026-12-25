@@ -9169,7 +9169,13 @@ void CWallet::GetAddressForMining(std::optional<MinerAddress> &minerAddress)
 
     boost::shared_ptr<CReserveKey> rKey(new CReserveKey(this));
     CPubKey pubkey;
-    if (!rKey->GetReservedKey(pubkey)) {
+    bool reserved = false;
+    try {
+        reserved = rKey->GetReservedKey(pubkey);
+    } catch (const std::runtime_error& e) {   // the pool's top-up; as above, no throw to the miner's thread
+        LogPrintf("Mining: %s\n", e.what());
+    }
+    if (!reserved) {
         // Explicitly return nullptr to indicate that the keypool is empty.
         rKey = nullptr;
         minerAddress = rKey;

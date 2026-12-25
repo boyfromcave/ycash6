@@ -484,13 +484,18 @@ BOOST_AUTO_TEST_CASE(mining_address_without_a_new_key)
         std::optional<MinerAddress> a;
         w->GetAddressForMining(a);
         return std::visit([](const auto& p) -> CScript {
-            if constexpr (std::is_same_v<std::decay_t<decltype(p)>, boost::shared_ptr<CReserveScript>>) return p->reserveScript;
+            if constexpr (std::is_same_v<std::decay_t<decltype(p)>, boost::shared_ptr<CReserveScript>>) return p ? p->reserveScript : CScript();
             return CScript();
         }, a.value());
     };
     CTxDestination dest;
     FailingDb::Arm(0, false, "pqissued");
     BOOST_CHECK_NO_THROW(BOOST_CHECK(ExtractDestination(script(), dest) && std::holds_alternative<CKeyID>(dest)));
+    BOOST_CHECK(FailingDb::nFailed > 0);
+    // Nor when the key pool needs a new key and none can be written: there is no address then.
+    { CReserveKey used(w.get()); CPubKey k; BOOST_REQUIRE(used.GetReservedKey(k)); used.KeepKey(); }
+    FailingDb::Arm(0, false);
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(script().empty()));
     BOOST_CHECK(FailingDb::nFailed > 0);
     FailingDb::Disarm();
     BOOST_REQUIRE(ExtractDestination(script(), dest) && std::holds_alternative<CPQKeyID>(dest));
