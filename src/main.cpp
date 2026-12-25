@@ -8545,6 +8545,17 @@ static void PushYugenTx(CNode* pfrom, const CTransaction& tx)
     pfrom->PushMessage("tx", tx);
 }
 
+/**
+ * A transaction that the mempool would refuse for the next block as "not yet" (PQFeatureRelayRefusal) is neither
+ * announced nor sent to a peer. The pool can hold one after a reorganisation to below the first-use height, when
+ * peers that refuse it may be connected again.
+ */
+static bool IsPQFormHeldBack(const CTransaction& tx, const Consensus::Params& params, int nNextBlockHeight)
+{
+    AssertLockHeld(cs_main);
+    return PQFeatureRelayRefusal(tx, CCoinsViewMemPool(pcoinsTip, mempool), params, nNextBlockHeight).has_value();
+}
+
 void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParams)
 {
     int currentHeight = GetHeight();
@@ -8661,7 +8672,8 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                 // Send stream from relay memory
                 bool push = false;
                 auto mi = mapRelay.find(inv.hash);
-                if (mi != mapRelay.end() && !IsExpiringSoonTx(*mi->second, currentHeight + 1)) {
+                if (mi != mapRelay.end() && !IsExpiringSoonTx(*mi->second, currentHeight + 1) &&
+                    !IsPQFormHeldBack(*mi->second, consensusParams, currentHeight + 1)) {
                     // ZIP 239: MSG_TX should be used if and only if the tx is v4 or earlier.
                     if ((mi->second->nVersion <= 4) != (inv.type == MSG_TX)) {
                         Misbehaving(pfrom->GetId(), 100);
@@ -8682,7 +8694,8 @@ void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParam
                     auto txinfo = mempool.info(inv.hash);
                     // To protect privacy, do not answer getdata using the mempool when
                     // that TX couldn't have been INVed in reply to a MEMPOOL request.
-                    if (txinfo.tx && txinfo.nTime <= pfrom->timeLastMempoolReq && !IsExpiringSoonTx(*txinfo.tx, currentHeight + 1)) {
+                    if (txinfo.tx && txinfo.nTime <= pfrom->timeLastMempoolReq && !IsExpiringSoonTx(*txinfo.tx, currentHeight + 1) &&
+                        !IsPQFormHeldBack(*txinfo.tx, consensusParams, currentHeight + 1)) {
                         // ZIP 239: MSG_TX should be used if and only if the tx is v4 or earlier.
                         if ((txinfo.tx->nVersion <= 4) != (inv.type == MSG_TX)) {
                             Misbehaving(pfrom->GetId(), 100);
@@ -10189,6 +10202,7 @@ bool SendMessages(const Consensus::Params& params, CNode* pto)
                     // that understand MSG_WTX.
                     if (inv.type == MSG_WTX) assert(pto->nVersion >= CINV_WTX_VERSION);
                     if (IsExpiringSoonTx(*txinfo.tx, currentHeight + 1)) continue;
+                    if (IsPQFormHeldBack(*txinfo.tx, params, currentHeight + 1)) continue;
                     if (pto->pfilter) {
                         if (!pto->pfilter->IsRelevantAndUpdate(*txinfo.tx)) continue;
                     }
@@ -10241,6 +10255,7 @@ bool SendMessages(const Consensus::Params& params, CNode* pto)
                     // that understand MSG_WTX.
                     if (inv.type == MSG_WTX) assert(pto->nVersion >= CINV_WTX_VERSION);
                     if (IsExpiringSoonTx(*txinfo.tx, currentHeight + 1)) continue;
+                    if (IsPQFormHeldBack(*txinfo.tx, params, currentHeight + 1)) continue;
                     if (pto->pfilter && !pto->pfilter->IsRelevantAndUpdate(*txinfo.tx)) continue;
                     // Send
                     vInv.push_back(inv);
