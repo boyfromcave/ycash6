@@ -495,7 +495,41 @@ What a client reads is `getblockchaininfo.pqfeatures` (doc/yellowback-rpc.md). T
 
 ### Shared signatures
 
-Not in this build yet.
+One signature for all coins of one address in a transaction: the first input of the group (the leader) carries it, the others (the
+members) have an empty scriptSig. The consensus rule is in `src/script/pqshared.cpp` and is in this build (`PQSharedBuilt()` is true).
+
+#### Shared signatures: relay policy
+
+`src/policy/pqsharedpolicy.cpp`. Policy only: none of it is part of a block's verdict.
+
+| Rule | Where | Answer |
+|---|---|---|
+| A transaction with a group is not usable for the next block (`IsPQFeatureUsable`) | `AcceptToMemoryPool`, before the standardness tests and also where they are off | `pq-shared-signature-not-yet`, code 64, score 0 |
+| The same, for a transaction the mempool already holds | the block template (`TestForBlock`), at the template's height | left out, kept in the mempool |
+| A member | `AreInputsStandard` | standard |
+| A leader | `AreInputsStandard` | the exact push count of every post-quantum spend, else `bad-txns-nonstandard-inputs` |
+| An empty scriptSig on a post-quantum coin, no group | `AreInputsStandard` | `bad-txns-nonstandard-inputs` |
+| Policy signature operations | `GetPQSigOpCount(tx, view)` | 20 for the leader, 0 for a member: 100 coins of one address count 20 |
+
+- The roles are `ComputePQShared`'s, the consensus function, for the coins in the view the caller reads next
+  (`PQSharedPolicyRoles`). They are computed at each call and never kept: both callers skip a member before they read its coin, so a
+  role from other coins would leave an input unchecked. A transaction without an empty scriptSig costs no coin lookup.
+- One exception to the rows "A leader" and "An empty scriptSig": a P2SH input whose redeem script is no known type ends
+  `AreInputsStandard` for all inputs after it. That is older than shared signatures and the same for every kind of input. Behind such
+  an input the script check refuses instead, code 64 for a leader with an extra push and code 16 for a malformed group. The roles and the
+  signature operations do not change.
+- No limit changed: `MAX_STANDARD_PQ_SCRIPTSIG` 9,000, `MAX_STANDARD_TX_SIGOPS` 4,000. No fee rule: the fee reads real bytes.
+- After a reorganisation to below `H_U` the mempool keeps its shared spends and announces none; each template asks again.
+  A shared spend of a block that is disconnected to a tip below `H_U - 1` does not return to the mempool: it is refused as a new one is.
+  It is accepted when it is sent again from tip `H_U - 1` on.
+- `getblockchaininfo.pqfeatures.sharedsignatures` is `{height, useheight, nextblock}`; a client shares only if `nextblock` is true.
+- A node without standardness checks (regtest's default) gives a malformed group its script error,
+  `mandatory-script-verify-flag-failed (OP_CHECKPQSIG shared signature group not valid)`, code 16.
+
+Tests: `src/test/pq_shared_policy_tests.cpp` (the `standardInputs` and `pqSigOps` of every vector of
+`src/test/data/pq_shared_vectors.json`, the source of the roles, the lookups, the exception above, the first-use refusal) and
+`qa/rpc-tests/pq_shared_relay.py` (two nodes, one with `-acceptnonstdtxn=0`: below and at `H_U`, by RPC and from a peer, a block
+below `H_U` and its disconnection, the exception above, the templates after a reorganisation).
 
 ### Falcon multisig
 

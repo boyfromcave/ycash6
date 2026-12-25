@@ -25,7 +25,9 @@ bool HasPQSharedGroup(const CTransaction& tx, const std::vector<CTxOut>& spent);
 /**
  * The call of AreInputsStandard and GetPQSigOpCount(tx, view) in policy/policy.cpp: the role of each input of `tx`,
  * in input order. Both skip an input whose role is MEMBER; an input past the end of the answer has no role.
- * `mapInputs` has the coin of every input. Not filled yet: empty, so a member's empty scriptSig stays non-standard.
+ * `mapInputs` has the coin of every input. The answer is ComputePQShared's, the consensus function, for the coins that
+ * `mapInputs` holds at this call: a caller must read each input's coin from the same view, unchanged since. Empty if `tx` has no group
+ * or a coin is missing. No height is asked: the mempool refuses a group before its first use (PQFeatureRelayRefusal).
  */
 std::vector<PQShareRole> PQSharedPolicyRoles(const CTransaction& tx, const CCoinsViewCache& mapInputs);
 
