@@ -207,6 +207,10 @@ env:
   # Without YCASHD_BETA6 the script replays qa/rpc-tests/golden/pq_bonsai_history_beta6.json, a recording of that binary.
   BETA6_YCASHD_TAG: v6.25.0-beta6
   BETA6_YCASHD_SHA256: 9b54f79e932505fefd811dc097c28b5d8be510057bd4f837ceef8c8360378191
+  # pq_bonsai_rule.py and pq_bonsai_history.py fail unless the build under test has scheme 0x03 switched off. The
+  # commit that sets pq::BonsaiBuilt() to true changes this to 'on': from then on a build without the scheme
+  # cannot pass these scripts as "the old rule". Quoted: a bare off is a YAML boolean.
+  PQ_BONSAI_EXPECT: 'off'
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
