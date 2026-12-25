@@ -2064,6 +2064,11 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 _("Invalid address for -mineraddress=<addr>: '%s' (an FN-DSA-512 address: this network has no height for that signature scheme, so the reward could never be spent; use an SLH-DSA-SHA2-128s address)"),
                 mapArgs["-mineraddress"]));
         }
+        if (!addr.has_value() && std::holds_alternative<CPQMultisigID>(keyIO.DecodeDestination(mapArgs["-mineraddress"]))) {
+            return InitError(strprintf(
+                _("Invalid address for -mineraddress=<addr>: '%s' (a multisig address cannot receive a coinbase)"),
+                mapArgs["-mineraddress"]));
+        }
         if (!addr.has_value() && !fPQMinerAddress) {
             return InitError(strprintf(
                 _("Invalid address for -mineraddress=<addr>: Unable to parse '%s' as a Ycash address.)"),
