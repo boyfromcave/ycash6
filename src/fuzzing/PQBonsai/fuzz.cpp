@@ -5,7 +5,9 @@
 // Fuzz target for OP_CHECKPQSIG with scheme 0x03 (Bonsai): the interpreter and the real verifier against a second
 // writing of the rule. Grammar and properties: harness.h.
 // Corpus: input/, written by pq_bonsai_rule_tests (PQ_BONSAI_CORPUS_WRITE), which runs the same seeds and random inputs.
-// Add an input that failed here to Seeds() in src/test/pq_bonsai_rule_tests.cpp.
+// pq_bonsai_rule_tests/fuzz_corpus_files runs every file of input/ and crashes/, so a file the weekly run adds is
+// replayed by the unit tests. An input that failed here: put the file in crashes/; give it a row in Seeds() of
+// src/test/pq_bonsai_rule_tests.cpp when its verdict should be pinned.
 
 #include "fuzzing/PQBonsai/harness.h"
 

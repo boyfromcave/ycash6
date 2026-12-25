@@ -27,6 +27,11 @@
 // The result (error, final stack) is compared with the rule as written here (quantum spec 2.1a; plan beta7, Bonsai 4.2):
 // without pq::BonsaiBuilt() or without bit 14 an executed check of scheme 3 is SCRIPT_ERR_PQ_SCHEME; a signature is
 // valid exactly when it is the signer's own for that script, hash type and branch ID.
+// This model is narrower than the rule: consensus also accepts signatures that the signer never makes (another
+// counter in a layer: the vector rows second-counter, second-counter-layer-1, -layer-2). An input here changes at
+// most 32 bits of the signer's signature and cannot reach one; an input that did would be reported as error -2.
+// The spend carries the signer's signature whatever key hash the output holds, so that the comparison of the key
+// hash alone decides such an input.
 // Negative return codes: -1 the error differs, -2 the final stack differs, -3 a scheme-3 check passed without bit 14
 // or without the build switch, -4 the signer or the key generation failed.
 
@@ -253,9 +258,10 @@ inline int Run(const std::vector<unsigned char>& data, Outcome* result = nullptr
     if (f & 32) script += check;
     if (f & 64) script << OP_ENDIF << OP_1;
 
-    // Signed only where the output commits to the key under scheme 3: nothing else can verify.
+    // Signed for the script wherever the scheme element is 3, also when the output holds another key hash: only the
+    // comparison of the key hash then stands between the spend and a signature that verifies.
     valtype sig;
-    if (keyHash == Sha(keyPre) && scheme == valtype{3}) sig = Signature(script, hashType, PQREADY_BRANCH);
+    if (scheme == valtype{3}) sig = Signature(script, hashType, PQREADY_BRANCH);
     if (sig.size() != SIG) sig.assign(SIG, 0x5a);
     sig.push_back(hashType);
     std::vector<valtype> stack = build(sig);
