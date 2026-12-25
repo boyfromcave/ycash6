@@ -119,6 +119,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         n = self.nodes[0]
         block = n.getblockhash(n.getblockcount() - 99)
         n.invalidateblock(block)
+        n.generate(1)                   # the wallet sees the removed blocks before this one
         sync_blocks([n])
         n.reconsiderblock(block)
         sync_blocks([n])
