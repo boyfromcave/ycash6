@@ -49,7 +49,8 @@ from test_framework.mininode import CTxOut
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     PQREADY_BRANCH_ID, assert_equal, assert_start_raises_init_error, bitcoind_processes, connect_nodes_bi,
-    hex_str_to_bytes, initialize_datadir, nuparams, signing_branch_id, start_node, sync_blocks, zcashd_binary,
+    hex_str_to_bytes, initialize_datadir, nuparams, signing_branch_id, start_node, stop_nodes, sync_blocks,
+    wait_bitcoinds, zcashd_binary,
 )
 from test_framework import pq
 from test_framework import vault as v
@@ -555,8 +556,11 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
         print('    %d blocks, the pools, the index, the script and address calls and the help of %d calls' % (node.getblockcount() + 1, len(commands)))
 
         print('== the YED module, on a network of its own')
+        # This network is stopped first: the second part takes its ports (a runner gives the next seed to another test).
+        stop_nodes(self.nodes)
+        wait_bitcoinds()
         run = subprocess.run([sys.executable, '-u', os.path.abspath(__file__), '--yed', '--srcdir=' + self.options.srcdir,
-                              '--tmpdir=' + os.path.join(self.options.tmpdir, 'yed'), '--portseed=%d' % (self.options.port_seed + 1)],
+                              '--tmpdir=' + os.path.join(self.options.tmpdir, 'yed'), '--portseed=%d' % self.options.port_seed],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=1500)
         print(run.stdout.decode())
         assert_equal(run.returncode, 0)
