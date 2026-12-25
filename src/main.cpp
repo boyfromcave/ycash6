@@ -8553,7 +8553,7 @@ static void PushYugenTx(CNode* pfrom, const CTransaction& tx)
 static bool IsPQFormHeldBack(const CTransaction& tx, const Consensus::Params& params, int nNextBlockHeight)
 {
     AssertLockHeld(cs_main);
-    return PQFeatureRelayRefusal(tx, CCoinsViewMemPool(pcoinsTip, mempool), params, nNextBlockHeight).has_value();
+    return PQFeatureRelayRefusal(tx, *pcoinsTip, mempool, params, nNextBlockHeight).has_value();
 }
 
 void static ProcessGetData(CNode* pfrom, const Consensus::Params& consensusParams)

@@ -15,6 +15,8 @@
 #include <vector>
 
 class CCoinsView;
+class CCoinsViewCache;
+class CTxMemPool;
 class CTransaction;
 class CTxOut;
 
@@ -29,6 +31,13 @@ std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const s
 
 /** The same with the coins read from `view`. Reads none when every feature of this node is usable at nNextHeight. */
 std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const CCoinsView& view, const Consensus::Params& params, int nNextHeight);
+
+/**
+ * The answer of the call above for CCoinsViewMemPool(&tip, pool), without a copy of a parent's outputs: an input costs
+ * one lookup in the pool and, for a parent that is not there, one in `tip` (a read from disk only if the coins have
+ * left its cache). For the announcement of a transaction, which asks once per peer.
+ */
+std::optional<std::string> PQFeatureRelayRefusal(const CTransaction& tx, const CCoinsViewCache& tip, const CTxMemPool& pool, const Consensus::Params& params, int nNextHeight);
 
 /**
  * `hit` answers true for an opcode of a script that an input of `tx` runs: its scriptSig, the spent script and, for a
