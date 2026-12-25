@@ -2038,7 +2038,8 @@ static bool BackgroundCall(const std::string& method, bool step, UniValue& resul
 void ThreadScheduledSync()
 {
     RenameThread("zcash-yugensync");
-    std::optional<int> done;
+    std::optional<int> done;   // the boundary of the last session
+    int readTo = -1;           // the hosts were read up to this block after it
     const int64_t maxDelay = GetArg("-yugensyncdelay", 60);
     typedef std::chrono::steady_clock Clock;   // not the wall clock, which can be set back
     Clock::time_point nextWarn = Clock::now(), nextTry = Clock::now();
@@ -2078,7 +2079,7 @@ void ThreadScheduledSync()
             UniValue r;
             const Look l = StateLook();
             if (l.on == ScannedOn::AHEAD) continue;
-            if (l.on == ScannedOn::FORK) done = std::nullopt;
+            if (l.synced.value_or(-1) < readTo) done = std::nullopt;   // a reorganisation took it back, maybe in another call's engine run
             const bool first = !ReadFirstScan(AccountFp()).done;
             if (l.on == ScannedOn::FORK || first || StepEnd(std::max(l.scanned, ActivationHeight() - 1)) < h || (readsWait && h > l.scanned)) {
                 // in steps: the engine saves its state only at the end of a run
@@ -2092,7 +2093,7 @@ void ThreadScheduledSync()
                 continue;
             }
             const int b = h / SYNC_PERIOD * SYNC_PERIOD;
-            // an import replaced the account, or the pair of hosts is another one
+            // no session yet, also after an import or with another pair of hosts
             if (!GetArg("-yugenhosts", "").empty() && b >= ActivationHeight() && !l.synced.has_value()) done = std::nullopt;
             if (!done.has_value() || done.value() < b) {
                 // decision Y-16: a delay drawn afresh from [0, 60] s after the boundary block. The first session has none:
@@ -2101,6 +2102,7 @@ void ThreadScheduledSync()
                 if (!BackgroundCall("sync", false, r)) continue;
                 if (find_value(r, "retry").isTrue()) { SetReason("the mailbox hosts have not taken the block of the session yet"); continue; }
                 done = b;
+                readTo = StateLook().synced.value_or(-1);   // can be below `b`: a session reads at most 1,536 blocks
                 if (find_value(r, "session").isTrue())
                     LogPrintf("Yugen account: scheduled sync at boundary %d: %s\n", b, r.write());
             }
