@@ -196,20 +196,21 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         height = self.nodes[0].getblockcount()
         self.pay(self.z0, 2)
         self.generate(count)
-        self.restart('-rescan')
-        stop_node(self.nodes[0], 0)
-        shutil.rmtree(self.path('chainstate'))
-        shutil.move(copy, self.path('chainstate'))
-        if replaced:
+        self.restart('-rescan')         # writes the wallet
+        if replaced:                    # and then not again before the stop
             root = self.root(1, height + count)
             self.nodes[1].invalidateblock(self.nodes[1].getblockhash(height + count - replaced + 1))
             self.shield()
             self.nodes[1].generate(replaced + 1)
             assert self.root(1, height + count) != root
-        self.start()
-        assert_equal(self.nodes[0].getblockcount(), height)
+            self.connect()
+        stop_node(self.nodes[0], 0)
+        shutil.rmtree(self.path('chainstate'))
+        shutil.move(copy, self.path('chainstate'))
+        self.start()                    # and connects the blocks it has
+        with open(self.path('debug.log'), encoding='utf8', errors='replace') as log:
+            assert 'notes rewound to height %d ' % height in log.read()
         self.restart()
-        assert_equal(self.nodes[0].getblockcount(), height)
         self.connect()
         self.generate(1)
         self.spend(4)
