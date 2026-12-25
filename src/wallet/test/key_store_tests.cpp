@@ -499,6 +499,32 @@ BOOST_AUTO_TEST_CASE(mining_address_without_a_new_key)
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
 }
 
+BOOST_AUTO_TEST_CASE(passphrase_changes_with_its_record)
+{
+    const std::string file = "key_store_passphrase.dat";
+    std::unique_ptr<CWallet> w = Create(file, true);
+    auto opens = [&](const char* pass) {
+        std::unique_ptr<CWallet> f = Load(file);
+        w->Lock();
+        const bool mem = w->Unlock(pass);
+        BOOST_CHECK_EQUAL(f->Unlock(pass), mem);   // the wallet and its file agree
+        return mem;
+    };
+    for (bool locked : {false, true}) {
+        if (locked) w->Lock();
+        FailingDb::Arm(0, false, "mkey");
+        BOOST_CHECK_THROW(w->ChangeWalletPassphrase("pass", "new"), std::runtime_error);
+        BOOST_CHECK_EQUAL(FailingDb::nFailed, 1);
+        FailingDb::Disarm();
+        BOOST_CHECK_EQUAL(w->IsLocked(), locked);
+        BOOST_CHECK(!opens("new"));
+        BOOST_CHECK(opens("pass"));
+    }
+    BOOST_CHECK(w->ChangeWalletPassphrase("pass", "new"));
+    BOOST_CHECK(!opens("pass"));
+    BOOST_CHECK(opens("new"));
+}
+
 BOOST_AUTO_TEST_CASE(seed_enters_the_wallet_with_its_record)
 {
     const std::string file = "key_store_seed.dat";
