@@ -223,9 +223,9 @@ BOOST_AUTO_TEST_CASE(pq_pre_activation_bad_opcode)
     }
     BOOST_CHECK_EQUAL(checker.calls, 0);
     // With the vault flag it is an opcode (an empty stack is now a stack error, not BAD_OPCODE);
-    // 0xc3 and up stay BAD_OPCODE.
+    // 0xc4 and up stay BAD_OPCODE (0xc3: pq_multisig_tests).
     BOOST_CHECK_EQUAL(Eval(CScript() << OP_CHECKPQSIG, PQ_FLAGS, checker), SCRIPT_ERR_INVALID_STACK_OPERATION);
-    for (int op = 0xc3; op <= 0xc8; op++)
+    for (int op = 0xc4; op <= 0xc8; op++)
         BOOST_CHECK_EQUAL(Eval(CScript() << (opcodetype)op, PQ_FALCON_FLAGS, checker), SCRIPT_ERR_BAD_OPCODE);
 }
 
