@@ -313,7 +313,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         st['notes'][0]['height'] = 4294967295
         with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
             json.dump(st, f)
-        self.other_branch(st['scanned'], [(self.other, 1)], self.nodes[0].getblockcount())
+        self.other_branch(st['scanned'] - 3, [(self.other, 1)], self.nodes[0].getblockcount())   # its output is in a scanned block
         self.start1(engine=None)   # the node follows; an engine run on the old branch would put the height right first
         sync_blocks(self.nodes)
         self.restart()
@@ -325,6 +325,14 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         a = n1.z_getnewaddress('yugen')
         self.encrypt()
         st = self.state()
+        one = st['notes'][0]
+        print('   a note listed twice counts once in a locked wallet, where nothing corrects the file')
+        with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
+            json.dump(dict(st, notes=[one, one]), f)
+        n1 = self.start1()
+        assert_equal((self.total(), len([u for u in n1.z_listunspent(0) if u.get('pool') == 'yugen'])), (2, 1))
+        assert_equal(len(self.state()['notes']), 2)
+        stop_node(n1, 1)
         st.update(requests=[], notes=[])
         with open(self.netdir('yugenwallet', 'wallet.json'), 'w') as f:
             json.dump(st, f)
@@ -1272,13 +1280,15 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.settled(9)
         self.restart(wipe='wallet')
         self.settled(9)
+        unpaid = {tuple(x) for x in self.state()['requests']} - {(day, number), issued[-1]}
+        assert unpaid
         for _ in range(18):
             self.mine(DAY // 2)
         self.settled(9)
         self.mine(20)
         self.settled(9)
-        have = [tuple(x) for x in self.state()['requests']]
-        assert (day, number) in have and (day, number + 1) not in have, (day, number, have)
+        have = {tuple(x) for x in self.state()['requests']}
+        assert (day, number) in have and not unpaid & have, (day, number, unpaid & have)
 
 
 if __name__ == '__main__':
