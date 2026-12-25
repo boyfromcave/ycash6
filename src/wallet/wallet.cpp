@@ -3992,6 +3992,27 @@ bool CWallet::SetVaultRecipient(const uint256& recipientHash, const CScript& des
     return true;
 }
 
+bool CWallet::VaultKeyJoined(const CKeyID& id)
+{
+    AssertLockHeld(cs_wallet);
+    CWalletDB walletdb(strWalletFile);
+    if (!walletdb.WriteVaultSignRestored()) {   // the key stays pending: VaultSignHistoryMissing tries again
+        LogPrintf("vault: an imported key joined a set, but the restore marker could not be written to %s\n", strWalletFile);
+        return false;
+    }
+    walletdb.EraseVaultPendingKey(id);
+    setVaultPendingKeys.erase(id);
+    return true;
+}
+
+bool CWallet::VaultSignHistoryMissing(const std::set<CKeyID>& members)
+{
+    AssertLockHeld(cs_wallet);
+    for (const CKeyID& id : members)
+        if (setVaultPendingKeys.count(id) && !VaultKeyJoined(id)) return true;
+    return CWalletDB(strWalletFile).ReadVaultSignRestored();
+}
+
 void CWallet::VaultCheckJoins(const CTransaction& tx, const CBlock* pblock)
 {
     AssertLockHeld(cs_wallet);
@@ -4002,10 +4023,7 @@ void CWallet::VaultCheckJoins(const CTransaction& tx, const CBlock* pblock)
         if (vault::DecodeAct(o.scriptPubKey, act) || act.type != vault::ACT_SET_JOIN) continue;
         const CKeyID id = act.join.memberKey.GetID();
         if (!setVaultPendingKeys.count(id)) continue;
-        CWalletDB walletdb(strWalletFile);
-        walletdb.WriteVaultSignRestored();
-        walletdb.EraseVaultPendingKey(id);
-        setVaultPendingKeys.erase(id);
+        if (!VaultKeyJoined(id)) continue;
         LogPrintf("vault: an imported key joined set %s (tx %s): the wallet has no sign-once history for it; restore marker set "
                   "(set_signunlock / set_signcancel refuse until set_acknowledgerestore)\n", act.join.setId.GetHex(), tx.GetHash().GetHex());
     }

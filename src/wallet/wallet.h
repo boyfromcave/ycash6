@@ -1863,6 +1863,10 @@ public:
     std::set<CKeyID> setVaultPendingKeys;
     //! S3: a SET_JOIN of a pending imported key in a connected block sets the restore marker (07/F-5).
     void VaultCheckJoins(const CTransaction& tx, const CBlock* pblock);
+    //! A pending key is a set member: the restore marker is written, then the key is no longer pending. False: it stays pending.
+    bool VaultKeyJoined(const CKeyID& id);
+    //! Before a set signature: the restore marker is set, or due for one of the set's members.
+    bool VaultSignHistoryMissing(const std::set<CKeyID>& members);
 
     //! beta2 item 32: this wallet has held YED or issued a YED holder key ("yedheld", write-once). Start-up refuses
     //! such a wallet where Yellowback is not live unless -yellowback=0 acknowledges it (src/init.cpp).

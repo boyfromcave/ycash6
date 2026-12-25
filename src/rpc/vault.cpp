@@ -2412,6 +2412,8 @@ UniValue SignSetInPlace(CMutableTransaction& mtx, size_t idx, const CTxOut& coin
             recorded = true;
         }
     }
+    std::set<CKeyID> memberIds;
+    for (const auto& m : snap->GetMembers(setId)) memberIds.insert(m.first.GetID());
     for (const auto& m : snap->GetMembers(setId)) {
         if ((int)sigs.size() >= *k) break;
         if (!IsCurrent(*s, m.second, h) || std::find(have.begin(), have.end(), m.first) != have.end()) continue;
@@ -2421,7 +2423,7 @@ UniValue SignSetInPlace(CMutableTransaction& mtx, size_t idx, const CTxOut& coin
             // 07/F-5: a wallet restored from a seed, or one that imported a member key, may lack the record of a
             // signature its key made elsewhere: refuse until the history is imported (set_importsigned, a dump)
             // or the caller states this key never signed a spend of this outpoint.
-            if (!ackRestore && walletdb.ReadVaultSignRestored())
+            if (!ackRestore && pwalletMain->VaultSignHistoryMissing(memberIds))
                 throw JSONRPCError(RPC_WALLET_ERROR, "set-sign-restored: this wallet was restored or imported a member key and has no sign-once history; "
                                                      "import it with set_importsigned (or a wallet dump) and then set_acknowledgerestore, or pass "
                                                      "{\"acknowledgerestore\": true} if this key has never signed a set spend of " + prevout.ToString());

@@ -18,6 +18,7 @@
 #include "script/standard.h"
 #include "test/test_bitcoin.h"
 #include "util/system.h"
+#include "vault/act.h"
 #include "wallet/db.h"
 #include "wallet/rpcwallet.h"
 #include "wallet/wallet.h"
@@ -528,6 +529,45 @@ BOOST_AUTO_TEST_CASE(passphrase_changes_with_its_record)
     BOOST_CHECK(w->ChangeWalletPassphrase("pass", "new"));
     BOOST_CHECK(!opens("pass"));
     BOOST_CHECK(opens("new"));
+}
+
+BOOST_AUTO_TEST_CASE(imported_key_joins_a_set_with_its_marker)
+{
+    const std::string file = "key_store_join.dat";
+    std::unique_ptr<CWallet> w = Create(file, false);
+    LOCK2(cs_main, w->cs_wallet);
+    const CPubKey member = TestKey(6).GetPubKey();
+    BOOST_REQUIRE(MarkVaultKeyImported(*w, member));
+    vault::Act join;
+    join.type = vault::ACT_SET_JOIN;
+    join.join.setId = uint256S("06");
+    join.join.memberKey = member;
+    CMutableTransaction mtx;
+    mtx.vout.push_back(CTxOut(0, vault::EncodeAct(join)));
+    const CBlock block;
+    const std::set<CKeyID> set = {TestKey(7).GetPubKey().GetID(), member.GetID()};   // the wallet may hold several members
+    // the file has the marker, or the key is pending and its first signature is refused
+    auto check = [&](bool marker) {
+        std::unique_ptr<CWallet> f = Load(file);
+        BOOST_CHECK_EQUAL(CWalletDB(file).ReadVaultSignRestored(), marker);
+        BOOST_CHECK_EQUAL(f->setVaultPendingKeys.count(member.GetID()), marker ? 0U : 1U);
+        BOOST_CHECK(f->setVaultPendingKeys == w->setVaultPendingKeys);
+    };
+    FailingDb::Arm(0, false, "vaultsignrestored");
+    for (int i = 0; i < 2; i++) w->VaultCheckJoins(CTransaction(mtx), &block);
+    BOOST_CHECK_EQUAL(FailingDb::nFailed, 2);
+    check(false);
+    BOOST_CHECK(!w->VaultSignHistoryMissing({TestKey(7).GetPubKey().GetID()}));
+    BOOST_CHECK(w->VaultSignHistoryMissing(set));
+    check(false);
+    FailingDb::Disarm();
+    BOOST_CHECK(w->VaultSignHistoryMissing(set));   // written now
+    check(true);
+    BOOST_CHECK(w->VaultSignHistoryMissing(set));
+    // acknowledged: the key signs, and a repeated join block does not mark it again
+    BOOST_REQUIRE(CWalletDB(file).EraseVaultSignRestored());
+    w->VaultCheckJoins(CTransaction(mtx), &block);
+    BOOST_CHECK(!w->VaultSignHistoryMissing(set));
 }
 
 BOOST_AUTO_TEST_CASE(import_completed_by_a_second_call_is_new)
