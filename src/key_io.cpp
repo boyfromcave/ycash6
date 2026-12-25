@@ -614,7 +614,7 @@ std::optional<T1> DecodeSapling(
         }
     }
 
-    memory_cleanse(data.data(), data.size());
+    if (!data.empty()) memory_cleanse(data.data(), data.size());
     return std::nullopt;
 }
 
