@@ -93,13 +93,15 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         assert self.nodes[0].getblockhash(height) != tip
         assert self.root(0, height) != root
 
-    def spend(self, amount):
+    def spend(self, amount, relay=True):
         """Node 0 spends all its notes, together at least the amount, in one transaction."""
         n = self.nodes[0]
         balance = n.z_getbalance(self.z0)
         assert balance >= Decimal(amount), balance
         opid = n.z_sendmany(self.z0, [{'address': self.z0, 'amount': balance - Decimal('0.01')}], 1, FEE)
         txid = wait_and_assert_operationid_status(n, opid)
+        if not relay:   # -walletbroadcast=0
+            n.sendrawtransaction(n.gettransaction(txid)['hex'])
         sync_mempools(self.nodes)
         assert txid in self.nodes[1].getrawmempool()
         self.generate(1)
@@ -256,7 +258,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.pay(self.z1, 1)            # a wallet looks for spent notes in a block with a spend
         self.generate(1)
         assert_equal(n.z_getbalance(self.z0), balance)
-        self.spend(2)
+        self.spend(2, relay=False)
 
     def run_test(self):
         self.nodes[1].generate(105)
