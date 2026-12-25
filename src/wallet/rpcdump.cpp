@@ -202,12 +202,13 @@ UniValue importprivkey(const UniValue& params, bool fHelp)
 
         pwalletMain->mapKeyMetadata[vchAddress].nCreateTime = 1;
 
-        if (!pwalletMain->AddKeyPubKey(key, pubkey))
-            throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
         // 07/F-5: an imported vault set member key brings no sign-once history; set_signunlock/set_signcancel refuse
-        // until it is imported (set_importsigned) or the call acknowledges the restore.
+        // until it is imported (set_importsigned) or the call acknowledges the restore. Before the key: a second call
+        // for a key that is there writes no marker.
         if (!MarkVaultKeyImported(*pwalletMain, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "cannot write the vault sign-once restore marker");
+        if (!pwalletMain->AddKeyPubKey(key, pubkey))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
         // whenever a key is imported, we need to scan the whole chain
         pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
@@ -867,11 +868,14 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
             }
         }
         LogPrintf("Importing %s...\n", keyIO.EncodeDestination(keyid));
+        if (!MarkVaultKeyImported(*pwalletMain, pubkey)) {   // before the key, as importprivkey
+            fVaultMarkFailed = true;
+            continue;
+        }
         if (!pwalletMain->AddKeyPubKey(key, pubkey)) {
             fGood = false;
             continue;
         }
-        if (!MarkVaultKeyImported(*pwalletMain, pubkey)) fVaultMarkFailed = true;
         pwalletMain->mapKeyMetadata[keyid].nCreateTime = nTime;
         if (fLabel)
             pwalletMain->SetAddressBook(keyid, strLabel, "receive");

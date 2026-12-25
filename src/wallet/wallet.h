@@ -1855,6 +1855,8 @@ public:
      */
     std::map<COutPoint, CMutableTransaction> mapVaultBuilds;
     std::map<uint256, CScript> mapVaultRecipients;
+    //! Records the recipient script of an intent: in the file first, then in memory. False: the write failed.
+    bool SetVaultRecipient(const uint256& recipientHash, const CScript& dest);
     //! Remember a loaded vault build and lock its fee inputs (every input but the template input).
     void LoadVaultBuild(const COutPoint& templ, const CMutableTransaction& mtx);
     //! Imported keys not yet a vault set member when imported ("vaultpendingkey", S3).

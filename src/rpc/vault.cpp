@@ -900,10 +900,7 @@ void Fund(CMutableTransaction& mtx, CAmount inputValue, FundMode mode = FundMode
 
 void RememberRecipient(const uint256& recipientHash, const CScript& dest)
 {
-    auto it = pwalletMain->mapVaultRecipients.find(recipientHash);
-    if (it != pwalletMain->mapVaultRecipients.end() && it->second == dest) return;
-    pwalletMain->mapVaultRecipients[recipientHash] = dest;
-    if (!CWalletDB(pwalletMain->strWalletFile).WriteVaultRecipient(recipientHash, dest))
+    if (!pwalletMain->SetVaultRecipient(recipientHash, dest))
         throw JSONRPCError(RPC_WALLET_ERROR, "cannot record the intent's recipient in the wallet");
 }
 

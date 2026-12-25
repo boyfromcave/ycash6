@@ -3968,8 +3968,19 @@ bool MarkVaultKeyImported(CWallet& wallet, const CPubKey& key)
     LOCK(wallet.cs_wallet);
     const CKeyID id = key.GetID();
     if (wallet.setVaultPendingKeys.count(id)) return true;
+    if (!walletdb.WriteVaultPendingKey(id)) return false;
     wallet.setVaultPendingKeys.insert(id);
-    return walletdb.WriteVaultPendingKey(id);
+    return true;
+}
+
+bool CWallet::SetVaultRecipient(const uint256& recipientHash, const CScript& dest)
+{
+    AssertLockHeld(cs_wallet);
+    auto it = mapVaultRecipients.find(recipientHash);
+    if (it != mapVaultRecipients.end() && it->second == dest) return true;
+    if (!CWalletDB(strWalletFile).WriteVaultRecipient(recipientHash, dest)) return false;
+    mapVaultRecipients[recipientHash] = dest;
+    return true;
 }
 
 void CWallet::VaultCheckJoins(const CTransaction& tx, const CBlock* pblock)

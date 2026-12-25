@@ -636,6 +636,34 @@ BOOST_FIXTURE_TEST_CASE(rpc_calls_report_the_failure, RPCKeyStoreSetup)
     FailingDb::Disarm();
     BOOST_CHECK_NO_THROW(CallRPC("importprivkey " + wif + " \"\" false"));
 
+    // An imported key is in the wallet only with its sign-once mark, in the file as in memory.
+    const CKeyID marked = TestKey(4).GetPubKey().GetID();
+    const std::string dump = (GetDataDir() / "keys.txt").string();
+    { fs::ofstream o(GetDataDir() / "keys.txt"); o << keyIO.EncodeSecret(TestKey(5)) << " 2026-01-01T00:00:00Z label=\n"; }
+    for (const std::string& call : {"importprivkey " + keyIO.EncodeSecret(TestKey(4)) + " \"\" false", "importwallet " + dump}) {
+        const CKeyID id = call[6] == 'p' ? marked : TestKey(5).GetPubKey().GetID();
+        FailingDb::Arm(0, false, "vaultpendingkey");
+        for (int i = 0; i < 2; i++) BOOST_CHECK_THROW(CallRPC(call), std::runtime_error);
+        BOOST_CHECK_EQUAL(FailingDb::nFailed, 2);
+        FailingDb::Disarm();
+        BOOST_CHECK(!pwalletMain->HaveKey(id) && !pwalletMain->setVaultPendingKeys.count(id));
+        BOOST_CHECK_NO_THROW(CallRPC(call));
+        std::unique_ptr<CWallet> g = Load(file);
+        BOOST_CHECK(g->HaveKey(id) && g->setVaultPendingKeys.count(id));
+    }
+
+    // The recipient of a vault intent.
+    {
+        LOCK(pwalletMain->cs_wallet);
+        const CScript dest = GetScriptForDestination(marked);
+        FailingDb::Arm(0, false, "vaultrecipient");
+        for (int i = 0; i < 2; i++) BOOST_CHECK(!pwalletMain->SetVaultRecipient(uint256S("01"), dest));
+        FailingDb::Disarm();
+        BOOST_CHECK(pwalletMain->mapVaultRecipients.empty());
+        BOOST_CHECK(pwalletMain->SetVaultRecipient(uint256S("01"), dest));
+        BOOST_CHECK(Load(file)->mapVaultRecipients == pwalletMain->mapVaultRecipients);
+    }
+
     const std::string z = CallRPC("z_getnewaddress sapling").get_str();
     const std::string zdiv = FailsThenWorks("z_getnewdiversifiedaddress " + z, "sapzaddr");
 
