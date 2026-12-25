@@ -70,6 +70,9 @@ public:
     void DecrementNoteWitnesses(const Consensus::Params& consensus, const CBlockIndex* pindex) {
         CWallet::DecrementNoteWitnesses(consensus, pindex);
     }
+    CBlockIndex* CheckNoteWitnesses(const CBlockIndex* pindex) {
+        return CWallet::CheckNoteWitnesses(pindex);
+    }
     void SetBestChain(MockWalletDB& walletdb, const CBlockLocator& loc) {
         CWallet::SetBestChainINTERNAL(walletdb, loc);
     }
@@ -1482,6 +1485,8 @@ TEST(WalletTests, CachedWitnessesChainTip) {
         EXPECT_FALSE((bool) sproutWitnesses[0]);
         EXPECT_FALSE((bool) saplingWitnesses[0]);
 
+        MerkleFrontiers frontiersBefore2 = frontiers;
+
         // Second block
         CBlock block2;
         block2.hashPrevBlock = block1.GetHash();
@@ -1524,7 +1529,7 @@ TEST(WalletTests, CachedWitnessesChainTip) {
         EXPECT_EQ(anchors2.second, anchors4.second);
 
         // Incrementing with the same block again should not change the cache
-        wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index2, &block2, frontiers, true);
+        wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index2, &block2, frontiersBefore2, true);
         std::vector<std::optional<SproutWitness>> sproutWitnesses5;
         std::vector<std::optional<SaplingWitness>> saplingWitnesses5;
 
@@ -1709,6 +1714,155 @@ TEST(WalletTests, CachedWitnessesCleanIndex) {
             }
         }
     }
+}
+
+namespace {
+// A wallet that receives one Sprout and one Sapling note in every block of a chain.
+struct WitnessChain {
+    TestWallet& wallet;
+    libzcash::SproutSpendingKey sk = libzcash::SproutSpendingKey::random();
+    std::vector<CBlock> blocks;
+    std::vector<CBlockIndex> indices;
+    std::vector<MerkleFrontiers> before;    // the trees as of the start of each block
+    std::vector<uint256> hashes;
+    std::vector<JSOutPoint> sproutNotes;
+    std::vector<SaplingOutPoint> saplingNotes;
+
+    WitnessChain(TestWallet& walletIn, int nBlocks) : wallet(walletIn), blocks(nBlocks), indices(nBlocks), hashes(nBlocks) {
+        wallet.AddSproutSpendingKey(sk);
+        MerkleFrontiers trees;
+        for (int i = 0; i < nBlocks; i++) {
+            indices[i].nHeight = i;
+            indices[i].hashSproutAnchor = trees.sprout.root();
+            before.push_back(trees);
+            auto notes = CreateValidBlock(wallet, sk, indices[i], blocks[i], trees);
+            sproutNotes.push_back(notes.first);
+            saplingNotes.push_back(notes.second);
+            indices[i].hashFinalSaplingRoot = trees.sapling.root();
+            hashes[i] = notes.first.hash;
+            wallet.mapWallet.at(notes.first.hash).hashBlock = hashes[i];
+        }
+        before.push_back(trees);
+    }
+    void Connect(int nHeight, const CBlock& block, MerkleFrontiers& trees) {
+        CBlockIndex index(block);
+        index.nHeight = nHeight;
+        wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index, &block, trees, true);
+    }
+    SproutNoteData& Sprout(int i) { return wallet.mapWallet.at(sproutNotes[i].hash).mapSproutNoteData.at(sproutNotes[i]); }
+    SaplingNoteData& Sapling(int i) { return wallet.mapWallet.at(saplingNotes[i].hash).mapSaplingNoteData.at(saplingNotes[i]); }
+    // Both notes of block i have nWitnesses witnesses, the first one for nHeight and the given trees.
+    void Expect(int i, int nHeight, size_t nWitnesses, const MerkleFrontiers& trees) {
+        SCOPED_TRACE(i);
+        EXPECT_EQ(nHeight, Sprout(i).witnessHeight);
+        EXPECT_EQ(nHeight, Sapling(i).witnessHeight);
+        ASSERT_EQ(nWitnesses, Sprout(i).witnesses.size());
+        ASSERT_EQ(nWitnesses, Sapling(i).witnesses.size());
+        if (nWitnesses > 0) {
+            EXPECT_EQ(trees.sprout.root(), Sprout(i).witnesses.front().root());
+            EXPECT_EQ(trees.sapling.root(), Sapling(i).witnesses.front().root());
+        }
+    }
+};
+}
+
+// The wallet is ahead of a chain that reaches its witnesses again, first on the same blocks and then on others.
+TEST(WalletTests, NoteWitnessesFollowReplacedBlocks) {
+    SelectParams(CBaseChainParams::REGTEST);
+    TestWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    const int n = WITNESS_CACHE_SIZE + 20;
+    WitnessChain chain(wallet, n);
+
+    // The blocks up to n - 6 are connected again: nothing changes.
+    auto trees = chain.before[0];
+    for (int i = 0; i <= n - 6; i++) chain.Connect(i, chain.blocks[i], trees);
+    chain.Expect(0, n - 1, WITNESS_CACHE_SIZE, chain.before[n]);
+    chain.Expect(n - 6, n - 1, 6, chain.before[n]);
+
+    // Block n - 5 is replaced by an empty one, n - 4 by one with the transactions of n - 2 and n - 5.
+    chain.Connect(n - 5, CBlock(), trees);
+    CBlock block;
+    block.vtx.push_back(chain.blocks[n - 2].vtx[0]);
+    block.vtx.push_back(chain.blocks[n - 5].vtx[0]);
+    chain.Connect(n - 4, block, trees);
+    chain.Expect(0, n - 4, WITNESS_CACHE_SIZE - 3, trees);
+    chain.Expect(n - 6, n - 4, 3, trees);
+    chain.Expect(n - 2, n - 4, 1, trees);
+    chain.Expect(n - 5, n - 4, 1, trees);
+
+    // The other replaced transactions are not mined again.
+    for (int i = n - 3; i < n + 5; i++) chain.Connect(i, CBlock(), trees);
+    chain.Expect(n - 6, n + 4, 11, trees);
+    chain.Expect(n - 4, -1, 0, trees);
+    chain.Expect(n - 1, -1, 0, trees);
+}
+
+// A cache that starts above the first connected block is compared at its oldest witness.
+TEST(WalletTests, NoteWitnessesOfAnotherChainAreDropped) {
+    SelectParams(CBaseChainParams::REGTEST);
+    TestWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    const int n = WITNESS_CACHE_SIZE + 5;
+    WitnessChain chain(wallet, n);
+    auto trees = chain.before[1];
+    for (int i = 1; i < n; i++) chain.Connect(i, CBlock(), trees);
+    chain.Expect(0, -1, 0, trees);
+}
+
+TEST(WalletTests, CheckNoteWitnesses) {
+    LOCK(cs_main);
+    RegtestActivateSapling();
+    TestWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    const int n = WITNESS_CACHE_SIZE + 20;
+    WitnessChain chain(wallet, n);
+    for (int i = 0; i < n; i++) {
+        if (i > 0) chain.indices[i].pprev = &chain.indices[i - 1];
+        chain.indices[i].phashBlock = &chain.hashes[i];
+        mapBlockIndex.insert(std::make_pair(chain.hashes[i], &chain.indices[i]));
+    }
+
+    // The chain ends at n - 5, the wallet at n - 1: a note above the fork loses its witnesses, the others are rewound.
+    chainActive.SetTip(&chain.indices[n - 5]);
+    EXPECT_EQ(nullptr, wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+    chain.Expect(0, n - 6, WITNESS_CACHE_SIZE - 5, chain.before[n - 5]);
+    chain.Expect(n - 6, n - 6, 1, chain.before[n - 5]);
+    chain.Expect(n - 5, -1, 0, chain.before[n - 5]);
+
+    // A witness of another chain, or none, is reported by the first block that holds such a note.
+    chain.Sprout(40).witnesses.front().append(GetRandHash());
+    EXPECT_EQ(&chain.indices[40], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+    EXPECT_TRUE(chain.Sprout(40).witnesses.empty());
+    chain.Sapling(30).witnesses.front().append(uint256S("01"));
+    EXPECT_EQ(&chain.indices[30], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+    EXPECT_TRUE(chain.Sapling(30).witnesses.empty());
+    EXPECT_EQ(-1, chain.Sapling(30).witnessHeight);
+    chain.Expect(31, n - 6, n - 6 - 31 + 1, chain.before[n - 5]);
+
+    // Nothing to compare at block 2: the cache stays.
+    EXPECT_EQ(nullptr, wallet.CheckNoteWitnesses(&chain.indices[2]));
+    chain.Expect(1, n - 6, WITNESS_CACHE_SIZE - 5, chain.before[n - 5]);
+
+    chainActive.SetTip(nullptr);
+    for (int i = 0; i < n; i++) mapBlockIndex.erase(chain.hashes[i]);
+    RegtestDeactivateSapling();
+}
+
+// A spend that is rolled back does not count: the note keeps its witnesses.
+TEST(WalletTests, NoteWitnessesStayAfterRolledBackSpend) {
+    SelectParams(CBaseChainParams::REGTEST);
+    TestWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    const int n = 10;
+    WitnessChain chain(wallet, n);
+    chain.Sprout(0).nullifier = GetRandHash();
+    chain.Sprout(0).spentHeight = n - 1;
+    chain.Sapling(0).nullifier = GetRandHash();
+    chain.Sapling(0).spentHeight = n - 1;
+    wallet.DecrementNoteWitnesses(Params().GetConsensus(), &chain.indices[n - 1]);
+    EXPECT_FALSE(chain.Sprout(0).spentHeight.has_value());
+    EXPECT_FALSE(chain.Sapling(0).spentHeight.has_value());
 }
 
 TEST(WalletTests, ClearNoteWitnessCache) {

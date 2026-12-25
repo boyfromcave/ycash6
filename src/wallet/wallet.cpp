@@ -4448,6 +4448,7 @@ void CWallet::ClearNoteWitnessCache()
         }
     }
     nWitnessCacheSize = 0;
+    nWitnessTop = -1;
 
     // This resets spentness information in addition to the Orchard note witness
     // caches, which is fine because it will be recovered during the reindex or
@@ -4529,6 +4530,11 @@ static void AppendNoteCommitment(NoteData& nd, int indexHeight, int64_t nWitness
 template<typename NoteData, typename Witness>
 static void WitnessMyNoteIfNecessary(NoteData& nd, int indexHeight, int64_t nWitnessCacheSize, const Witness& witness)
 {
+    // A cache with room left starts at the note's block. If that is above indexHeight, it belongs to a replaced block.
+    if (nd.witnesses.size() < WITNESS_CACHE_SIZE && nd.witnessHeight - (int64_t) nd.witnesses.size() >= indexHeight) {
+        nd.witnesses.clear();
+        nd.witnessHeight = -1;
+    }
     if (nd.witnessHeight < indexHeight) {
         if (!nd.witnesses.empty()) {
             // We think this can happen because we write out the
@@ -4615,6 +4621,35 @@ static void IncrementNoteWitnesses(std::map<OutPoint, NoteData>& noteDataMap,
 }
 
 
+template<typename NoteDataMap, typename Tree>
+static void DropWitnessesOffChain(NoteDataMap& noteDataMap, int indexHeight, const std::vector<uint256>& noteCommitments, const Tree& tree, std::optional<uint256>& root, int& nRewound, int& nDropped)
+{
+    for (auto& item : noteDataMap) {
+        auto& nd = item.second;
+        const int64_t nAbove = (int64_t) nd.witnessHeight - indexHeight;
+        if (nAbove < 0 || nAbove >= (int64_t) nd.witnesses.size()) continue;
+        const auto cached = std::next(nd.witnesses.begin(), nAbove);
+        const auto previous = std::next(cached);
+        bool fOnChain;
+        if (previous != nd.witnesses.end()) {
+            auto expected = *previous;
+            for (const uint256& noteCommitment : noteCommitments) expected.append(noteCommitment);
+            fOnChain = expected == *cached;
+        } else {
+            if (!root) {
+                Tree after = tree;
+                for (const uint256& noteCommitment : noteCommitments) after.append(noteCommitment);
+                root = after.root();
+            }
+            fOnChain = cached->root() == *root;
+        }
+        if (fOnChain) continue;
+        nd.witnesses.erase(nd.witnesses.begin(), previous);
+        nd.witnessHeight = nd.witnesses.empty() ? -1 : indexHeight - 1;
+        nd.witnesses.empty() ? nDropped++ : nRewound++;
+    }
+}
+
 void CWallet::IncrementNoteWitnesses(
         const Consensus::Params& consensus,
         const CBlockIndex* pindex,
@@ -4639,6 +4674,27 @@ void CWallet::IncrementNoteWitnesses(
         }
         pblock = &block;
     }
+
+    // A cache can reach this block already: after a rescan, or when the wallet was written ahead of the chain. Its
+    // witnesses are right as long as they agree with the blocks of the active chain.
+    if (chainHeight <= nWitnessTop) {
+        std::vector<uint256> sprout, sapling;
+        for (const CTransaction& tx : pblock->vtx) {
+            for (const JSDescription& jsdesc : tx.vJoinSplit) sprout.insert(sprout.end(), jsdesc.commitments.begin(), jsdesc.commitments.end());
+            for (const auto& output : tx.GetSaplingOutputs()) sapling.emplace_back(uint256::FromRawBytes(output.cmu()));
+        }
+        std::optional<uint256> sproutRoot, saplingRoot;
+        int nRewound = 0, nDropped = 0;
+        for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
+            ::DropWitnessesOffChain(wtxItem.second.mapSproutNoteData, chainHeight, sprout, frontiers.sprout, sproutRoot, nRewound, nDropped);
+            ::DropWitnessesOffChain(wtxItem.second.mapSaplingNoteData, chainHeight, sapling, frontiers.sapling, saplingRoot, nRewound, nDropped);
+        }
+        if (nRewound + nDropped > 0) {
+            LogPrintf("Note witnesses: the wallet's chain differs from the active one at height %d: %d notes rewound to the block "
+                      "before, %d without a witness (the next start scans for those mined below it)\n", chainHeight, nRewound, nDropped);
+        }
+    }
+    nWitnessTop = std::max(nWitnessTop, chainHeight);
 
     // We want to minimise the number of times we loop over both the entire block,
     // and the entire wallet. The strategy we use to achieve this is to first loop
@@ -4781,6 +4837,8 @@ static void DecrementNoteWitnesses(NoteDataMap& noteDataMap, int indexHeight, in
 {
     for (auto& item : noteDataMap) {
         auto* nd = &(item.second);
+        // The block that spent the note is being removed: do not prune its witnesses.
+        if (nd->spentHeight.has_value() && nd->spentHeight.value() >= indexHeight) nd->spentHeight.reset();
         // Only decrement witnesses that are not above the current height
         if (nd->witnessHeight <= indexHeight) {
             // Check the validity of the cache
@@ -4873,39 +4931,98 @@ void CWallet::DecrementNoteWitnesses(const Consensus::Params& consensus, const C
     // of the wallet.dat is maintained).
 }
 
-template<typename NoteDataMap>
-static void RewindNoteWitnesses(NoteDataMap& noteDataMap, int nHeight, bool fMined, int64_t& nRewound, int64_t& nLargest)
+struct NoteWitnessCheck {
+    int nRewound = 0;   // notes
+    int64_t nDepth = 0; // the deepest rewind, in blocks
+    int nDropped = 0;
+    int nKept = 0;
+};
+
+template<typename NoteDataMap, typename IsSpent>
+static bool CheckNoteWitnesses(NoteDataMap& noteDataMap, int nHeight, const uint256& root, bool fMined, const IsSpent& isSpent, NoteWitnessCheck& check)
 {
+    bool fMissing = false;
     for (auto& item : noteDataMap) {
-        auto* nd = &(item.second);
-        const int64_t nAbove = (int64_t) nd->witnessHeight - nHeight;
-        const int64_t nSize = nd->witnesses.size();
-        // A note mined at or below nHeight that has no witness for nHeight keeps the ones it has:
-        // they are right again once the chain passes witnessHeight on the same branch.
-        if (nAbove > 0 && (nAbove < nSize || !fMined)) {
-            for (int64_t i = std::min(nAbove, nSize); i > 0; i--) {
-                nd->witnesses.pop_front();
+        auto& nd = item.second;
+        const int64_t nAbove = (int64_t) nd.witnessHeight - nHeight;
+        if (!nd.witnesses.empty()) {
+            if (nAbove >= (int64_t) nd.witnesses.size()) {
+                // Nothing to compare at nHeight: IncrementNoteWitnesses does it at the first block the cache covers.
+                if (fMined) {
+                    check.nKept++;
+                    continue;
+                }
+                nd.witnesses.clear();
+            } else if (nAbove < 0 || std::next(nd.witnesses.begin(), nAbove)->root() != root) {
+                nd.witnesses.clear();
+            } else if (nAbove > 0) {
+                nd.witnesses.erase(nd.witnesses.begin(), std::next(nd.witnesses.begin(), nAbove));
+                nd.witnessHeight = nHeight;
+                check.nRewound++;
+                check.nDepth = std::max(check.nDepth, nAbove);
             }
-            nd->witnessHeight = nd->witnesses.empty() ? -1 : nHeight;
-            nRewound = std::max(nRewound, nAbove);
+            if (nd.witnesses.empty()) check.nDropped++;
         }
-        nLargest = std::max(nLargest, (int64_t) nd->witnesses.size());
+        if (nd.witnesses.empty()) {
+            nd.witnessHeight = -1;
+            fMissing |= fMined && !isSpent(nd.nullifier);
+        }
     }
+    return fMissing;
 }
 
-void CWallet::RewindNoteWitnesses(int nHeight)
+CBlockIndex* CWallet::CheckNoteWitnesses(const CBlockIndex* pindex)
 {
     LOCK2(cs_main, cs_wallet);
-    int64_t nRewound = 0;
-    int64_t nLargest = 0;
+    const uint256 saplingRoot = Params().GetConsensus().NetworkUpgradeActive(pindex->nHeight, Consensus::UPGRADE_SAPLING) ?
+        pindex->hashFinalSaplingRoot : SaplingMerkleTree::empty_root();
+    const CBlockIndex* pindexNext = chainActive.Next(pindex);
+    const uint256 sproutRoot = pindexNext ? pindexNext->hashSproutAnchor : pcoinsTip->GetBestAnchor(SPROUT);
+    auto isSpentIn = [&](const TxNullifiers& spends, const std::optional<uint256>& nullifier) {
+        if (!nullifier) return false;
+        const auto range = spends.equal_range(*nullifier);
+        for (auto it = range.first; it != range.second; ++it) {
+            const auto mit = mapWallet.find(it->second);
+            if (mit != mapWallet.end() && mit->second.GetDepthInMainChain(std::nullopt) > 0) return true;
+        }
+        return false;
+    };
+    NoteWitnessCheck check;
+    CBlockIndex* pindexFirst = nullptr;
     for (std::pair<const uint256, CWalletTx>& wtxItem : mapWallet) {
-        auto mi = mapBlockIndex.find(wtxItem.second.hashBlock);
-        const bool fMined = mi != mapBlockIndex.end() && chainActive.Contains(mi->second) && mi->second->nHeight <= nHeight;
-        ::RewindNoteWitnesses(wtxItem.second.mapSproutNoteData, nHeight, fMined, nRewound, nLargest);
-        ::RewindNoteWitnesses(wtxItem.second.mapSaplingNoteData, nHeight, fMined, nRewound, nLargest);
+        CWalletTx& wtx = wtxItem.second;
+        if (wtx.mapSproutNoteData.empty() && wtx.mapSaplingNoteData.empty()) continue;
+        const auto mi = mapBlockIndex.find(wtx.hashBlock);
+        CBlockIndex* pindexMined = mi != mapBlockIndex.end() && chainActive.Contains(mi->second) ? mi->second : nullptr;
+        const bool fMined = pindexMined && pindexMined->nHeight <= pindex->nHeight;
+        bool fMissing = ::CheckNoteWitnesses(wtx.mapSproutNoteData, pindex->nHeight, sproutRoot, fMined,
+            [&](const std::optional<uint256>& nullifier) { return isSpentIn(mapTxSproutNullifiers, nullifier); }, check);
+        fMissing |= ::CheckNoteWitnesses(wtx.mapSaplingNoteData, pindex->nHeight, saplingRoot, fMined,
+            [&](const std::optional<uint256>& nullifier) { return isSpentIn(mapTxSaplingNullifiers, nullifier); }, check);
+        if (fMissing && (!pindexFirst || pindexMined->nHeight < pindexFirst->nHeight)) pindexFirst = pindexMined;
+        for (const auto& item : wtx.mapSproutNoteData) nWitnessTop = std::max(nWitnessTop, item.second.witnessHeight);
+        for (const auto& item : wtx.mapSaplingNoteData) nWitnessTop = std::max(nWitnessTop, item.second.witnessHeight);
     }
-    // Without a tracked note the cache is complete for a rollback of any depth.
-    nWitnessCacheSize = nLargest == 0 ? WITNESS_CACHE_SIZE : std::max(nWitnessCacheSize - nRewound, nLargest);
+    if (check.nRewound + check.nDropped + check.nKept > 0) {
+        LogPrintf("Note witnesses: %d notes rewound to height %d (up to %d blocks), %d dropped, %d kept above it until the chain reaches them\n",
+                  check.nRewound, pindex->nHeight, check.nDepth, check.nDropped, check.nKept);
+    }
+    return pindexFirst;
+}
+
+bool CWallet::CanScanFrom(const CBlockIndex* pindexFirst) const
+{
+    AssertLockHeld(cs_main);
+    // The scan skips the blocks before these limits.
+    const int64_t nBirthday = nForceBirthday ? nForceBirthday : nTimeFirstKey;
+    if (nBirthday && pindexFirst->GetBlockTime() < nBirthday - TIMESTAMP_WINDOW) return false;
+    if (fSkipScanPreFork && pindexFirst->nHeight < Params().GetConsensus().vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight) return false;
+    // The Orchard tree cannot be rewound to any block.
+    if (orchardWallet.GetLastCheckpointHeight().has_value()) return false;
+    for (const CBlockIndex* pindex = chainActive.Tip(); fPruneMode && pindex && pindex->nHeight >= pindexFirst->nHeight; pindex = pindex->pprev) {
+        if (!(pindex->nStatus & BLOCK_HAVE_DATA)) return false;
+    }
+    return true;
 }
 
 bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
@@ -9677,10 +9794,30 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
         CBlockLocator locator;
         if (walletdb.ReadBestBlock(locator))
             pindexRescan = FindForkInGlobalIndex(chainActive, locator);
-        // The rescan below appends to the witnesses of its first block.
-        if (pindexRescan)
-            walletInstance->RewindNoteWitnesses(pindexRescan->nHeight);
+        // An Orchard tree ahead of the tip is taken back by the notifier, together with the witnesses.
+        const bool fNotifierRewinds = pindexRescan == chainActive.Tip() && walletInstance->orchardWallet.GetLastCheckpointHeight().has_value();
+        if (pindexRescan && !fNotifierRewinds) {
+            CBlockIndex* pindexFirst = walletInstance->CheckNoteWitnesses(pindexRescan);
+            // A note without a witness gets one from a scan that starts at its block.
+            if (pindexFirst) {
+                LOCK(cs_main);
+                if (walletInstance->CanScanFrom(pindexFirst)) {
+                    LogPrintf("Note witnesses: a note has none on the active chain: scanning again from its block, height %d\n", pindexFirst->nHeight);
+                    pindexRescan = pindexFirst;
+                } else {
+                    UIWarning(strprintf(_("A shielded note of block %d cannot be spent: its witness is missing, and this start cannot scan from that block. "
+                                          "Restart with -rescan and without -forcebirthday and -skipscanprefork (a pruned node needs -reindex)."), pindexFirst->nHeight));
+                }
+            }
+            // After an unclean stop the wallet can be ahead of the tip. Its witnesses are at the tip now, and the notifier
+            // starts at the wallet's best block.
+            if (pindexRescan == chainActive.Tip() && !locator.IsNull() && locator.vHave[0] != pindexRescan->GetBlockHash())
+                walletInstance->SetBestChain(chainActive.GetLocator());
+        }
     }
+    // Every cache starts at its note's block or was checked above, so the wallet can follow a reorganisation of any depth
+    // that the node accepts.
+    walletInstance->nWitnessCacheSize = WITNESS_CACHE_SIZE;
     if (fRestoreScan && chainActive.Tip())
         pindexRescan = chainActive[std::min(walletInstance->nRestoreScanFrom, chainActive.Height())];
 

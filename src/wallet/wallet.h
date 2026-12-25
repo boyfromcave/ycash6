@@ -1582,11 +1582,18 @@ protected:
             const Consensus::Params& consensus,
             const CBlockIndex* pindex
             );
+    /** The highest block that a cached note witness may belong to: above it no cache needs a check. */
+    int nWitnessTop = -1;
     /**
-     * Drop the cached witnesses above nHeight, the last block that the loaded
-     * wallet shares with the active chain.
+     * Drop the cached witnesses above pindex, and all of a note whose witness
+     * at pindex is not that of the active chain. A cache that starts above
+     * pindex stays if its note is mined at or below pindex. Returns the first
+     * block up to pindex that holds an unspent note without a witness, or
+     * nullptr.
      */
-    void RewindNoteWitnesses(int nHeight);
+    CBlockIndex* CheckNoteWitnesses(const CBlockIndex* pindex);
+    /** Whether a scan at start can read every block from pindexFirst to the tip. */
+    bool CanScanFrom(const CBlockIndex* pindexFirst) const;
 
     template <typename WalletDB>
     void SetBestChainINTERNAL(WalletDB& walletdb, const CBlockLocator& loc) {
