@@ -4635,7 +4635,10 @@ static void DropWitnessesOffChain(NoteDataMap& noteDataMap, int indexHeight, con
         if (previous != nd.witnesses.end()) {
             auto expected = *previous;
             for (const uint256& noteCommitment : noteCommitments) expected.append(noteCommitment);
-            fOnChain = expected == *cached;
+            // The roots decide: operator== also compares cursor_depth, which differs between a witness read from
+            // disk and the same one built by append. A witness's root is computed from its note's path, so equal
+            // roots mean a path that is valid for the block's tree.
+            fOnChain = expected == *cached || expected.root() == cached->root();
         } else {
             if (!root) {
                 Tree after = tree;
@@ -6135,8 +6138,11 @@ bool CWallet::GetSproutNoteWitnesses(const std::vector<JSOutPoint>& notes,
             witnesses[i] = *it;
             if (!rt) {
                 rt = witnesses[i]->root();
-            } else {
-                assert(*rt == witnesses[i]->root());
+            } else if (*rt != witnesses[i]->root()) {
+                // The caches of two notes can end at different blocks while the chain catches up with a wallet that
+                // is ahead of it: the caller reports an error.
+                LogPrintf("Note witnesses: the notes of this spend have witnesses of different blocks, none is used\n");
+                return false;
             }
         }
         i++;
@@ -6171,8 +6177,11 @@ bool CWallet::GetSaplingNoteWitnesses(const std::vector<SaplingOutPoint>& notes,
             witnesses[i] = *it;
             if (!rt) {
                 rt = witnesses[i]->root();
-            } else {
-                assert(*rt == witnesses[i]->root());
+            } else if (*rt != witnesses[i]->root()) {
+                // The caches of two notes can end at different blocks while the chain catches up with a wallet that
+                // is ahead of it: the caller reports an error.
+                LogPrintf("Note witnesses: the notes of this spend have witnesses of different blocks, none is used\n");
+                return false;
             }
         }
         i++;
@@ -9803,7 +9812,8 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
                 LOCK(cs_main);
                 if (walletInstance->CanScanFrom(pindexFirst)) {
                     LogPrintf("Note witnesses: a note has none on the active chain: scanning again from its block, height %d\n", pindexFirst->nHeight);
-                    pindexRescan = pindexFirst;
+                    // The scan below starts only below the tip.
+                    pindexRescan = pindexFirst == chainActive.Tip() && pindexFirst->pprev ? pindexFirst->pprev : pindexFirst;
                 } else {
                     UIWarning(strprintf(_("A shielded note of block %d cannot be spent: its witness is missing, and this start cannot scan from that block. "
                                           "Restart with -rescan and without -forcebirthday and -skipscanprefork (a pruned node needs -reindex)."), pindexFirst->nHeight));
