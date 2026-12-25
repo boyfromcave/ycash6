@@ -30,6 +30,7 @@ spends and blocks is refused at every height with the reasons of 6.25.0-beta6.
 """
 
 import hashlib
+import os
 import sys
 from decimal import Decimal
 
@@ -41,7 +42,8 @@ from test_framework.util import (
 )
 from test_framework import pq
 from test_framework import vault as v
-from test_framework.gen_pq_combined_vectors import BonsaiKey
+from test_framework import bonsai_verify as bv
+from test_framework.gen_pq_combined_vectors import BonsaiKey, CONTEXT
 from test_framework import yellowback_model as ym
 from test_framework.yellowback_util import (
     ENFORCING, POOLS, REF_LAG, USER, VAULT_ACTIVATION, YCASH_UPGRADE_ARGS, YellowbackTestFramework, assert_same_statehash,
@@ -80,15 +82,44 @@ def branch_at(height, vault_height=None):
     return VAULT_BRANCH_ID if vault_height is not None and height >= vault_height else PQREADY_BRANCH_ID
 
 
-def bonsai_scriptsig(key, tx, n_in, script_code, amount, branch_id, extra=b''):
+def high_bit_sign(key, msg, layer):
+    """A signature whose only defect is in one hypertree layer (0 = bottom): the one-time counter is the smallest
+    whose hash has digits that add up to 232 and the leading bit SET. The rule wants that bit zero (the 160-bit hash
+    is 53 digits of 3 bits after it). Checked here: the reference verifier refuses it, and takes it once the bit is
+    not looked at."""
+    real = bv.wots_digits
+
+    def any_bit(pk_seed, at, tree, leaf, node, counter):
+        data = pk_seed + bv.address(at, tree, 0, leaf) + node + counter
+        value = int.from_bytes(hashlib.blake2s(data, person=bv.WOTS_PERSONALIZATION).digest()[:bv.NODE_BYTES], 'big')
+        return [(value >> (i * 3)) & 7 for i in reversed(range(bv.WOTS_CHAINS))]
+
+    def set_bit_only(pk_seed, at, tree, leaf, node, counter):
+        if at != layer:
+            return real(pk_seed, at, tree, leaf, node, counter)
+        return None if real(pk_seed, at, tree, leaf, node, counter) is not None else any_bit(pk_seed, at, tree, leaf, node, counter)
+
+    try:
+        bv.wots_digits = set_bit_only
+        sig = key.sign(msg)
+        bv.wots_digits = any_bit
+        assert bv.verify(key.pk, msg, sig, CONTEXT), 'the signature has another defect'
+    finally:
+        bv.wots_digits = real
+    assert not bv.verify(key.pk, msg, sig, CONTEXT), 'the reference verifier takes a leading bit that is set'
+    return sig
+
+
+def bonsai_scriptsig(key, tx, n_in, script_code, amount, branch_id, extra=b'', high_bit=None):
     msg = pq.pq_sighash(tx, n_in, script_code, amount, branch_id)
-    return pq.pq_scriptsig(key.pk, key.sign(msg) + bytes([pq.SIGHASH_ALL]), extra)
+    sig = key.sign(msg) if high_bit is None else high_bit_sign(key, msg, high_bit)
+    return pq.pq_scriptsig(key.pk, sig + bytes([pq.SIGHASH_ALL]), extra)
 
 
-def bonsai_spend(key, coin, outs, branch_id, damage=False):
+def bonsai_spend(key, coin, outs, branch_id, damage=False, high_bit=None):
     """A transaction that spends `coin` = (txid, n, value) of `key`'s OP_3 script to `outs` = [(value, script)]."""
     tx = v.make_tx([(coin[0], coin[1], v.SEQUENCE_FINAL)], outs)
-    sig = bytearray(bonsai_scriptsig(key, tx, 0, key.script, coin[2], branch_id))
+    sig = bytearray(bonsai_scriptsig(key, tx, 0, key.script, coin[2], branch_id, high_bit=high_bit))
     if damage:
         sig[100] ^= 1      # inside the first signature chunk
     tx.vin[0].scriptSig = bytes(sig)
@@ -138,8 +169,15 @@ def coinbase_for(node, outs, tag=None):
 
 
 def has_bonsai(node):
-    """Whether the build has scheme 0x03 switched on (pq::BonsaiBuilt), read from a node that has a Bonsai height."""
-    return 'bonsai' in node.getblockchaininfo().get('pqfeatures', {})
+    """Whether the build has scheme 0x03 switched on (pq::BonsaiBuilt), read from a node that has a Bonsai height.
+    PQ_BONSAI_EXPECT=on|off: the caller of the test says which build this must be, and any other fails. CI sets it
+    to "on" with the commit that switches the scheme on, so that a build without it cannot pass as the old rule."""
+    built = 'bonsai' in node.getblockchaininfo().get('pqfeatures', {})
+    expect = os.getenv('PQ_BONSAI_EXPECT')
+    if expect is not None:
+        assert expect in ('on', 'off'), 'PQ_BONSAI_EXPECT is %r: on or off' % expect
+        assert built == (expect == 'on'), 'PQ_BONSAI_EXPECT=%s, and this build has scheme 0x03 %s' % (expect, 'on' if built else 'off')
+    return built
 
 
 class PQBonsaiRuleTest(BitcoinTestFramework):
@@ -245,6 +283,10 @@ class PQBonsaiRuleTest(BitcoinTestFramework):
         if built:
             self.relay(node, spend_a, NOT_YET, 'the same spend')
             self.block(node, txs=[bad], expect=REJECTED, label='a spend with one changed signature bit')
+            # The leading zero bit of the one-time digits, in each layer (the library's rows high-bit-*, through a block).
+            for layer, name in enumerate(('bottom', 'middle', 'top')):
+                high = bonsai_spend(key, coins[1], [(share - FEE, t_spk)], PQREADY_BRANCH_ID, high_bit=layer)
+                self.block(node, txs=[high], expect=REJECTED, label='a spend whose %s layer signs a hash with the leading bit set' % name)
             self.block(node, txs=[spend_a, cb_spend], label='holding the spend and the coinbase spend')
             assert_equal(node.gettxout(spend_a.hash, 0)['confirmations'], 1)
             assert_equal(node.gettxout(cb_step1, 0), None)
