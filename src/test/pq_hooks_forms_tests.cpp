@@ -357,6 +357,32 @@ BOOST_AUTO_TEST_CASE(value_pool_class)
     }
 }
 
+// Each new amount is held within [-MAX_MONEY, MAX_MONEY] at every step, like the others: two spends of MAX_MONEY from
+// a class that holds nothing stop at the second, not at the end of the block.
+BOOST_AUTO_TEST_CASE(value_pool_running_totals_are_bounded)
+{
+    using namespace valuepools;
+    for (const bool on : {true, false}) {
+        Switches s(on, on);
+        for (const CScript& form : {Multisig(), PQPKH(BONSAI)}) {
+            Record parent;
+            parent.transparent = MAX_MONEY;
+            BOOST_REQUIRE(parent.IsSane());
+            CBlock block;
+            block.vtx.push_back(CTransaction(Tx(2, 0)));
+            CBlockUndo undo;
+            undo.vtxundo.resize(1);
+            undo.vtxundo[0].vprevout.assign(2, CTxInUndo(CTxOut(MAX_MONEY, form)));
+            Record out;
+            std::string err;
+            BOOST_CHECK(!ApplyBlock(parent, block, undo, out, err));
+            // Off, the coins are plain transparent value: the total reaches -MAX_MONEY and the end check refuses.
+            const std::string step = "a total leaves its range at transaction", end = "a total leaves its range (transparent";
+            BOOST_CHECK_MESSAGE(err.compare(0, on ? step.size() : end.size(), on ? step : end) == 0, err);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(standard_outputs)
 {
     // The next block is 101 in every case; PQREADY and Falcon are active.
@@ -624,6 +650,7 @@ BOOST_AUTO_TEST_CASE(rpc_address_answers)
         BOOST_CHECK(find_value(v, "pqkeyhash").isNull());
         BOOST_CHECK_EQUAL(find_value(z, "address").get_str(), rqk);
         BOOST_CHECK_EQUAL(find_value(z, "address_type").get_str(), "pqmultisig");
+        BOOST_CHECK_EQUAL(find_value(z, "isscript").get_bool(), false);
         if (z.exists("ismine")) BOOST_CHECK_EQUAL(find_value(z, "ismine").get_bool(), false);
         for (const UniValue* answer : {&v, &z}) {
             BOOST_CHECK_EQUAL(find_value(*answer, "pqscheme").get_int(), 2);

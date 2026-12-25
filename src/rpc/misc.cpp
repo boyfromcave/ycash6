@@ -384,6 +384,7 @@ UniValue z_validateaddress(const UniValue& params, bool fHelp)
             ret.pushKV("address_type", "pqmultisig");
             if (fEnableAddrTypeField) ret.pushKV("type", "pqmultisig");   // deprecated, as for the other types
             if (pwalletMain) ret.pushKV("ismine", (IsMine(*pwalletMain, dest) & ISMINE_SPENDABLE) ? true : false);
+            ret.pushKV("isscript", false);
             ret.pushKV("pqscheme", (int)id->scheme);
             ret.pushKV("pqmultisig", find_value(std::visit(DescribeAddressVisitor(), dest), "pqmultisig"));
             return ret;
