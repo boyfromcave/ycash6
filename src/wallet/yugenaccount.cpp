@@ -81,6 +81,7 @@ std::atomic<int> scanStep{0};                // blocks of the next background st
 std::atomic<int> engineTipCap{-1};           // the last block the running engine call is shown (-1: no cap)
 std::atomic<int> engineHolds{0};             // EngineHold objects alive: nobody else starts an engine run
 std::atomic<int> rpcWaiters{0};              // RPC calls waiting for the engine
+std::atomic<bool> tookBack{false};           // an engine run's blocks were not the searched ones: the hosts are read again
 std::atomic<bool> readsWait{false};          // a read could not finish its scan in READ_WAIT: the background scan does it
 std::mutex reasonMutex;
 std::string scanReason;                      // why the last background step did not finish ("" after one that did)
@@ -98,6 +99,9 @@ fs::path AddrFile() { return Dir() / "ycashd-addresses.txt"; }
 fs::path FirstScanFile() { return Dir() / "ycashd-firstscan.txt"; }
 // The one-time address numbers the node listed for the engine to try, "<day> <number>" each: all others are the wallet's own.
 fs::path GapFile() { return Dir() / "ycashd-gap.txt"; }
+// The blocks the node searched for the engine run that is going on, or was the last: "<from> <to> <hash of block to>" (the
+// Searched struct). Removed after the run if the engine read the same chain; else it stays until the next run.
+fs::path SearchedFile() { return Dir() / "ycashd-searched.txt"; }
 // The -yugenhosts pair the state's host_synced is about.
 fs::path HostsFile() { return Dir() / "ycashd-hosts.txt"; }
 // The fingerprint of the account seed of a wallet whose recovery phrase was made here, until the account is first used.
@@ -516,6 +520,30 @@ static FirstScan ReadFirstScan(const std::string& account)
     return r;
 }
 
+// A search of blocks `from` + 1..`to` (PrepareScan) and the block at `to` then; no hash: none.
+struct Searched { int from{-1}, to{-1}; uint256 hash; };
+struct ChainMoved {};
+static Searched searching;   // the search going on; engineMutex held
+
+static Searched ReadSearched()
+{
+    Searched r;
+    const auto lines = ReadLines(SearchedFile());
+    std::istringstream l(lines.empty() ? "" : lines[0]);
+    std::string hash;
+    l >> r.from >> r.to >> hash;
+    if (l.fail()) return Searched();
+    r.hash = uint256S(hash);
+    return r;
+}
+
+// Block `s.to` is not the searched one (any more).
+static bool OffSearched(const Searched& s)
+{
+    AssertLockHeld(cs_main);
+    return !s.hash.IsNull() && (chainActive[s.to] == nullptr || chainActive[s.to]->GetBlockHash() != s.hash);
+}
+
 typedef std::set<std::pair<int, int>> Requests;
 
 static Requests ReadGap()
@@ -551,6 +579,7 @@ static std::vector<SeenTransfer> SeenTransfers(int from, int to, bool nonces)
     std::vector<Hash32> nf1;
     for (int h = from; h <= to; h++) {
         LOCK(cs_main);   // for one block only: a new block does not wait for the others
+        if (OffSearched(searching)) throw ChainMoved();   // every block read is of the chain of block `to`
         const yugen::PoolState& pool = yugen::Current(Params());
         const auto it = pool.blocks.lower_bound(h);
         if (it == pool.blocks.end() || it->first > to) break;
@@ -1037,6 +1066,25 @@ static bool EngineSeesFork(const UniValue& v)
     return h >= 0 && chainActive[h]->GetBlockHash().GetHex() != hash;
 }
 
+// Takes the state `v` back to block `fork` if no Yugen output was scanned above it (true), else to the start. Called with
+// engineMutex held.
+static bool TakeBack(UniValue& v, int fork)
+{
+    int64_t size = -1;
+    const UniValue& leaves = find_value(v, "leaves");
+    if (fork >= ActivationHeight()) size = find_value(find_value(v, "sizes"), strprintf("%d", fork)).get_int64();
+    bool keep = size == (int64_t)leaves.size();
+    if (keep) for (const auto& n : find_value(v, "notes").getValues()) keep = keep && (Int(n["pos"]).value_or(0) >= size || Height(n["height"]).value_or(fork + 1) <= fork);
+    if (keep) {
+        if (Height(find_value(v, "host_synced")).value_or(-1) > fork) v.pushKV("host_synced", fork / SYNC_PERIOD * SYNC_PERIOD);
+        v.pushKV("scanned", fork);
+        WritePrivate(StoreFile(), v.write(1), false);
+    } else {
+        ClearChainState(v);
+    }
+    return keep;
+}
+
 // Brings a state that does not hold this chain back: to the fork if no Yugen output was scanned above it, else to the start.
 // Called with engineMutex held.
 static void FollowReorg()
@@ -1045,19 +1093,38 @@ static void FollowReorg()
     if (!l.own || l.on != ScannedOn::FORK) return;
     UniValue v = ReadStore();
     if (EngineSeesFork(v)) return;
-    int64_t size = -1;
-    const UniValue& leaves = find_value(v, "leaves");
-    if (l.fork >= ActivationHeight()) size = find_value(find_value(v, "sizes"), strprintf("%d", l.fork)).get_int64();
-    bool keep = size == (int64_t)leaves.size();
-    if (keep) for (const auto& n : find_value(v, "notes").getValues()) keep = keep && (Int(n["pos"]).value_or(0) >= size || Height(n["height"]).value_or(l.fork + 1) <= l.fork);
-    if (keep) {
-        if (l.synced.value_or(-1) > l.fork) v.pushKV("host_synced", l.fork / SYNC_PERIOD * SYNC_PERIOD);
-        v.pushKV("scanned", l.fork);
-        WritePrivate(StoreFile(), v.write(1), false);
-    } else {
+    const bool keep = TakeBack(v, l.fork);
+    LogPrintf("Yugen account: the state does not hold this chain above block %d; scanning again from block %d\n", l.fork, (keep ? l.fork : ActivationHeight() - 1) + 1);
+}
+
+// The engine reads the blocks after the node has searched them (PrepareScan). If block `to` is another one now, the engine may
+// have scanned blocks that were not searched for one-time addresses and own outgoing tags: the state goes back to `from`, and
+// the next run searches the blocks that are there then. If it is the same block, the state is of the searched chain or
+// CompareWithChain sees the difference. Called with engineMutex held, after every engine run and before the next.
+static void DropUnsearched()
+{
+    const Searched s = ReadSearched();
+    if (s.hash.IsNull()) return;
+    bool off;
+    {
+        LOCK(cs_main);
+        off = OffSearched(s);
+    }
+    UniValue v;
+    if (off) v = ReadStore();
+    if (!off || !OwnState(v, AccountFp()) || ScannedOf(v) <= s.from) {
+        fs::remove(SearchedFile());
+        return;
+    }
+    bool keep = false;
+    try {
+        keep = TakeBack(v, s.from);
+    } catch (const std::exception&) {   // no size for that block
         ClearChainState(v);
     }
-    LogPrintf("Yugen account: the state does not hold this chain above block %d; scanning again from block %d\n", l.fork, (keep ? l.fork : ActivationHeight() - 1) + 1);
+    tookBack = true;
+    // the file stays: an answer made from the state as it was is not final (StatusOf)
+    LogPrintf("Yugen account: the chain changed above block %d during an engine run; scanning again from block %d\n", s.from, (keep ? s.from : ActivationHeight() - 1) + 1);
 }
 
 // Another host pair than the one host_synced is about: payments at the new pair are read from the start.
@@ -1087,9 +1154,11 @@ static int StepEnd(int from)
 }
 
 // Before every engine run, with engineMutex held: makes the state one the engine can go on from. Returns the last block the
-// engine may be shown: the state is prepared for the blocks up to there only.
-static int PrepareScan(const CKeyingMaterial& seed, bool step)
+// engine may be shown: the state is prepared for the blocks up to there only. Throws ChainMoved if the blocks changed
+// during the search.
+static int SearchAndPrepare(const CKeyingMaterial& seed, bool step)
 {
+    DropUnsearched();
     FollowReorg();
     FollowHosts();
     const std::string account = AccountFp();
@@ -1104,16 +1173,37 @@ static int PrepareScan(const CKeyingMaterial& seed, bool step)
     const int tip = Tip(), from = std::max(ScannedOf(v), ActivationHeight() - 1);
     const int to = first.done && !step ? std::max(from, tip) : StepEnd(from);
     const TagKeys keys(seed, NetworkId());
+    searching = Searched();
+    if (to > from) {
+        LOCK(cs_main);
+        if (chainActive[to] == nullptr) throw ChainMoved();
+        searching = Searched{from, to, chainActive[to]->GetBlockHash()};
+    }
     if (RaiseOutgoingTags(v, keys, from + 1, to)) WritePrivate(StoreFile(), v.write(1), false);
     if (!first.fresh) ListRequests(v, keys, first.done, from, to, tip);
+    // before the engine can save: also after a crash its state is not taken for one of other blocks than the searched ones
+    if (searching.hash.IsNull()) RemoveDurably(SearchedFile());
+    else WritePrivate(SearchedFile(), strprintf("%d %d %s\n", from, to, searching.hash.GetHex()), false);
     if (first.done) return to;
     WritePrivate(FirstScanFile(), strprintf("%s %d %s\n", first.fresh ? "new" : "scan", to, account), false);
     return to;
 }
 
+static int PrepareScan(const CKeyingMaterial& seed, bool step)
+{
+    for (int i = 0; i < 5; i++) {
+        try {
+            return SearchAndPrepare(seed, step);
+        } catch (const ChainMoved&) {
+        }
+    }
+    throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the chain changed during the search of the new blocks");
+}
+
 // After an engine run, whatever its result: the state may have been saved before it failed.
 static void FinishRun()
 try {
+    DropUnsearched();
     const auto tip = [] { LOCK(cs_main); return chainActive.Tip() == nullptr ? uint256() : chainActive.Tip()->GetBlockHash(); };
     for (int i = 0; i < 5; i++) {   // the spends of the chain the state holds, not of another: again if a block came in between
         const uint256 before = tip();
@@ -1914,11 +2004,14 @@ static ScanStatus StatusOf(const UniValue& st)
     ScanStatus r;
     const std::string account = AccountFp();
     const FirstScan first = ReadFirstScan(account);   // after the state: ClearChainState removes the mark before it writes
+    const Searched searched = ReadSearched();         // after the state too: it is removed only when the state is right
     int tip, best;
+    bool off;
     {
         LOCK(cs_main);
         tip = chainActive.Height();
         best = std::max(tip, pindexBestHeader ? pindexBestHeader->nHeight : 0);
+        off = OffSearched(searched);
     }
     const bool locked = WalletLocked();
     const bool nodeBehind = best - tip > SCAN_LAG;
@@ -1948,7 +2041,8 @@ static ScanStatus StatusOf(const UniValue& st)
     const UniValue& engine = find_value(st, "sync_incomplete");  // the engine's own word on its last host session (yew #77)
     const int due = tip / SYNC_PERIOD * SYNC_PERIOD;             // the last boundary: a session is due from then on
     const auto hostsTo = [&](int h) { return pair.empty() || due < ActivationHeight() || r.lastSync.value_or(-1) >= h; };
-    const bool chain = !nodeBehind && l.on == ScannedOn::CHAIN && first.done && l.scanned >= 0 && tip - l.scanned <= SCAN_LAG && !engine.isStr();
+    const bool unsearched = off && l.scanned > searched.from;   // scanned by a run whose search was of other blocks
+    const bool chain = !nodeBehind && l.on == ScannedOn::CHAIN && !unsearched && first.done && l.scanned >= 0 && tip - l.scanned <= SCAN_LAG && !engine.isStr();
     r.known = chain && hostsTo(due - SYNC_PERIOD);
     if (chain && hostsTo(due)) {
         r.status = pair.empty() ? "incomplete" : "complete";
@@ -1958,6 +2052,7 @@ static ScanStatus StatusOf(const UniValue& st)
     r.status = locked ? "locked" : "scanning";
     if (nodeBehind) r.incomplete = node;
     else if (l.on == ScannedOn::FORK) r.incomplete = strprintf("the chain was reorganised above block %d", l.fork);
+    else if (unsearched) r.incomplete = strprintf("the chain was reorganised above block %d", searched.from);
     else if (l.on == ScannedOn::AHEAD) r.incomplete = strprintf("the node is at block %d, below the last scanned block %d", tip, l.scanned);
     else if (!first.done || l.scanned < 0 || tip - l.scanned > SCAN_LAG)
         r.incomplete = strprintf("%sscanned to block %d of %d", !first.done && l.scanned > first.to ? "to be scanned again: " : "", std::max(l.scanned, ActivationHeight() - 1), tip);
@@ -2018,7 +2113,7 @@ int NextScanStep(int blocks, int64_t secs, bool stopped, int most)
 
 // One engine call; false when a hold came first. With `step` one scan step, whose size follows the time it takes: a dense
 // chain must not make a step that is stopped at the time limit and repeated for ever.
-static bool BackgroundCall(const std::string& method, bool step, UniValue& result)
+static bool BackgroundCall(const std::string& method, bool step, UniValue& result, int* synced = nullptr)
 {
     std::lock_guard<std::timed_mutex> g(engineMutex);
     if (engineHolds > 0) return false;
@@ -2032,6 +2127,8 @@ static bool BackgroundCall(const std::string& method, bool step, UniValue& resul
     }
     const int64_t secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - start).count();
     if (step) scanStep = NextScanStep(blocks, secs, false, ScanChunk());
+    // with the engine still held: no other call's run can take it back before it is read
+    if (synced != nullptr) *synced = StateLook().synced.value_or(-1);
     return true;
 }
 
@@ -2079,7 +2176,8 @@ void ThreadScheduledSync()
             UniValue r;
             const Look l = StateLook();
             if (l.on == ScannedOn::AHEAD) continue;
-            if (l.synced.value_or(-1) < readTo) done = std::nullopt;   // a reorganisation took it back, maybe in another call's engine run
+            // a reorganisation took it back, maybe in another call's engine run
+            if (tookBack.exchange(false) || l.synced.value_or(-1) < readTo) done = std::nullopt;
             const bool first = !ReadFirstScan(AccountFp()).done;
             if (l.on == ScannedOn::FORK || first || StepEnd(std::max(l.scanned, ActivationHeight() - 1)) < h || (readsWait && h > l.scanned)) {
                 // in steps: the engine saves its state only at the end of a run
@@ -2099,10 +2197,11 @@ void ThreadScheduledSync()
                 // decision Y-16: a delay drawn afresh from [0, 60] s after the boundary block. The first session has none:
                 // an encrypted wallet may be unlocked for a moment only.
                 if (maxDelay > 0 && l.synced.has_value()) MilliSleep(1000 * (int64_t)GetRand(maxDelay + 1));
-                if (!BackgroundCall("sync", false, r)) continue;
+                int read = -1;
+                if (!BackgroundCall("sync", false, r, &read)) continue;
                 if (find_value(r, "retry").isTrue()) { SetReason("the mailbox hosts have not taken the block of the session yet"); continue; }
                 done = b;
-                readTo = StateLook().synced.value_or(-1);   // can be below `b`: a session reads at most 1,536 blocks
+                readTo = read;   // can be below `b`: a session reads at most 1,536 blocks
                 if (find_value(r, "session").isTrue())
                     LogPrintf("Yugen account: scheduled sync at boundary %d: %s\n", b, r.write());
             }

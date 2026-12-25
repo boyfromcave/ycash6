@@ -1232,6 +1232,10 @@ as the size rule allows. It runs before the engine, in the thread that needs the
 while it copies the tags of one block (0.2 ms for 8,600 transfers), so new blocks do not wait for it. A scan step ends after 5,000 transfers
 (or one block); a balance call that would need more leaves the scan to the background thread.
 
+The engine reads the blocks after the search. `ycashd-searched.txt` names the searched blocks and the hash of the last one, from
+before the engine starts until its run is checked: if that block has left the chain by then, what the engine scanned above the
+first searched block is dropped and searched again, and no answer made from it in between is final.
+
 In the first scan of an account, of every state an earlier release made, and after `-rescan`, the numbers 0 to 19 of the day are
 listed too, and 20 beyond a paid one that this wallet did not give out, so that they are not given out again. An unpaid address
 of another wallet with this phrase, or of the time before a restore, can still be given out a second time: both payments
