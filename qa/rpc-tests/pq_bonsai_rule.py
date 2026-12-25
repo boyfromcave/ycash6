@@ -381,7 +381,9 @@ class PQBonsaiYedTest(YellowbackTestFramework):
       bad-txns-vault-malformed;
     - below the Falcon height a token may sit at any script, an OP_3 script among them, as before; from the
       Falcon height a MINT whose token output is an OP_3 script is refused, bad-yed-holder, in the mempool and
-      in a block, while a Falcon holder is admitted."""
+      in a block, while a Falcon holder is admitted;
+    - a block whose coinbase carries a version 2 price tag naming scheme 3 (or 4) is valid and yed_gettag finds no
+      tag in it; the same tag naming scheme 1 is found."""
 
     def node_args(self, i, extra=None):
         return super().node_args(i, list(extra or []) + ['-pqfalconheight=%d' % FALCON_H, '-pqbonsaiheight=%d' % VAULT_ACTIVATION])
@@ -453,6 +455,18 @@ class PQBonsaiYedTest(YellowbackTestFramework):
         self.mine(POOLS[0])
         assert_equal(user.yed_gettxinfo(txid)['verdict'], 'ok')
         print('    ACCEPTED  a MINT whose token output is a Falcon script')
+
+        print('== a price tag that names scheme 3 is no tag')
+        for scheme, counted in ((BONSAI, False), (4, False), (pq.SCHEME_SLH_DSA_SHA2_128S, True)):
+            cb, gbt, _ = coinbase_for(user, [(1, falcon_script)], ym.tag_push_v2(1, 4000000, 1, scheme, key_hash))
+            assert b'YED!' not in bytes(cb.vin[0].scriptSig)[:-50], 'the template of the user node carries a tag of its own'
+            result, block_hash = mine_block_raw(user, [], coinbase=cb, gbt=gbt)
+            assert_equal(result, None)
+            self.sync_all()
+            height = user.getblockcount()
+            for i in ENFORCING:
+                assert_equal(self.nodes[i].yed_gettag(str(height))['found'], counted, 'node %d, a tag naming scheme %d' % (i, scheme))
+            print('    block %d, a version 2 tag naming scheme %d: valid, %s' % (height, scheme, 'counted' if counted else 'not a tag'))
         assert_same_statehash([self.nodes[i] for i in ENFORCING], 'at the end')
 
 

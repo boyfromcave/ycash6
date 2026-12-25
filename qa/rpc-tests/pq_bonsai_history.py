@@ -15,7 +15,8 @@ scheme 0x03 built and judged, validated again by this build with a Bonsai height
 Regtest with -regtestshieldcoinbase, PQREADY at 5, step 1 at 8, step 2 at 130, Vault at 140. Node 0 builds every
 block; each is then given to nodes 1 and 2. The chain holds OP_3 outputs of ordinary transactions, OP_3 coinbase
 outputs below step 1 and between the steps, the vault and the intent shape with an OP_3 owner made below Vault,
-and price tags that name scheme 3.
+and coinbases with price tags that name scheme 3 (the YED module is not live on this chain: that such a tag is not
+counted is in pq_bonsai_rule.py and in pq_bonsai_rule_tests).
 
 - a block node 0 accepted is accepted by nodes 1 and 2, with the same tip and the same vault_getinfo.statehash;
 - a block node 0 refused is accepted by this build only where the plan allows more: it holds a spend of scheme
@@ -299,16 +300,6 @@ class PQBonsaiHistoryTest(BitcoinTestFramework):
         for i in (SAME, ABOVE):
             for field in ('height', 'bestblock', 'transactions', 'txouts', 'hash_serialized', 'total_amount'):
                 assert_equal(sets[i][field], sets[OLD][field], 'gettxoutsetinfo.%s of node %d' % (field, i))
-        # No price tag that names scheme 3 or 4 counts, in either build.
-        for i in range(3):
-            for e in self.events:
-                if 'tag that names' not in e['label']:
-                    continue
-                try:
-                    tag = self.nodes[i].yed_gettag(str(e['height']))
-                except Exception as err:      # the module is off on this network: there is no tag to count
-                    tag = {'found': False, 'error': str(err)[:60]}
-                assert_equal(tag.get('found', False), False, 'node %d counts the tag of block %d' % (i, e['height']))
         print('   %d blocks given to all three, %d of them refused by the old rule' % (len(self.events), sum(1 for e in self.events if e['verdicts']['old'])))
         print('   accepted by this build and refused by the old rule (each put back): %d' % len(self.more))
         for height, label, why in self.more:
