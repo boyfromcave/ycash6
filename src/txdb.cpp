@@ -11,10 +11,12 @@
 #include "hash.h"
 #include "main.h"
 #include "pow.h"
+#include "random.h"
 #include "uint256.h"
 #include "zcash/History.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <stdint.h>
 
 #include <boost/thread.hpp>
@@ -42,8 +44,9 @@ std::vector<size_t> SortedBatchOrder(const std::vector<Entry>& vect, char prefix
         ssKey << make_pair(prefix, keyOf(vect[i]));
         sortable.emplace_back(std::string(ssKey.data(), ssKey.size()), i);
     }
-    std::sort(sortable.begin(), sortable.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    // Stable: a coin created and spent in one block has a write and an erase under one key.
+    std::stable_sort(sortable.begin(), sortable.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
     std::vector<size_t> order;
     order.reserve(sortable.size());
     for (const auto& p : sortable) order.push_back(p.second);
@@ -482,6 +485,19 @@ bool CBlockTreeDB::ReadLastBlockFile(int &nFile) const {
     return Read(DB_LAST_BLOCK, nFile);
 }
 
+bool CCoinsViewDB::ForEachCoins(const std::function<bool(const uint256&, const CCoins&)> &visit) const {
+    boost::scoped_ptr<CDBIterator> pcursor(const_cast<CDBWrapper*>(&db)->NewIterator());
+    std::pair<char, uint256> key;
+    for (pcursor->Seek(DB_COINS); pcursor->Valid() && pcursor->GetKey(key) && key.first == DB_COINS; pcursor->Next()) {
+        CCoins coins;
+        if (!pcursor->GetValue(coins))
+            return error("%s: unable to read the coins of %s", __func__, key.second.ToString());
+        if (!visit(key.second, coins))
+            return false;
+    }
+    return true;
+}
+
 bool CCoinsViewDB::GetStats(CCoinsStats &stats) const {
     /* It seems that there are no "const iterators" for LevelDB.  Since we
        only need read operations on it, use a const-cast to get around
@@ -614,6 +630,53 @@ bool CInsightExplorerDB::ReadAddressUnspentIndex(uint160 addressHash, int type, 
             return error("failed to get address unspent value");
         unspentOutputs.push_back(make_pair(key.second, nValue));
         pcursor->Next();
+    }
+    return true;
+}
+
+bool CInsightExplorerDB::EraseSpentAddressUnspentIndex(
+        const CCoinsViewDB &coins, const std::function<bool()> &interrupted, size_t &nErased)
+{
+    nErased = 0;
+    // Hashes of the unspent coins, 8 bytes each: two sequential scans take seconds where a read per row takes
+    // minutes. A hash that is not there proves the coin spent; an equal hash of another coin only keeps a row.
+    const uint64_t k0 = GetRand(std::numeric_limits<uint64_t>::max()), k1 = GetRand(std::numeric_limits<uint64_t>::max());
+    const auto hashOf = [&](const uint256& txid, uint64_t n) {
+        return CSipHasher(k0, k1).Write(txid.begin(), txid.size()).Write(n).Finalize();
+    };
+    std::vector<uint64_t> unspent;
+    size_t nRead = 0;
+    if (!coins.ForEachCoins([&](const uint256& txid, const CCoins& tx) {
+            for (size_t n = 0; n < tx.vout.size(); ++n)
+                if (!tx.vout[n].IsNull()) unspent.push_back(hashOf(txid, n));
+            return ++nRead % 1000 != 0 || !interrupted();
+        }))
+        return false;
+    std::sort(unspent.begin(), unspent.end());
+
+    boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
+    pcursor->Seek(DB_ADDRESSUNSPENTINDEX);
+    std::pair<char, CAddressUnspentKey> key;
+    for (bool more = true; more;) {
+        if (interrupted()) return false;
+        CDBBatch batch(*this);
+        size_t nBatch = 0;
+        for (int i = 0; i < 1000 && more; ++i) {
+            more = pcursor->Valid() && pcursor->GetKey(key) && key.first == DB_ADDRESSUNSPENTINDEX;
+            if (!more) break;
+            const CAddressUnspentKey& row = key.second;
+            if (!std::binary_search(unspent.begin(), unspent.end(), hashOf(row.txhash, row.index))) {
+                CCoins tx;
+                if (coins.GetCoins(row.txhash, tx) ? tx.IsAvailable(row.index) : coins.HaveCoins(row.txhash))
+                    return error("%s: the scan of the coins missed %s", __func__, row.txhash.ToString());
+                batch.Erase(key);
+                ++nBatch;
+            }
+            pcursor->Next();
+        }
+        if (nBatch > 0 && !WriteBatch(batch))
+            return false;
+        nErased += nBatch;
     }
     return true;
 }

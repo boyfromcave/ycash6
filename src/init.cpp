@@ -2733,6 +2733,27 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     break;
                 }
 
+                // Once per insight database: the address unspent index may list coins that are spent
+                // (CInsightExplorerDB::EraseSpentAddressUnspentIndex). A rebuild from genesis has no coins
+                // to compare with yet; the start after it does the check.
+                bool fUnspentIndexChecked = false;
+                if (fAddressIndex && !fReindex && !fReindexChainState && chainActive.Tip() != NULL &&
+                    !(pinsightExplorerDB->ReadFlag("unspentindexchecked", fUnspentIndexChecked) && fUnspentIndexChecked)) {
+                    LOCK(cs_main);
+                    uiInterface.InitMessage(_("Checking the address index..."));
+                    const int64_t nCheckStart = GetTimeMillis();
+                    size_t nErased = 0;
+                    FlushStateToDisk();
+                    if (pinsightExplorerDB->EraseSpentAddressUnspentIndex(*pcoinsdbview, ShutdownRequested, nErased)) {
+                        pinsightExplorerDB->WriteFlag("unspentindexchecked", true);
+                        LogPrintf("init: address unspent index checked in %dms, %u rows of spent coins erased\n",
+                                  GetTimeMillis() - nCheckStart, nErased);
+                    } else if (!ShutdownRequested()) {
+                        strLoadError = _("Error checking the address index");
+                        break;
+                    }
+                }
+
                 if (fExperimentalLightWalletd) {
                     LOCK(cs_main);
 

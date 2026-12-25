@@ -12,6 +12,7 @@
 #include "dbwrapper.h"
 #include "chain.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -115,6 +116,8 @@ public:
                     SubtreeCache &cacheSaplingSubtrees,
                     SubtreeCache &cacheOrchardSubtrees);
     bool GetStats(CCoinsStats &stats) const;
+    //! Calls `visit` for each transaction with unspent coins until it answers false. False: stopped, or a record is unreadable.
+    bool ForEachCoins(const std::function<bool(const uint256&, const CCoins&)> &visit) const;
 };
 
 /** Access to the block database (blocks/index/) */
@@ -179,6 +182,10 @@ private:
 public:
     bool UpdateAddressUnspentIndex(const std::vector<CAddressUnspentDbEntry> &vect);
     bool ReadAddressUnspentIndex(uint160 addressHash, int type, std::vector<CAddressUnspentDbEntry> &vect);
+    //! Erases the address unspent rows whose coin is not in `coins` (releases up to 6.25.0-beta6 could leave the row
+    //! of a coin created and spent in one block). The caller flushes the coins first and holds cs_main.
+    //! False: a coin could not be read, or `interrupted` answered true; the rows erased until then stay erased.
+    bool EraseSpentAddressUnspentIndex(const CCoinsViewDB &coins, const std::function<bool()> &interrupted, size_t &nErased);
     bool WriteAddressIndex(const std::vector<CAddressIndexDbEntry> &vect);
     bool EraseAddressIndex(const std::vector<CAddressIndexDbEntry> &vect);
     bool ReadAddressIndex(uint160 addressHash, int type, std::vector<CAddressIndexDbEntry> &addressIndex, int start = 0, int end = 0);
