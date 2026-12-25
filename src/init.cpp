@@ -38,6 +38,7 @@
 #include "policy/policy.h"
 #include "rpc/server.h"
 #include "rpc/register.h"
+#include "script/pqmultisig.h"
 #include "script/standard.h"
 #include "script/sigcache.h"
 #include "scheduler.h"
@@ -1792,7 +1793,7 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     {
         const bool fRegtest = chainparams.NetworkIDString() == "regtest";
         if (!fRegtest) {
-            for (const char* opt : {"-pqbonsaiheight", "-pqfeaturesuseheight", "-pqfeaturesprotocolversion"}) {
+            for (const char* opt : {"-pqbonsaiheight", "-pqfeaturesuseheight", "-pqfeaturesprotocolversion", "-pqmultisigforms"}) {
                 if (mapArgs.count(opt)) return InitError(strprintf("%s may only be used on regtest.", opt));
             }
         } else {
@@ -1812,6 +1813,8 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 return InitError("-pqfeaturesprotocolversion must be a protocol version (>= 0).");
             }
             UpdateRegtestPQFeatures(bonsai, useHeight, version);
+            // Test only: what is not consensus of Falcon multisig, in a build that has not switched it on.
+            if (GetBoolArg("-pqmultisigforms", false)) SetPQMultisigFormsBuiltForTest(true);
         }
         const Consensus::Params& consensus = chainparams.GetConsensus();
         if (const auto err = PQFeatureParamsError(consensus)) return InitError(err.value());

@@ -17,7 +17,9 @@ static const size_t CHUNKS_PER_SIGNER = 4;
 static const size_t CHUNK_SIZES[CHUNKS_PER_SIGNER] = {520, 147, 520, 377};
 
 bool PQMultisigBuilt() { return true; }
-bool PQMultisigFormsBuilt() { return false; }
+static bool fPQMultisigForms = false;   // the switch
+bool PQMultisigFormsBuilt() { return fPQMultisigForms; }
+void SetPQMultisigFormsBuiltForTest(bool built) { fPQMultisigForms = built; }
 
 std::optional<PQMultisigPolicy> ParsePQMultisigPolicy(const valtype& policy)
 {

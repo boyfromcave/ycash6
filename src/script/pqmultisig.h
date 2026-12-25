@@ -29,6 +29,8 @@ bool PQMultisigBuilt();
  * outside the interpreter, and the relay refusal of policy/pqfeatures.h stays as it is.
  */
 bool PQMultisigFormsBuilt();
+/** Tests and regtest's -pqmultisigforms only (init.cpp): PQMultisigFormsBuilt()'s answer from now on. */
+void SetPQMultisigFormsBuiltForTest(bool built);
 
 /** A well-formed policy, k || n || keyHash_1 .. keyHash_n: 1 <= k <= n <= MAX_PQ_MULTISIG_KEYS, hashes strictly ascending. */
 struct PQMultisigPolicy {
