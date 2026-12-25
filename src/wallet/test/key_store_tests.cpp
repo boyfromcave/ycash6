@@ -525,6 +525,27 @@ BOOST_AUTO_TEST_CASE(passphrase_changes_with_its_record)
     BOOST_CHECK(opens("new"));
 }
 
+BOOST_AUTO_TEST_CASE(import_completed_by_a_second_call_is_new)
+{
+    // The rescan "whenkeyisnew" goes by this result: the key counts as new until its address is there too.
+    std::unique_ptr<CWallet> w = Create("key_store_import.dat", false);
+    LOCK2(cs_main, w->cs_wallet);
+    auto check = [&](const std::function<KeyAddResult()>& import) {
+        FailingDb::Arm(0, false, "sapzaddr");
+        BOOST_CHECK(import() == KeyNotAdded);
+        BOOST_CHECK(import() == KeyNotAdded);
+        FailingDb::Disarm();
+        BOOST_CHECK(import() == KeyAdded);
+        BOOST_CHECK(import() == KeyAlreadyExists);
+    };
+    check([&] { return AddSpendingKeyToWallet(w.get(), Params().GetConsensus())(TestSaplingKey(1)); });
+    check([&] { return AddViewingKeyToWallet(w.get(), true)(TestSaplingKey(2).ToXFVK()); });
+    // the address alone was there first
+    const auto fvk = TestSaplingKey(3).ToXFVK();
+    BOOST_REQUIRE(w->AddSaplingPaymentAddress(fvk.ToIncomingViewingKey(), fvk.DefaultAddress()));
+    BOOST_CHECK(AddViewingKeyToWallet(w.get(), true)(fvk) == KeyAdded);
+}
+
 BOOST_AUTO_TEST_CASE(seed_enters_the_wallet_with_its_record)
 {
     const std::string file = "key_store_seed.dat";

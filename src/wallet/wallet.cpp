@@ -10575,10 +10575,14 @@ KeyAddResult AddViewingKeyToWallet::operator()(const libzcash::SaplingExtendedFu
     if (m_wallet->HaveSaplingSpendingKey(extfvk)) {
         return SpendingKeyExists;
     }
-    const bool exists = m_wallet->HaveSaplingFullViewingKey(extfvk.ToIncomingViewingKey());
-    if ((exists || m_wallet->AddSaplingFullViewingKey(extfvk)) &&   // an existing key may lack its address (a failed write)
+    // A key without its address is not there yet (a failed write): it is completed, and is new to the caller's rescan.
+    const bool held = m_wallet->HaveSaplingFullViewingKey(extfvk.ToIncomingViewingKey());
+    if (held && (!addDefaultAddress || m_wallet->HaveSaplingIncomingViewingKey(extfvk.DefaultAddress()))) {
+        return KeyAlreadyExists;
+    }
+    if ((held || m_wallet->AddSaplingFullViewingKey(extfvk)) &&
             (!addDefaultAddress || m_wallet->AddSaplingPaymentAddress(extfvk.ToIncomingViewingKey(), extfvk.DefaultAddress()))) {
-        return exists ? KeyAlreadyExists : KeyAdded;
+        return KeyAdded;
     } else {
         return KeyNotAdded;
     }
@@ -10613,12 +10617,13 @@ KeyAddResult AddSpendingKeyToWallet::operator()(const libzcash::SaplingExtendedS
         LogPrint("zrpc", "Importing zaddr %s...\n", keyIO.EncodePaymentAddress(addr));
     }
     // Don't throw error in case a key is already there
-    if (m_wallet->HaveSaplingSpendingKey(extfvk)) {
-        // it may lack its address (a failed write)
-        return !addDefaultAddress || m_wallet->AddSaplingPaymentAddress(ivk, addr) ? KeyAlreadyExists : KeyNotAdded;
+    // A key without its address is not there yet (a failed write): it is completed, and is new to the caller's rescan.
+    const bool held = m_wallet->HaveSaplingSpendingKey(extfvk);
+    if (held && (!addDefaultAddress || m_wallet->HaveSaplingIncomingViewingKey(addr))) {
+        return KeyAlreadyExists;
     } else {
         if (!(
-            m_wallet->AddSaplingZKey(sk) &&
+            (held || m_wallet->AddSaplingZKey(sk)) &&
             (!addDefaultAddress || m_wallet->AddSaplingPaymentAddress(ivk, addr))
         )) {
             return KeyNotAdded;
