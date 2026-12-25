@@ -261,6 +261,117 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         assert_equal(n.z_getbalance(self.z0), balance)
         self.spend(2, relay=False)
 
+    def test_catch_up(self):
+        print('The chain data is 150 blocks older than the wallet; a send while the chain catches up')
+        self.restart()
+        self.connect()
+        self.generate(270)              # the note is below every block that the wallet's locator names
+        n1 = self.nodes[1]
+        height = n1.getblockcount()
+        stop_node(self.nodes[0], 0)
+        copy = os.path.join(self.options.tmpdir, 'copy')
+        for name in ('blocks', 'chainstate'):
+            shutil.copytree(self.path(name), os.path.join(copy, name))
+        self.start()
+        self.connect()
+        self.pay(self.z0, 2)            # a second note, above the older chain data
+        self.generate(100)
+        self.shield()                   # the tree at the wallet's block differs from the one at the second note
+        self.generate(50)
+        self.restart('-rescan')         # writes the wallet
+        stop_node(self.nodes[0], 0)
+        for name in ('blocks', 'chainstate'):
+            shutil.rmtree(self.path(name))
+            shutil.move(os.path.join(copy, name), self.path(name))
+        self.start()
+        n = self.nodes[0]
+        assert_equal(n.getblockcount(), height)
+        for h in range(height + 1, height + 13):
+            n.submitblock(n1.getblock(n1.getblockhash(h), 0))
+        for _ in range(240):            # both notes
+            balance = n.z_getbalance(self.z0)
+            if balance > 2:
+                break
+            time.sleep(0.5)
+        assert balance > 2, balance
+        # The witnesses of the two notes end at different blocks: the send fails, and the node keeps running.
+        opid = n.z_sendmany(self.z0, [{'address': self.z0, 'amount': balance - Decimal('0.01')}], 1, FEE)
+        for _ in range(240):
+            status = n.z_getoperationstatus([opid])[0]['status']
+            if status in ('success', 'failed'):
+                break
+            time.sleep(0.5)
+        assert_equal(status, 'failed')
+        assert_equal(n.getblockcount(), height + 12)
+        self.connect()
+        self.generate(1)
+        self.spend(3)
+
+    def test_import_after_removed_blocks(self):
+        print('The witnesses are read from wallet.dat; a key import with no block replaced, then right after 5 blocks are removed')
+        for _ in range(9):
+            self.pay(self.z0, 1)
+            self.shield()
+            self.generate(1)
+        self.restart('-rescan')
+        self.restart()
+        n = self.nodes[0]
+        position = os.path.getsize(self.path('debug.log'))
+        key = self.nodes[1].z_exportkey(self.nodes[1].z_getnewaddress('sapling'))
+        n.z_importkey(key, 'yes', 0)
+        for _ in range(3):
+            n.generate(6)
+            sync_blocks([n])
+            block = n.getblockhash(n.getblockcount() - 4)
+            n.invalidateblock(block)
+            n.z_importkey(key, 'yes', 0)    # scans before the wallet has seen the removed blocks
+            time.sleep(3)
+            n.getblockcount()               # the node runs
+            n.reconsiderblock(block)
+            n.generate(1)
+            sync_blocks([n])
+        with open(self.path('debug.log'), 'rb') as log:
+            log.seek(position)
+            assert b"the wallet's chain differs" not in log.read()
+        self.nodes[1].generate(30)
+        self.connect()
+        self.spend(9)
+
+    def test_tip_note(self, older):
+        print("wallet.dat holds a witness of another chain for a note in the tip block%s" % (' and for an older note' if older else ''))
+        self.new_wallet()
+        self.connect()
+        self.z0 = self.nodes[0].z_getnewaddress('sapling')
+        if older:
+            self.pay(self.z0, 1)
+            self.generate(1)
+        self.pay(self.z0, 1)
+        self.pay(self.nodes[1].z_getnewaddress('sapling'), 1)
+        self.generate(1)
+        self.restart('-rescan')
+        n = self.nodes[0]
+        best = n.getbestblockhash()
+        txs = n.getblock(best)['tx']
+        assert_equal(len(txs), 3)
+        n.invalidateblock(best)
+        n.prioritisetransaction(txs[2], 0.0, 100000000)
+        for _ in range(20):             # the same transactions in another order: another tree
+            other = n.generate(1)[0]
+            if n.getblock(other)['tx'][1:] == [txs[2], txs[1]]:
+                break
+            n.invalidateblock(other)
+        else:
+            raise AssertionError('the order of the block did not change')
+        sync_blocks([n])
+        n.z_importkey(self.nodes[1].z_exportkey(self.nodes[1].z_getnewaddress('sapling')), 'yes', 0)    # writes the witnesses, not the best block
+        n.invalidateblock(other)
+        n.reconsiderblock(best)
+        sync_blocks([n])
+        assert_equal(n.getbestblockhash(), best)
+        self.restart()
+        self.connect()
+        self.spend(2 if older else 1)
+
     def run_test(self):
         self.nodes[1].generate(105)
         self.z1 = self.nodes[1].z_getnewaddress('sapling')
@@ -277,6 +388,10 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
             self.test_ahead(count, replaced)
         self.test_repair()
         self.test_rolled_back_spend()
+        self.test_catch_up()
+        self.test_import_after_removed_blocks()
+        self.test_tip_note(False)
+        self.test_tip_note(True)
 
 
 if __name__ == '__main__':

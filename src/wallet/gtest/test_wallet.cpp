@@ -73,6 +73,9 @@ public:
     CBlockIndex* CheckNoteWitnesses(const CBlockIndex* pindex) {
         return CWallet::CheckNoteWitnesses(pindex);
     }
+    bool CanScanFrom(const CBlockIndex* pindexFirst) const {
+        return CWallet::CanScanFrom(pindexFirst);
+    }
     void SetBestChain(MockWalletDB& walletdb, const CBlockLocator& loc) {
         CWallet::SetBestChainINTERNAL(walletdb, loc);
     }
@@ -1749,6 +1752,21 @@ struct WitnessChain {
         index.nHeight = nHeight;
         wallet.IncrementNoteWitnesses(Params().GetConsensus(), &index, &block, trees, true);
     }
+    // As after a restart: every witness is read from its serialised form.
+    template<typename NoteData>
+    static void Reload(NoteData& nd) {
+        for (auto& witness : nd.witnesses) {
+            CDataStream ss(SER_DISK, CLIENT_VERSION);
+            ss << witness;
+            ss >> witness;
+        }
+    }
+    void Reload() {
+        for (size_t i = 0; i < sproutNotes.size(); i++) {
+            Reload(Sprout(i));
+            Reload(Sapling(i));
+        }
+    }
     SproutNoteData& Sprout(int i) { return wallet.mapWallet.at(sproutNotes[i].hash).mapSproutNoteData.at(sproutNotes[i]); }
     SaplingNoteData& Sapling(int i) { return wallet.mapWallet.at(saplingNotes[i].hash).mapSaplingNoteData.at(saplingNotes[i]); }
     // Both notes of block i have nWitnesses witnesses, the first one for nHeight and the given trees.
@@ -1774,24 +1792,27 @@ TEST(WalletTests, NoteWitnessesFollowReplacedBlocks) {
     const int n = WITNESS_CACHE_SIZE + 20;
     WitnessChain chain(wallet, n);
 
-    // The blocks up to n - 6 are connected again: nothing changes.
+    // The blocks up to n - 6 are connected again after a restart: nothing changes.
+    chain.Reload();
     auto trees = chain.before[0];
     for (int i = 0; i <= n - 6; i++) chain.Connect(i, chain.blocks[i], trees);
     chain.Expect(0, n - 1, WITNESS_CACHE_SIZE, chain.before[n]);
     chain.Expect(n - 6, n - 1, 6, chain.before[n]);
 
-    // Block n - 5 is replaced by an empty one, n - 4 by one with those of n - 2 and n - 5.
+    // Block n - 5 is replaced by an empty one, n - 4 by one with those of n - 2, n - 5 and n - 3 (one block lower).
     chain.Connect(n - 5, CBlock(), trees);
     // The transactions of others make the new trees larger than the old ones: test Sapling commitments can be all equal.
     CBlock block;
     for (int i = 0; i < 5; i++) block.vtx.push_back(GetValidSproutReceive(libzcash::SproutSpendingKey::random(), 1, true));
     block.vtx.push_back(chain.blocks[n - 2].vtx[0]);
     block.vtx.push_back(chain.blocks[n - 5].vtx[0]);
+    block.vtx.push_back(chain.blocks[n - 3].vtx[0]);
     chain.Connect(n - 4, block, trees);
     chain.Expect(0, n - 4, WITNESS_CACHE_SIZE - 3, trees);
     chain.Expect(n - 6, n - 4, 3, trees);
     chain.Expect(n - 2, n - 4, 1, trees);
     chain.Expect(n - 5, n - 4, 1, trees);
+    chain.Expect(n - 3, n - 4, 1, trees);
 
     // The other replaced transactions are not mined again.
     for (int i = n - 3; i < n + 5; i++) chain.Connect(i, CBlock(), trees);
@@ -1832,10 +1853,24 @@ TEST(WalletTests, CheckNoteWitnesses) {
     chain.Expect(n - 6, n - 6, 1, chain.before[n - 5]);
     chain.Expect(n - 5, -1, 0, chain.before[n - 5]);
 
+    // A note of the block of the check is mined: its missing witness is reported.
+    chain.Sapling(n - 6).witnesses.clear();
+    EXPECT_EQ(&chain.indices[n - 6], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+
     // A witness of another chain, or none, is reported by the first block that holds such a note.
     chain.Sprout(40).witnesses.front().append(GetRandHash());
     EXPECT_EQ(&chain.indices[40], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
     EXPECT_TRUE(chain.Sprout(40).witnesses.empty());
+
+    // A spend counts once it is mined: until then the note needs its witness.
+    auto spend = GetValidSproutSpend(chain.sk, GetSproutNote(chain.sk, wallet.mapWallet.at(chain.sproutNotes[40].hash), 0, 1), 5);
+    wallet.LoadWalletTx(spend);
+    EXPECT_EQ(&chain.indices[40], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+    CWalletTx& mined = wallet.mapWallet.at(spend.GetHash());
+    mined.hashBlock = chain.hashes[50];
+    mined.nIndex = 0;
+    EXPECT_EQ(&chain.indices[n - 6], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
+
     chain.Sapling(30).witnesses.front().append(uint256S("02"));   // 1 is the empty leaf
     EXPECT_EQ(&chain.indices[30], wallet.CheckNoteWitnesses(&chain.indices[n - 6]));
     EXPECT_TRUE(chain.Sapling(30).witnesses.empty());
@@ -1846,9 +1881,33 @@ TEST(WalletTests, CheckNoteWitnesses) {
     EXPECT_EQ(nullptr, wallet.CheckNoteWitnesses(&chain.indices[2]));
     chain.Expect(1, n - 6, WITNESS_CACHE_SIZE - 5, chain.before[n - 5]);
 
+    // A scan cannot start before the birthday of the wallet's keys.
+    chain.indices[40].nTime = 1000000;
+    wallet.nTimeFirstKey = 1000000 + TIMESTAMP_WINDOW;
+    EXPECT_TRUE(wallet.CanScanFrom(&chain.indices[40]));
+    wallet.nTimeFirstKey++;
+    EXPECT_FALSE(wallet.CanScanFrom(&chain.indices[40]));
+
     chainActive.SetTip(nullptr);
     for (int i = 0; i < n; i++) mapBlockIndex.erase(chain.hashes[i]);
     RegtestDeactivateSapling();
+}
+
+// Witnesses of different blocks are not returned for one spend.
+TEST(WalletTests, NoteWitnessesOfDifferentBlocksAreNotUsed) {
+    SelectParams(CBaseChainParams::REGTEST);
+    TestWallet wallet(Params());
+    LOCK(wallet.cs_wallet);
+    WitnessChain chain(wallet, 3);
+    chain.Sprout(0).witnesses.pop_front();
+    chain.Sapling(0).witnesses.pop_front();
+    std::vector<JSOutPoint> sproutNotes {chain.sproutNotes[0], chain.sproutNotes[1]};
+    std::vector<SaplingOutPoint> saplingNotes {chain.saplingNotes[0], chain.saplingNotes[1]};
+    std::vector<std::optional<SproutWitness>> sproutWitnesses;
+    std::vector<std::optional<SaplingWitness>> saplingWitnesses;
+    uint256 anchor;
+    EXPECT_FALSE(wallet.GetSproutNoteWitnesses(sproutNotes, 1, sproutWitnesses, anchor));
+    EXPECT_FALSE(wallet.GetSaplingNoteWitnesses(saplingNotes, 1, saplingWitnesses, anchor));
 }
 
 // A spend that is rolled back does not count: the note keeps its witnesses.
