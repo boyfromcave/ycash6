@@ -118,6 +118,22 @@ static const size_t MAX_PQ_INPUTS_PER_TX = 100;
 /** True for a TX_PQPKH scriptPubKey (a plain-YEC post-quantum address), the only PQ script the z_* paths spend. */
 bool IsPQKeyScript(const CScript& scriptPubKey);
 
+/** The bytes of a member of a shared signature group: outpoint 36, an empty scriptSig (1), sequence 4. */
+static const size_t PQ_SHARED_MEMBER_INPUT_SIZE = 41;
+
+/**
+ * Beta7 (shared-signatures.md SS-4): true when the wallet signs a transaction for the block at nHeight with one shared
+ * signature for the coins of each post-quantum address with two or more inputs: -pqsharesigs (default 1) and the
+ * feature usable at nHeight (IsPQFeatureUsable: PQREADY and the first-use height). Otherwise each coin is signed by itself.
+ */
+bool PQShareSigs(int nHeight);
+
+/**
+ * Which inputs, spending these scripts in this order, are members of a shared signature group when the wallet shares:
+ * every TX_PQPKH coin after the first of its script. Their scriptSigs are empty, so a fee shape leaves them unsigned.
+ */
+std::vector<bool> PQSharedMembers(const std::vector<CScript>& prevScripts);
+
 /**
  * The shape of the transaction a builder operation will produce, for the fee and the sigop check before
  * anything is proved: every transparent input signed with dummy signatures of the real size (the
@@ -126,6 +142,8 @@ bool IsPQKeyScript(const CScript& scriptPubKey);
  */
 CTransaction PQFeeShape(int nHeight, const std::vector<std::pair<CScript, CAmount>>& tIns,
                         const std::vector<CTxOut>& tOuts, size_t saplingSpends, size_t saplingOutputs);
+// Beta7 (SS-4): when PQShareSigs(nHeight), each further coin of a post-quantum address is an empty input in the shape,
+// as SignPQBuilderInputs then signs it (one full input per address, PQ_SHARED_MEMBER_INPUT_SIZE for the others).
 
 /**
  * The fee a transaction with a post-quantum input pays, the rule CWallet::CreateTransaction applies
@@ -143,6 +161,7 @@ CAmount PQBuilderFee(CAmount base, const CTransaction& tx);
  * dummy scriptSig), and pq::SIGOP_COST per OP_CHECKPQSIG in each previous output (GetPQSigOpCount).
  */
 unsigned int PolicySigOps(const CTransaction& shape, const std::vector<CScript>& prevScripts);
+// Beta7 (SS-4): a member of a shared signature group in `shape` (ComputePQShared) counts no PQ sigop.
 
 /**
  * Refuse a builder transaction with more than MAX_PQ_INPUTS_PER_TX post-quantum inputs (RPC_WALLET_ERROR, "This send
@@ -163,6 +182,9 @@ void EnsurePQShapeStandard(const CTransaction& shape, const std::vector<CScript>
  */
 void SignPQBuilderInputs(CMutableTransaction& mtx, const std::vector<PQBuilderInput>& ins,
                          const std::vector<CTxOut>& spentOutputs, int nHeight);
+// Beta7 (SS-4): when PQShareSigs(nHeight) the coins of each address with two or more of `ins` are signed first, with
+// one shared signature (SignPQSharedGroups), and the others one by one; the checks before and after also refuse a
+// send whose shared signature is no longer usable at the next block.
 
 /**
  * Beta2 (the Yellowback second check, review m2, audit L-ii): removes from `coins` every Yellowback outpoint
@@ -180,7 +202,10 @@ std::string DropYellowbackCoins(std::vector<COutput>& coins, bool strict);
  * z_mergetoaddress from a post-quantum address: spending it costs at least what it holds (outsiders can place such
  * outputs on a known address at the relay dust price, far below this).
  */
-CAmount PQInputMarginalFee(uint8_t scheme);
+CAmount PQInputMarginalFee(uint8_t scheme, bool further = false);
+// Beta7 (SS-4): `further` prices one more coin of an address that already has an input in a shared signature group
+// (PQ_SHARED_MEMBER_INPUT_SIZE bytes). A coin worth more than this but not the full price is spent only beside a
+// larger coin of its address, never alone.
 
 /** True when `spendable` holds a post-quantum (TX_PQPKH) coin: the transaction is committed by SendPQTransaction. */
 bool SpendsPQCoin(const SpendableInputs& spendable);

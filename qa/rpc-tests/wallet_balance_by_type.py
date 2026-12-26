@@ -56,8 +56,8 @@ from test_framework.util import (
 from test_framework.yellowback_util import activate_yed_late, mint_to_fresh_holder
 
 ACTIVATION = 210
-SLH, FN = 1, 2
-NAMES = {SLH: 'SLH-DSA-SHA2-128s', FN: 'FN-DSA-512'}
+SLH, FN, BONSAI = 1, 2, 3
+NAMES = {SLH: 'SLH-DSA-SHA2-128s', FN: 'FN-DSA-512', BONSAI: 'Bonsai'}
 PASSPHRASE = 'balance-by-type'
 FOREIGN_TADDR = 'From address does not belong to this node, transparent or post-quantum key or watch-only script not found.'
 FOREIGN_ZADDR = 'From address does not belong to this node, spending key or viewing key not found.'
@@ -110,6 +110,13 @@ class WalletBalanceByTypeTest(BitcoinTestFramework):
         self.nodes[1].generate(n)
         self.sync_all()
 
+    def schemes(self):
+        """The schemes of a balance split, in order: 1 and 2, and 3 (zero here) on ycash6, which has Bonsai
+        (beta7 BZ-3); ycash-dd has none (bonsai.md BZ-7)."""
+        major = self.nodes[0].getnetworkinfo()['version'] // 1000000
+        assert major in (4, 6), major
+        return [SLH, FN] + ([BONSAI] if major == 6 else [])
+
     # ---- the views ----------------------------------------------------------------------------------------------
 
     def view(self, locked_in=None):
@@ -124,7 +131,7 @@ class WalletBalanceByTypeTest(BitcoinTestFramework):
              'immature': D(w['immature_balance'])}
         assert_equal(v['balance'], v['balance_ecc'] + v['balance_pq'])
         assert_equal(v['unconfirmed'], v['unconfirmed_ecc'] + v['unconfirmed_pq'])
-        assert_equal([(s['pqscheme'], s['pqschemename']) for s in w['pq_by_scheme']], [(SLH, NAMES[SLH]), (FN, NAMES[FN])])
+        assert_equal([(s['pqscheme'], s['pqschemename']) for s in w['pq_by_scheme']], [(x, NAMES[x]) for x in self.schemes()])
         for s in w['pq_by_scheme']:
             v['balance_pq_%d' % s['pqscheme']] = D(s['balance_pq'])
             v['unconfirmed_pq_%d' % s['pqscheme']] = D(s['unconfirmed_balance_pq'])
@@ -139,7 +146,7 @@ class WalletBalanceByTypeTest(BitcoinTestFramework):
                 v[k + f] = D(t[f])
             assert_equal(v[k + 'transparent'], v[k + 'transparent_ecc'] + v[k + 'transparent_pq'])
             assert_equal(v[k + 'total'], v[k + 'transparent'] + v[k + 'private'])
-            assert_equal([(s['pqscheme'], s['pqschemename']) for s in t['pq_by_scheme']], [(SLH, NAMES[SLH]), (FN, NAMES[FN])])
+            assert_equal([(s['pqscheme'], s['pqschemename']) for s in t['pq_by_scheme']], [(x, NAMES[x]) for x in self.schemes()])
             for s in t['pq_by_scheme']:
                 v[k + 'pq_%d' % s['pqscheme']] = D(s['transparent_pq'])
             assert_equal(v[k + 'transparent_pq'], v[k + 'pq_1'] + v[k + 'pq_2'])
@@ -325,7 +332,8 @@ class WalletBalanceByTypeTest(BitcoinTestFramework):
                          (spent_confirmed[k + 'transparent'] + Decimal('1.5'), spent_confirmed[k + 'transparent_ecc'] + 1,
                           spent_confirmed[k + 'transparent_pq'] + Decimal('0.5')))
             assert_equal([(x['pqscheme'], D(x['transparent_pq'])) for x in t['pq_by_scheme']],
-                         [(SLH, spent_confirmed[k + 'pq_1']), (FN, spent_confirmed[k + 'pq_2'] + Decimal('0.5'))])
+                         [(SLH, spent_confirmed[k + 'pq_1']), (FN, spent_confirmed[k + 'pq_2'] + Decimal('0.5'))] +
+                         [(BONSAI, spent_confirmed[k + 'pq_3'])] * (BONSAI in self.schemes()))
         assert_equal((D(n0.z_getbalance(w_e)), D(n0.z_getbalance(w_fn))), (1, Decimal('0.5')))
         w = {r['address']: r for r in n0.listreceivedbyaddress(0, True, True)}
         assert_equal((w[w_fn]['involvesWatchonly'], w[w_fn]['pqscheme'], w[w_fn]['pqschemename']), (True, FN, NAMES[FN]))

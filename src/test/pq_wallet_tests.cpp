@@ -19,6 +19,7 @@
 #include "policy/policy.h"
 #include "pqkey.h"
 #include "script/interpreter.h"
+#include "script/pqshared.h"
 #include "script/ismine.h"
 #include "script/sign.h"
 #include "script/standard.h"
@@ -27,12 +28,14 @@
 #include "util/strencodings.h"
 #include "util/time.h"
 #include "vault/template.h"
+#include "wallet/asyncrpcoperation_common.h"
 #include "wallet/crypter.h"
 #include "wallet/db.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
 #include "zcash/address/mnemonic.h"
 #include "zcash/address/zip32.h"
+#include "zip317.h"
 
 #include <boost/test/unit_test.hpp>
 
@@ -491,6 +494,67 @@ BOOST_AUTO_TEST_CASE(pq_zip317_low_fee_penalty)
         BOOST_CHECK_EQUAL(low.second, low.first + LOW_FEE_PENALTY);
         BOOST_CHECK_EQUAL(paid.second, paid.first);
     }
+}
+
+// Beta7 (shared-signatures.md SS-4): the wallet's pricing of shared signature groups.
+BOOST_AUTO_TEST_CASE(pq_shared_members_and_prices)
+{
+    CPQKey a, b;
+    BOOST_REQUIRE(a.Set(pq::SCHEME_FN_DSA_512, CPQKey::Secret(pq::SeedSize(pq::SCHEME_FN_DSA_512), 1), 0));
+    BOOST_REQUIRE(b.Set(pq::SCHEME_SLH_DSA_SHA2_128S, CPQKey::Secret(pq::SeedSize(pq::SCHEME_SLH_DSA_SHA2_128S), 2), 0));
+    const CScript sa = GetScriptForDestination(CTxDestination(a.GetID())), sb = GetScriptForDestination(CTxDestination(b.GetID()));
+    const CScript p2pkh = GetScriptForDestination(CKeyID());
+    BOOST_CHECK(PQSharedMembers({}).empty());
+    BOOST_CHECK(PQSharedMembers({sa, sb, sa, p2pkh, p2pkh, sa, sb}) ==
+                (std::vector<bool>{false, false, true, false, false, true, true}));
+
+    // A further coin is priced at 41 bytes: one ZIP-317 action at most, far below a full input.
+    for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
+        const CAmount further = PQInputMarginalFee(scheme, true);
+        BOOST_CHECK_EQUAL(further, std::max(PlainPQFeeRate().GetFee(PQ_SHARED_MEMBER_INPUT_SIZE), MARGINAL_FEE));
+        BOOST_CHECK_LT(further, PQInputMarginalFee(scheme));
+        BOOST_CHECK_EQUAL(PQInputMarginalFee(scheme), PQInputMarginalFee(scheme, false));
+    }
+
+    // PolicySigOps: a member counts no sigop; the same coins signed one by one count 20 each.
+    CMutableTransaction m;
+    m.fOverwintered = true;
+    m.nVersion = SAPLING_TX_VERSION;
+    m.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+    m.vout.push_back(CTxOut(1000, p2pkh));
+    const CScript fullA = PQScriptSig(valtype(pq::SigSize(pq::SCHEME_FN_DSA_512) + 1, 0), valtype(pq::PubKeySize(pq::SCHEME_FN_DSA_512), 0));
+    const std::vector<CScript> prev = {sa, sa, sa, p2pkh};
+    for (size_t i = 0; i < prev.size(); i++) m.vin.push_back(CTxIn(COutPoint(uint256S("05"), i), fullA));
+    m.vin[3].scriptSig = CScript() << OP_1;
+    BOOST_CHECK_EQUAL(PolicySigOps(CTransaction(m), prev), 3 * pq::SIGOP_COST + 1);
+    m.vin[1].scriptSig.clear();
+    m.vin[2].scriptSig.clear();
+    BOOST_CHECK_EQUAL(PolicySigOps(CTransaction(m), prev), pq::SIGOP_COST + 1);
+    // A malformed group (an empty first input) has no members: nothing is discounted.
+    std::swap(m.vin[0].scriptSig, m.vin[1].scriptSig);
+    BOOST_CHECK_EQUAL(PolicySigOps(CTransaction(m), prev), 3 * pq::SIGOP_COST + 1);
+}
+
+BOOST_AUTO_TEST_CASE(pq_share_sigs_switch)
+{
+    const int NEVER = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    // Mainnet: PQREADY has no height, so the wallet never shares.
+    BOOST_CHECK(!PQShareSigs(1));
+    BOOST_CHECK(!PQShareSigs(10000000));
+    SelectParams(CBaseChainParams::REGTEST);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
+    BOOST_CHECK(!PQShareSigs(9));
+    BOOST_CHECK(PQShareSigs(10));
+    UpdateRegtestPQFeatures(NEVER, 20, 0);          // -pqfeaturesuseheight=20
+    BOOST_CHECK(!PQShareSigs(19));
+    BOOST_CHECK(PQShareSigs(20));
+    mapArgs["-pqsharesigs"] = "0";
+    BOOST_CHECK(!PQShareSigs(20));
+    mapArgs.erase("-pqsharesigs");
+    BOOST_CHECK(PQShareSigs(20));
+    UpdateRegtestPQFeatures(NEVER, 0, 0);
+    UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, NEVER);
+    SelectParams(CBaseChainParams::MAIN);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

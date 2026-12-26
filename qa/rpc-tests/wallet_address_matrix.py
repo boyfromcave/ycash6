@@ -194,6 +194,14 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
                 return True
         return False
 
+    @staticmethod
+    def pq_inputs(node, n, full):
+        """The input bytes of n coins of one post-quantum address at `full` bytes each. Beta7 SS-4: where node shares
+        signatures at the next block (pqfeatures.sharedsignatures), they take one signature, one full input and n - 1
+        further coins of 41 bytes; ycash-dd has no shared signatures."""
+        entry = node.getblockchaininfo().get('pqfeatures', {}).get('sharedsignatures')
+        return full + (n - 1) * 41 if entry and entry['nextblock'] else n * full
+
     def check_sent(self, node, txid, src, expected=None):
         """Mempool of a second node, the fee (a fixed number for a PQ shape; the line's default otherwise), D-4 change."""
         sync_mempools(self.nodes[:3])
@@ -355,7 +363,8 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
         if Z_MERGE_NOTE_DEPTH > 1:
             self.mine(Z_MERGE_NOTE_DEPTH - 1)      # 6.x merges a note only at nAnchorConfirmations deep
         # six outputs at each address (four cells + two mixed sends): the fees of six inputs of each kind
-        merge_fee = {ECC: None, SAP: None, FN: 500 * -(-6 * 1620 // 150), SLH: 500 * -(-6 * 7981 // 150)}
+        merge_fee = {ECC: None, SAP: None, FN: 500 * -(-self.pq_inputs(n1, 6, 1620) // 150),
+                     SLH: 500 * -(-self.pq_inputs(n1, 6, 7981) // 150)}
         total_back = Decimal(0)
         for d in KINDS:
             r = z_mergetoaddress_call(n1, [dst[d]] if d != SAP else ['ANY_SAPLING'], back)
@@ -373,7 +382,7 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
         r = z_mergetoaddress_call(n0, [src[FN]], merged_pq)
         assert_equal(r['mergingUTXOs'], 5)                # one unspent original and four D-4 change outputs
         txid = wait_and_assert_operationid_status(n0, r['opid'])
-        fee = self.check_sent(n0, txid, None, 500 * -(-5 * 1620 // 150))
+        fee = self.check_sent(n0, txid, None, 500 * -(-self.pq_inputs(n0, 5, 1620) // 150))
         assert_equal(coins(fee), Decimal(r['mergingTransparentValue']) - n0.getrawtransaction(txid, 1)['vout'][0]['value'])
         self.mine(1)
         assert_equal(self.unspent(n0, src[FN]), 0)
@@ -381,7 +390,7 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
         r = z_mergetoaddress_call(n0, [src[SLH], src[ECC]], src[SAP])
         assert_equal(r['mergingUTXOs'], 6)                # five SLH-DSA change outputs and one ECC coin
         txid = wait_and_assert_operationid_status(n0, r['opid'])
-        self.check_sent(n0, txid, None, 500 * (-(-(5 * 7981 + 148) // 150) + LONE_SAPLING_OUTPUT_ACTIONS))
+        self.check_sent(n0, txid, None, 500 * (-(-(self.pq_inputs(n0, 5, 7981) + 148) // 150) + LONE_SAPLING_OUTPUT_ACTIONS))
         self.mine(1)
         assert_equal(self.unspent(n0, src[SLH]), 0)
         merged_fn = n0.getnewaddress('', 'pq')

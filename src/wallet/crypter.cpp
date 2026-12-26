@@ -7,12 +7,16 @@
 #include "crypter.h"
 
 #include "crypto/aes.h"
+#include "crypto/pq/bonsai.h"
+#include "crypto/pq/scheme.h"
+#include "crypto/pq/sign.h"
 #include "crypto/sha512.h"
 #include "hash.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "streams.h"
 #include "util/system.h"
+#include "wallet/pqbonsai.h"
 
 #include <string>
 #include <vector>
@@ -206,6 +210,62 @@ static bool DecryptPQKey(const CKeyingMaterial& vMasterKey, const CPQKeyID& id, 
     return true;
 }
 
+// ---- pqkey2 / cpqkey2 keys (beta7 00-integration.md §2.6) ----
+
+bool IsKnownPQKey2(uint8_t scheme, const CPQKey2Meta& meta)
+{
+    if (meta.role == PQKEY2_ROLE_COSIGNER)
+        return scheme == pq::SCHEME_FN_DSA_512 && meta.mode == PQKEY2_MODE_REGULAR;
+    if (meta.role == PQKEY2_ROLE_OWN)
+        return scheme == pq::SCHEME_BONSAI && (meta.mode == PQKEY2_MODE_REGULAR || meta.mode == PQKEY2_MODE_CUSTODY);
+    return false;
+}
+
+bool CheckPQKey2Seed(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed)
+{
+    if (!IsKnownPQKey2(id.scheme, meta) || meta.pk.size() != pq::PubKeySize(id.scheme) ||
+        pq::KeyHash(id.scheme, meta.pk) != id.hash)
+        return false;
+    if (id.scheme == pq::SCHEME_BONSAI) {
+        std::vector<unsigned char> pk;
+        std::vector<unsigned char> s(seed.begin(), seed.end());
+        const bool ok = pq::BonsaiKeyGen(s, (pq::BonsaiMode)meta.mode, pk) && pk == meta.pk;
+        memory_cleanse(s.data(), s.size());
+        return ok;
+    }
+    CPQKey key;
+    return key.Set(id.scheme, seed, meta.index) && key.GetID() == id && key.PubKey() == meta.pk;
+}
+
+bool MakePQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, CPQKey& keyOut)
+{
+    if (!IsKnownPQKey2(id.scheme, meta))
+        return false;
+    CPQKey key;
+    if (id.scheme == pq::SCHEME_BONSAI) {
+        if (!SetPQBonsaiKey(key, meta.mode, seed, meta.index))
+            return false;
+    } else if (!key.Set(id.scheme, seed, meta.index)) {
+        return false;
+    }
+    if (key.GetID() != id || key.PubKey() != meta.pk)
+        return false;
+    keyOut = key;
+    return true;
+}
+
+static bool DecryptPQKey2Seed(const CKeyingMaterial& vMasterKey, const CPQKeyID& id, const std::vector<unsigned char>& crypted, CPQKey::Secret& seedOut)
+{
+    CKeyingMaterial vchSecret;
+    if (!DecryptSecret(vMasterKey, crypted, id.hash, vchSecret))
+        return false;
+    const size_t want = id.scheme == pq::SCHEME_BONSAI ? pq::BONSAI_SEED_SIZE : pq::SeedSize(id.scheme);
+    if (want == 0 || vchSecret.size() != want)
+        return false;
+    seedOut.assign(vchSecret.begin(), vchSecret.end());
+    return true;
+}
+
 static bool DecryptSproutSpendingKey(const CKeyingMaterial& vMasterKey,
                                const std::vector<unsigned char>& vchCryptedSecret,
                                const libzcash::SproutPaymentAddress& address,
@@ -320,6 +380,20 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn)
                 break;
             }
             decryptedPQKeys[mi.first] = key;
+            keyPass = true;
+            if (fDecryptionThoroughlyChecked)
+                break;
+        }
+        for (const auto& mi : mapPQKey2)
+        {
+            if (!mi.second.fCrypted)
+                continue;
+            CPQKey::Secret seed;
+            if (!DecryptPQKey2Seed(vMasterKeyIn, mi.first, mi.second.cryptedSeed, seed))
+            {
+                keyFail = true;
+                break;
+            }
             keyPass = true;
             if (fDecryptionThoroughlyChecked)
                 break;
@@ -657,6 +731,30 @@ bool CCryptoKeyStore::AddCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& c
 bool CCryptoKeyStore::GetPQKey(const CPQKeyID& id, CPQKey& keyOut) const
 {
     LOCK(cs_KeyStore);
+    auto k2 = mapPQKey2.find(id);
+    if (k2 != mapPQKey2.end()) {
+        PQKeyMap::const_iterator ci = mapDecryptedPQKeys.find(id);
+        if (ci != mapDecryptedPQKeys.end()) {
+            keyOut = ci->second;
+            return true;
+        }
+        CPQKey::Secret seed;
+        if (k2->second.fCrypted) {
+            if (vMasterKey.empty() || !DecryptPQKey2Seed(vMasterKey, id, k2->second.cryptedSeed, seed))
+                return false;
+        } else {
+            seed = k2->second.seed;
+        }
+        ++nPQKeyDecrypts;
+        CPQKey key;
+        if (!MakePQKey2(id, k2->second.meta, seed, key))
+            return false;
+        // Cached only while the store can be locked again (Lock() clears the cache); a plain store rebuilds each time.
+        if (fUseCrypto)
+            mapDecryptedPQKeys[id] = key;
+        keyOut = key;
+        return true;
+    }
     if (!fUseCrypto)
         return CBasicKeyStore::GetPQKey(id, keyOut);
 
@@ -696,6 +794,116 @@ bool CCryptoKeyStore::GetPQKeyInfo(const CPQKeyID& id, std::vector<unsigned char
     pkOut = mi->second.pk;
     indexOut = mi->second.index;
     return true;
+}
+
+bool CCryptoKeyStore::AddPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed)
+{
+    LOCK(cs_KeyStore);
+    if (!CheckPQKey2Seed(id, meta, seed))
+        return false;
+    if (!fUseCrypto)
+        return LoadPlainPQKey2(id, meta, seed);
+    if (IsLocked())
+        return false;
+    std::vector<unsigned char> crypted;
+    CKeyingMaterial vchSecret(seed.begin(), seed.end());
+    if (!EncryptSecret(vMasterKey, vchSecret, id.hash, crypted))
+        return false;
+    return AddCryptedPQKey2(id, meta, crypted);
+}
+
+bool CCryptoKeyStore::AddCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed)
+{
+    return LoadCryptedPQKey2(id, meta, cryptedSeed);
+}
+
+bool CCryptoKeyStore::LoadPlainPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed)
+{
+    LOCK(cs_KeyStore);
+    if (!IsKnownPQKey2(id.scheme, meta))
+        return false;
+    PQKey2Entry& e = mapPQKey2[id];
+    e.meta = meta;
+    e.fCrypted = false;
+    e.seed = seed;
+    e.cryptedSeed.clear();
+    mapDecryptedPQKeys.erase(id);
+    return true;
+}
+
+bool CCryptoKeyStore::LoadCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed)
+{
+    LOCK(cs_KeyStore);
+    if (!IsKnownPQKey2(id.scheme, meta) || !SetCrypted())
+        return false;
+    PQKey2Entry& e = mapPQKey2[id];
+    e.meta = meta;
+    e.fCrypted = true;
+    e.seed.clear();   // secure allocator: wiped
+    e.cryptedSeed = cryptedSeed;
+    mapDecryptedPQKeys.erase(id);
+    return true;
+}
+
+bool CCryptoKeyStore::GetPQKey2Meta(const CPQKeyID& id, CPQKey2Meta& metaOut) const
+{
+    LOCK(cs_KeyStore);
+    auto it = mapPQKey2.find(id);
+    if (it == mapPQKey2.end())
+        return false;
+    metaOut = it->second.meta;
+    return true;
+}
+
+bool CCryptoKeyStore::GetPQKey2Seed(const CPQKeyID& id, CPQKey::Secret& seedOut) const
+{
+    LOCK(cs_KeyStore);
+    auto it = mapPQKey2.find(id);
+    if (it == mapPQKey2.end())
+        return false;
+    if (!it->second.fCrypted) {
+        seedOut = it->second.seed;
+        return true;
+    }
+    return !vMasterKey.empty() && DecryptPQKey2Seed(vMasterKey, id, it->second.cryptedSeed, seedOut);
+}
+
+std::set<CPQKeyID> CCryptoKeyStore::GetPQKey2s(std::optional<uint8_t> role) const
+{
+    LOCK(cs_KeyStore);
+    std::set<CPQKeyID> ids;
+    for (const auto& e : mapPQKey2)
+        if (!role.has_value() || e.second.meta.role == role.value())
+            ids.insert(e.first);
+    return ids;
+}
+
+std::set<CPQKeyID> CCryptoKeyStore::PlainPQKey2sInCryptedStore() const
+{
+    LOCK(cs_KeyStore);
+    std::set<CPQKeyID> ids;
+    if (!fUseCrypto)
+        return ids;
+    for (const auto& e : mapPQKey2)
+        if (!e.second.fCrypted)
+            ids.insert(e.first);
+    return ids;
+}
+
+bool CCryptoKeyStore::EncryptPlainPQKey2s()
+{
+    LOCK(cs_KeyStore);
+    if (!fUseCrypto || vMasterKey.empty())
+        return false;
+    bool ok = true;
+    for (const CPQKeyID& id : PlainPQKey2sInCryptedStore()) {
+        const PQKey2Entry e = mapPQKey2[id];   // a copy: AddCryptedPQKey2 replaces the entry
+        std::vector<unsigned char> crypted;
+        CKeyingMaterial vchSecret(e.seed.begin(), e.seed.end());
+        if (!EncryptSecret(vMasterKey, vchSecret, id.hash, crypted) || !AddCryptedPQKey2(id, e.meta, crypted))
+            ok = false;
+    }
+    return ok;
 }
 
 //
@@ -894,6 +1102,20 @@ bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
             }
         }
         mapPQKeys.clear();
+        // The pqkey2 keys (00-integration.md §2.6), each through AddCryptedPQKey2 (CWallet writes "cpqkey2").
+        for (const auto& k2 : std::map<CPQKeyID, PQKey2Entry>(mapPQKey2))
+        {
+            if (k2.second.fCrypted)
+                continue;
+            std::vector<unsigned char> crypted;
+            CKeyingMaterial vchSecret(k2.second.seed.begin(), k2.second.seed.end());
+            if (!EncryptSecret(vMasterKeyIn, vchSecret, k2.first.hash, crypted)) {
+                return false;
+            }
+            if (!AddCryptedPQKey2(k2.first, k2.second.meta, crypted)) {
+                return false;
+            }
+        }
         for (SproutSpendingKeyMap::value_type& mSproutSpendingKey : mapSproutSpendingKeys)
         {
             const libzcash::SproutSpendingKey &sk = mSproutSpendingKey.second;

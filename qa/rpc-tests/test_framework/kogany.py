@@ -399,6 +399,12 @@ _FALCON_FLAGS = {
     '-pqfalcon': lambda v: 0 if _bool01(v) else None,
 }
 
+# The Bonsai and first-use heights (ConfiguredActivationHeights pq_bonsai_height, pq_features_use_height; testnet.rs)
+_PQ_HEIGHT_FLAGS = {
+    '-pqbonsaiheight': 'pq_bonsai_height',
+    '-pqfeaturesuseheight': 'pq_features_use_height',
+}
+
 # Chunks live unless KOGANY_LIVE names them with a '!' (W5-f: the module registration landed, so a
 # follower takes the YED attestor set and the [yellowback] parameters).
 DEFAULT_LIVE = frozenset({'W1-Y1', 'W2-b', 'W5-f'})
@@ -483,6 +489,9 @@ def koganyd_config(args, slot, peer_p2p_ports, datadir, live=None, log_filter=No
             if value is not None:
                 heights[FALCON_KEY] = value
             continue
+        if name in _PQ_HEIGHT_FLAGS:
+            heights[_PQ_HEIGHT_FLAGS[name]] = int(value)
+            continue
         if name in _LIVE_FLAGS:
             path, conv = _LIVE_FLAGS[name]
             _set(cfg, path, conv(value))
@@ -511,7 +520,7 @@ def koganyd_config(args, slot, peer_p2p_ports, datadir, live=None, log_filter=No
     # refuses a map out of order; ycashd's regtest puts every Ycash upgrade at 1, which is the
     # same chain either way (Canopy rules from 1).  Order the keys as ConfiguredActivationHeights.
     order = ['Overwinter', 'Sapling', 'Ycash', 'Blossom', 'Heartwood', 'Canopy', 'PQReady', 'Vault', 'NU5', 'NU6',
-             'NU6.1', 'NU6.2', FALCON_KEY]
+             'NU6.1', 'NU6.2', FALCON_KEY] + list(_PQ_HEIGHT_FLAGS.values())
     ordered = {k: heights[k] for k in order if k in heights}
 
     root = os.path.abspath(datadir)
