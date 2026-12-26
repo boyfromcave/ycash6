@@ -79,12 +79,25 @@ public:
     //! stored is never given back. error: "pqbonsai-signature-limit", "pqbonsai-signer-fault", or empty.
     bool Sign(const uint256& hash, std::vector<unsigned char>& sigOut, std::string& error) const;
     bool Sign(const uint256& hash, std::vector<unsigned char>& sigOut) const;
+    //! A shared signature: the one signature of a group of inputs, over the group's shared digest (the leader's,
+    //! script/pqsharedsign.h). Only for a scheme that PQKeyMaySignShared admits. A Bonsai key never makes one: refused
+    //! with "pqbonsai-no-shared-signature" before its counter is asked, so nothing is counted or signed.
+    bool SignShared(const uint256& sharedDigest, std::vector<unsigned char>& sigOut, std::string& error) const;
 
     friend bool operator==(const CPQKey& a, const CPQKey& b)
     {
         return a.scheme == b.scheme && a.mode == b.mode && a.seed == b.seed && a.pk == b.pk;
     }
 };
+
+/**
+ * Whether a key of this scheme may take part in a shared signature (a group of inputs of one address signed once,
+ * "ALL|PQSHARED"): SLH-DSA and Falcon, never Bonsai. A Bonsai key signs each of its inputs on its own, so each of its
+ * signatures is one count of its counter and one scriptSig on the chain (doc/pq-bonsai.md). Signers that build groups
+ * (SignPQSharedGroups, the wallet's sends) leave its inputs out of every group and sign them one by one. Wallet rule,
+ * not consensus: the script rule still accepts a valid group of any plain scheme.
+ */
+bool PQKeyMaySignShared(uint8_t scheme);
 
 /**
  * What CPQKey::Sign asks before every Bonsai signature (wallet/pqbonsai.h, CPQBonsaiCounters).

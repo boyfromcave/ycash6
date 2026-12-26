@@ -128,6 +128,22 @@ bool CPQKey::Sign(const uint256& hash, std::vector<unsigned char>& sigOut) const
     return Sign(hash, sigOut, error);
 }
 
+bool PQKeyMaySignShared(uint8_t scheme)
+{
+    return scheme == pq::SCHEME_SLH_DSA_SHA2_128S || scheme == pq::SCHEME_FN_DSA_512;
+}
+
+bool CPQKey::SignShared(const uint256& sharedDigest, std::vector<unsigned char>& sigOut, std::string& error) const
+{
+    error.clear();
+    if (!IsValid()) return false;
+    if (!PQKeyMaySignShared(scheme)) {
+        error = scheme == pq::SCHEME_BONSAI ? "pqbonsai-no-shared-signature" : "no shared signature for this scheme";
+        return false;
+    }
+    return Sign(sharedDigest, sigOut, error);
+}
+
 namespace {
 const char HEX_DIGITS[] = "0123456789abcdef";
 
