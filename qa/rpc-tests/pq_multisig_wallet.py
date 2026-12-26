@@ -41,7 +41,7 @@ from decimal import Decimal
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    PQREADY_BRANCH_ID, assert_equal, connect_nodes_bi, initialize_datadir, nuparams, start_node, stop_node,
+    PQREADY_BRANCH_ID, assert_equal, bitcoind_processes, connect_nodes_bi, initialize_datadir, nuparams, start_node, stop_node,
     sync_blocks, sync_mempools, wait_and_assert_operationid_status, z_mergetoaddress_call, z_sendmany_wait,
 )
 
@@ -79,7 +79,7 @@ class PQMultisigWalletTest(BitcoinTestFramework):
 
     def node_args(self, i, extra=None, beta6=False):
         a = [nuparams(PQREADY_BRANCH_ID, PQ_H), '-pqfalconheight=%d' % FALCON_H, '-pqfeaturesuseheight=%d' % H_U,
-             '-experimentalfeatures', '-developerencryptwallet']
+             '-experimentalfeatures', '-developerencryptwallet', '-exportdir=' + os.path.join(self.options.tmpdir, 'node%d' % i)]
         if not beta6:
             a.append('-pqmultisigforms')
         return a + list(extra or [])
@@ -102,10 +102,8 @@ class PQMultisigWalletTest(BitcoinTestFramework):
         self.is_network_split = False
 
     def restart(self, i, extra=None, wipe=False, binary=None, beta6=False):
-        try:
+        if i in bitcoind_processes:
             stop_node(self.nodes[i], i)
-        except Exception:
-            pass
         if wipe:
             d = os.path.join(self.options.tmpdir, 'node%d' % i, 'regtest')
             for name in ('wallet.dat', 'database', 'db.log'):
@@ -181,7 +179,8 @@ class PQMultisigWalletTest(BitcoinTestFramework):
         assert_equal(g, {k: k0[k] for k in ('address', 'scheme', 'pubkey', 'keyhash')})
         ordinary = n[3].getnewaddress('', 'pq')
         assert_equal(n[3].pqmultisig_getkey(ordinary)['address'], ordinary)   # any Falcon key of the wallet
-        assert_raises_rpc('pqmultisig-no-key', n[4].pqmultisig_getkey, k0['address'])
+        assert_equal(n[4].pqmultisig_getkey(k0['address'])['pubkey'], k0['pubkey'])   # the twin holds it in its look-ahead
+        assert_raises_rpc('pqmultisig-no-key', n[0].pqmultisig_getkey, k0['address'])
         assert_raises_rpc('pqmultisig-key-scheme', n[3].pqmultisig_getkey, n[3].getnewaddress('', 'pqslh'))
         assert_raises_rpc('pqmultisig-key-invalid', n[3].pqmultisig_getkey, n[3].getnewaddress())
         print('    REJECTED getkey of a key the wallet does not hold, of SLH-DSA, of a P2PKH address')
@@ -309,7 +308,7 @@ class PQMultisigWalletTest(BitcoinTestFramework):
         txid = z_sendmany_wait(n[1], key, [{'address': n[1].getnewaddress(), 'amount': Decimal('0.4')}])
         self.mine(1)
         assert n[1].gettransaction(txid)['confirmations'] >= 1
-        assert_equal(n[1].z_getbalance(key), 0)
+        assert n[1].z_getbalance(key) < Decimal('0.1')   # the 0.5 coin is spent; its change came back to the key
         print('    and spent: %s' % txid)
         # The paid key counts as handed out: the next co-signer key is index 1 (it was 0 already).
         assert_equal(n[1].pqmultisig_newkey()['index'], 1)
@@ -354,6 +353,8 @@ class PQMultisigWalletTest(BitcoinTestFramework):
         print('    with the record: balance %s, the seat found, the next co-signer key is index 1' % e['balance'])
         # A locked wallet imports the record without the search.
         n5.encryptwallet('pass')
+        bitcoind_processes[5].wait()          # encryptwallet stops the node
+        del bitcoind_processes[5]
         n5 = self.restart(5)
         lst = n5.pqmultisig_list()
         assert_equal(lst[0]['balance'], self.ms_total)

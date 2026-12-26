@@ -9,7 +9,7 @@ Building and co-signing Falcon multisig payments (beta7 MS-6b; workspace docs/pl
 
 Every node runs with the regtest test option -pqmultisigforms (the switch the release flips is not flipped here).
 
-    PQREADY 5, Falcon 10, first use H_U 120, Vault 260 (a branch change for the signatures)
+    PQREADY 5, Falcon 10, first use H_U 140, Vault 280 (a branch change for the signatures)
 
 - three wallets share a 2-of-3: each pair of wallets spends (newtx, decode, sign, combine, finalize, send, mined);
   change is the last output, to the same address; newtx locks its coins until the spend
@@ -34,11 +34,11 @@ from decimal import Decimal
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
-    PQREADY_BRANCH_ID, VAULT_BRANCH_ID, assert_equal, connect_nodes_bi, nuparams, start_node, stop_node,
+    PQREADY_BRANCH_ID, VAULT_BRANCH_ID, assert_equal, bitcoind_processes, connect_nodes_bi, nuparams, start_node, stop_node,
     sync_blocks, sync_mempools,
 )
 
-PQ_H, FALCON_H, H_U, VAULT_H = 5, 10, 120, 260
+PQ_H, FALCON_H, H_U, VAULT_H = 5, 10, 140, 280
 COIN = Decimal('1')
 
 
@@ -123,9 +123,9 @@ class PQMultisigSignTest(BitcoinTestFramework):
     def run_test(self):
         n = self.nodes
         print('chain: PQREADY %d, Falcon %d, H_U %d, Vault %d' % (PQ_H, FALCON_H, H_U, VAULT_H))
-        self.mine(105)
+        self.mine(125)
         for i in (1, 2, 3):
-            n[0].sendtoaddress(n[i].getnewaddress(), 30)
+            n[0].sendtoaddress(n[i].getnewaddress(), 10)
         self.mine(1)
         keys = [n[i].pqmultisig_newkey() for i in range(3)]
         made = n[0].pqmultisig_create(2, [k['address'] for k in keys])
@@ -159,7 +159,7 @@ class PQMultisigSignTest(BitcoinTestFramework):
         before = n[maker].pqmultisig_list()[0]['balance']
         r = n[maker].pqmultisig_newtx(self.addr, [{'address': payee, 'amount': Decimal('0.3')}])
         assert_equal((r['need'], r['have'], len(r['inputs'])), (2, 0, 1))
-        assert_equal(r['expiryheight'], n[0].getblockcount() + 1 + 1152)
+        assert_equal(r['expiryheight'], min(n[0].getblockcount() + 1 + 1152, VAULT_H - 1))   # below the next upgrade
         op = (r['inputs'][0]['txid'], r['inputs'][0]['vout'])
         assert op in self.locked(n[maker])
         for i in range(3):
@@ -213,7 +213,7 @@ class PQMultisigSignTest(BitcoinTestFramework):
         payee = n[3].getnewaddress('', 'pq')
         r = n[0].pqmultisig_newtx(self.addr, [{'address': payee, 'amount': Decimal('0.2')}])
         c = Container(r['container'])
-        false = Container(r['container']).set_amount(0, int(r['inputs'][0]['amount'] * 100000000) - 50000000).text()
+        false = Container(r['container']).set_amount(0, int(r['inputs'][0]['amount'] * 100000000) + 50000000).text()
         assert_raises_rpc('pqmultisig-amount-mismatch', n[1].pqmultisig_decode, false)
         assert_raises_rpc('pqmultisig-amount-mismatch', n[1].pqmultisig_sign, false)
         print('    REJECTED a false amount: decode and sign (pqmultisig-amount-mismatch)')
@@ -253,10 +253,13 @@ class PQMultisigSignTest(BitcoinTestFramework):
         self.mine(1)
         assert_equal(n[3].getreceivedbyaddress(payee), Decimal('0.5'))
         print('    5-of-16 with one input and two outputs: %d bytes, mined' % f['size'])
-        for _ in range(41):
+        for i in range(41):
             n[2].sendtoaddress(addr, Decimal('0.01'))
+            if i % 10 == 9:
+                self.mine(1)       # short chains of unconfirmed spends: each batch relays and confirms
         self.mine(1)
-        assert_raises_rpc('pqmultisig-too-many-inputs', n[0].pqmultisig_newtx, addr, [{'address': payee, 'amount': Decimal('0.9')}])
+        # the change of the spend above (about 0.5) and 41 coins of 0.01: 40 cannot pay 0.885 and its fee, 42 could
+        assert_raises_rpc('pqmultisig-too-many-inputs', n[0].pqmultisig_newtx, addr, [{'address': payee, 'amount': Decimal('0.885')}])
         coins = [{'txid': u['txid'], 'vout': u['vout']} for u in n[0].listunspent(1, 9999999, [addr])]
         assert len(coins) >= 41, len(coins)
         assert_raises_rpc('pqmultisig-too-many-inputs', n[0].pqmultisig_newtx, addr,
@@ -309,6 +312,7 @@ class PQMultisigSignTest(BitcoinTestFramework):
         n = self.nodes
         print('a locked wallet does not sign')
         n[2].encryptwallet('pass')
+        bitcoind_processes[2].wait()          # encryptwallet stops the node
         n[2] = start_node(2, self.options.tmpdir, self.node_args(2))
         connect_nodes_bi(self.nodes, 0, 2)
         sync_blocks(self.nodes)
