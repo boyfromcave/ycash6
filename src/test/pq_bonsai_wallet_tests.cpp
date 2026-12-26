@@ -536,9 +536,10 @@ BOOST_AUTO_TEST_CASE(new_address_only_where_bonsai_is_usable)
     BOOST_CHECK_EQUAL(PQBonsaiNewKeyRefusal(p, 39, Built).value_or(""), no);   // below H_U
     BOOST_CHECK(!PQBonsaiNewKeyRefusal(p, 40, Built));
     BOOST_CHECK(!PQBonsaiNewKeyRefusal(Schedule(20, 0), 20, Built));           // H_U 0: from the Bonsai height
-    // This build does not switch Bonsai on (bonsai.md BZ-3): refused at every height.
-    BOOST_CHECK_EQUAL(pq::BonsaiBuilt(), false);
-    BOOST_CHECK_EQUAL(PQBonsaiNewKeyRefusal(p, 1000).value_or(""), no);
+    // This build switches Bonsai on (bonsai.md BZ-3): the schedule alone decides.
+    BOOST_CHECK_EQUAL(pq::BonsaiBuilt(), true);
+    BOOST_CHECK_EQUAL(PQBonsaiNewKeyRefusal(p, 39).value_or(""), no);
+    BOOST_CHECK(!PQBonsaiNewKeyRefusal(p, 1000));
 }
 
 BOOST_AUTO_TEST_CASE(custody_only_by_option)
@@ -1084,39 +1085,6 @@ BOOST_AUTO_TEST_CASE(never_a_shared_signature)
     BOOST_CHECK(!done[0] && !done[1]);
     BOOST_CHECK(m.vin[0].scriptSig.empty() && m.vin[1].scriptSig.empty());
     BOOST_CHECK_EQUAL(counters->Get(key.GetID())->nUsed, before);
-}
-
-BOOST_AUTO_TEST_CASE(nothing_without_bonsai)
-{
-    // This build does not switch Bonsai on: without the test override every wallet path does nothing and writes nothing.
-    BOOST_REQUIRE(!pq::BonsaiBuilt());
-    BOOST_REQUIRE(!PQBonsaiWalletBuilt());
-    bitdb.MakeMock();
-    const std::string file = "pq_bonsai_wallet_off.dat";
-    {
-        auto w = OpenWallet(file);
-        LOCK(w->cs_wallet);
-        BOOST_REQUIRE(w->SetMnemonicSeed(SeedOf(6)));
-        CPQKeyID id;
-        std::string error;
-        BOOST_CHECK(!GetNewPQBonsaiKey(*w, PQKEY2_MODE_REGULAR, id, error));
-        BOOST_CHECK_EQUAL(error, "pqbonsai-not-active");
-        TopUpPQBonsaiKeys(*w);
-        BOOST_CHECK(w->GetPQKey2s().empty());
-        int64_t t = 0;
-        BOOST_CHECK(!ImportPQBonsai(*w, "pqbonsai=" + EncodePQBonsaiKeyText(RowKey("hd-0")), t));   // skipped, as by an older node
-        BOOST_CHECK(!ImportPQBonsai(*w, EncodePQBonsaiKeyText(RowKey("hd-0")), t));
-        BOOST_CHECK(w->GetPQKey2s().empty() && w->mapPQSigCount.empty());
-        std::ostringstream out;
-        BOOST_CHECK(!ExportPQBonsai(*w, out));
-        BOOST_CHECK(out.str().empty());
-        CPQKey key;
-        BOOST_CHECK(!SetPQBonsaiKey(key, PQKEY2_MODE_REGULAR, RowKey("hd-0").Seed(), 0));
-        BOOST_CHECK(!key.IsValid());
-        BOOST_CHECK(!PQBonsaiSignaturesOf(*w, RowKey("hd-0").GetID()));
-    }
-    BOOST_CHECK(!GetPQSignatureCounter());   // none installed
-    Cleanup(file);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
