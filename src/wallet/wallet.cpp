@@ -51,6 +51,8 @@
 #include "wallet/asyncrpcoperation_saplingconsolidation.h"
 #include "wallet/asyncrpcoperation_saplingmigration.h"
 #include "wallet/pqbonsai.h"
+#include "wallet/pqmultisig.h"
+#include "wallet/pqmultisigspend.h"
 
 #include <algorithm>
 #include <assert.h>
@@ -1249,6 +1251,9 @@ void CWallet::TopUpPQKeys(std::optional<uint8_t> only)
     // Scheme 3 keys are pqkey2 records of their own chain (00-integration.md §2.6), not this derivation.
     if (pq::BonsaiBuilt() && (!only.has_value() || only.value() == pq::SCHEME_BONSAI))
         TopUpPQBonsaiKeys(*this);
+    // Co-signer keys of Falcon multisig: pqkey2 records (role 1) of their own derivation (wallet/pqmultisig.h).
+    if (!only.has_value())
+        TopUpPQCosignerKeys(*this);
 }
 
 void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
@@ -1260,6 +1265,8 @@ void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
     if (GetPQKey2Meta(id, meta)) {
         if (meta.role == PQKEY2_ROLE_OWN && id.scheme == pq::SCHEME_BONSAI && pq::BonsaiBuilt())
             NotePQBonsaiKeyUsed(*this, id);
+        if (meta.role == PQKEY2_ROLE_COSIGNER)
+            NotePQCosignerKeyUsed(*this, id);   // moves the co-signer counter, never the receive counter
         return;
     }
     std::vector<unsigned char> pk;
@@ -2518,6 +2525,7 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
     const auto& consensus = Params().GetConsensus();
     if (added.has_value()) {
         ChainTipAdded(pindex, pblock, added.value(), true);
+        ReleasePQMultisigLocks(*this, pindex->nHeight);   // pqmultisig_newtx's coin locks (wallet/pqmultisigspend.h)
         // Review 3 (M-c LOW): a restore made during initial block download completes its scan only at a start after
         // the sync; once the node is out of it, say so where the user looks (getinfo errors, the GUI status bar).
         // Review 4 (LOW): IsInitialBlockDownload takes cs_main until it has latched to false, which wallet sync must not

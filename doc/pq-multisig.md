@@ -26,8 +26,7 @@ What multisig cannot hold in this release: YED, a vault owner, a coinbase payout
 | `pqmultisig_combine [container, …]` | no | Joins the signatures of several containers |
 | `pqmultisig_finalize container ( send )` | no | The signed transaction, and sends it if asked |
 
-`pqmultisig_create`, `_decode`, `_combine` and `_finalize` need no wallet. The calls that need one come with the wallet
-part of this release.
+`pqmultisig_create`, `_decode`, `_combine` and `_finalize` need no wallet.
 
 A container is a file in base64. One with many inputs can be large (up to 2 MiB), and a system may limit the length of one
 command-line argument. Pass a large container on standard input:
@@ -102,11 +101,19 @@ and spends them as a plain post-quantum balance. Use the `rqk…` address for pa
 
 ```
 alice$ ycash-cli pqmultisig_newtx "rqk3hu6h…" '[{"address": "rqf2tVDc…", "amount": 0.3}]'
-{ "container": "WVBNVAEC…", "fee": 0.0005, "inputs": 1, "change": 0.6995, "expiryheight": 1253, "need": 2, "have": 0 }
+{ "container": "WVBNVAEC…", "fee": 0.00017050, "inputs": [ { "txid": "257df4b3…", "vout": 0, "amount": 1.00000000 } ],
+  "change": 0.69982950, "expiryheight": 1253, "need": 2, "have": 0 }
 ```
 
 Change always goes back to the same `rqk…` address, as the last output. The transaction expires after 1,152 blocks (a day)
-unless `expirydelta` says otherwise; if a person never signs, the coins are free again then.
+unless `expirydelta` (4 to 34,560) says otherwise, and always before the next network upgrade, because the signatures bind
+to its branch ID. `newtx` locks the coins it takes in Alice's wallet, so that a second payment does not take them; the lock
+ends when the payment is spent, at the expiry height, with `lockunspent true`, or when the node stops. If a person never
+signs, the coins are free again then. One payment takes at most `min(100, 4000 / (20 k))` coins: 100 for a 2-of-3, 40 for
+any 5-of-n (`pqmultisig-too-many-inputs`); to pay more, first pay a part of the coins to the same `rqk…` address.
+
+The fee is the larger of the post-quantum fee rate times the size and the ZIP-317 fee, with the real `k` and `n`. Options:
+`{"fee", "minconf", "expirydelta", "subtractfee", "inputs"}`.
 
 ### 6. Each signer reads it, then signs
 
@@ -152,6 +159,35 @@ ignores invalid ones, and checks the scripts before it answers; without `true` i
 **Do not build on an unconfirmed multisig spend.** Any signer can sign again, and every new signature gives the
 transaction another txid until it is in a block.
 
+## Backup and restore
+
+A co-signer key comes from the wallet's seed, with a derivation of its own (`"Ycash PQ multisig key"`, index 0, 1, …): a wallet
+restored from its recovery phrase makes the same keys again. **The seed alone shows no multisig balance**: the address is a
+hash of all `n` keys and `k`, and a seed knows only its own key. Import the record, and the wallet finds its coins and its
+seat:
+
+```
+restored$ ycash-cli pqmultisig_import '{"type":"ycash-pqmultisig", …}' "savings" true 0
+{ "address": "rqk3hu6h…", "k": 2, "n": 3, "mykeys": [ "rqf4B9nK…" ], "searched": true, "found": 1 }
+```
+
+`keysearch` (the fifth argument, default 100, at most 10,000) is how many co-signer keys past those already handed out
+the wallet derives to find its seat. It needs an unlocked wallet; a locked one imports the policy, answers
+`"searched": false` with a warning, and you import the record again after `walletpassphrase`. Import every record
+**before** you make new co-signer keys on a restored wallet: otherwise `pqmultisig_newkey` hands out an old key again,
+which is safe for the coins but links the policies.
+
+`z_exportwallet` writes the policies and the co-signer keys, and `z_importwallet` reads them back:
+
+```
+pqmultisignext=1 # co-signer keys handed out
+pqmultisigkey=2:0:<seed hex> 2026-12-25T10:00:00Z # addr=rqf…
+pqmultisig=<policy hex> 0 label=savings # addr=rqk…
+```
+
+A version without Falcon multisig writes a `# WARNING:` line instead, saying what the file leaves out. 6.25.0-beta6 opens a
+wallet file with these records and keeps them, but cannot use them.
+
 ## Errors
 
 The error texts start with `pqmultisig-`; programs compare the part before `: `. The full list and the order in which each
@@ -168,4 +204,9 @@ call checks them are in section 4.3 of the specification. The ones a person meet
 | `pqmultisig-branch-changed` | a network upgrade came in between: make the payment again |
 | `pqmultisig-expired` | the transaction has expired: make the payment again |
 | `pqmultisig-incomplete` | fewer than `k` valid signatures |
+| `pqmultisig-amounts-unknown` | the node did not find every coin of the container: it does not sign |
+| `pqmultisig-no-key` | this wallet holds no key of the policy |
+| `pqmultisig-unknown-policy` | this wallet has no record of the address: `pqmultisig_import` it |
+| `pqmultisig-too-many-inputs` | a payment needs more coins than one spend may carry |
+| `pqmultisig-expirydelta-out-of-range` | `expirydelta` is 4 to 34,560 |
 | `pqmultisig-signature-invalid` | a container holds a signature that does not verify; the text names its key |

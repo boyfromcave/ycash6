@@ -54,9 +54,6 @@ const std::set<std::string> ROWS_NOT_REGISTERED_IN_THIS_BUILD = {
 #ifndef ENABLE_MINING
     "getgenerate", "setgenerate", "generate",
 #endif
-    // The Falcon multisig RPCs: a package that registers one takes its name off this list.
-    "pqmultisig_newkey", "pqmultisig_getkey", "pqmultisig_import", "pqmultisig_list",
-    "pqmultisig_newtx", "pqmultisig_sign",
 };
 
 // Sets yellowback::g_yellowbackLive for one scope and restores it on every
