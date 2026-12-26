@@ -120,6 +120,14 @@ class VaultLockFromTest(BitcoinTestFramework):
             p['from'] = source
         return p
 
+    @staticmethod
+    def shares(node, args=()):
+        """Whether `node` signs the coins of one post-quantum address with one shared signature in the next block
+        (beta7 SS-5): it has the rule, usable at the next block (getblockchaininfo.pqfeatures), and was not started
+        with -pqsharesigs=0. The same file runs on both C++ lines; a line without the rule answers False."""
+        entry = node.getblockchaininfo().get('pqfeatures', {}).get('sharedsignatures')
+        return bool(entry and entry['nextblock']) and '-pqsharesigs=0' not in args
+
     def prevout_scripts(self, tx):
         n0 = self.nodes[0]
         return [n0.getrawtransaction(i['txid'], 1)['vout'][i['vout']]['scriptPubKey']['hex'] for i in tx['vin']]
@@ -329,11 +337,29 @@ class VaultLockFromTest(BitcoinTestFramework):
         assert_equal(self.fee_of(tx_d), VAULT_RPC_FEE + 500)
         self.mine(1)
 
-        print('a PQ source whose coins would cross the input caps: refused, coins left free, a smaller lock works')
         many = n0.getnewaddress('', 'pqslh')
         for _ in range(10):
             n0.sendtoaddress(many, 1)
         self.mine(1)
+        restarted = False
+        if self.shares(n0):
+            print('beta7 SS-5: the ten coins of a PQ source share one signature; nine 41-byte inputs keep a 9.5 lock far '
+                  'below the caps, its fee covers the signed size')
+            r_all = n0.vault_lock(self.params(Decimal('9.5'), many))
+            tx_all, _ = self.check_transparent_lock(r_all, many, Decimal('9.5'), True)
+            assert_equal(len(tx_all['vin']), 10)
+            assert_equal([i['scriptSig']['hex'] == '' for i in tx_all['vin']], [False] + [True] * 9)
+            self.in_second_mempool(r_all['txid'])
+            self.mine(1)
+            for _ in range(10):
+                n0.sendtoaddress(many, 1)
+            self.mine(1)
+            print('  one signature per coin (-pqsharesigs=0) for the caps')
+            self.restart(0, ['-pqsharesigs=0'])
+            n0 = self.nodes[0]
+            restarted = True
+            assert not self.shares(n0, ['-pqsharesigs=0'])
+        print('a PQ source whose coins would cross the input caps: refused, coins left free, a smaller lock works')
         locked_before = n0.listlockunspent()
         assert_raises_rpc(-4, 'from: too-many-coins: covering 9.5001 at %s' % many, n0.vault_lock, self.params(Decimal('9.5'), many))
         assert_equal(n0.listlockunspent(), locked_before)
@@ -341,8 +367,12 @@ class VaultLockFromTest(BitcoinTestFramework):
         tx_many = n0.getrawtransaction(r_many['txid'], 1)
         assert_equal(len(tx_many['vin']), 3)
         assert self.fee_of(tx_many) >= max(VAULT_RPC_FEE, conventional_fee(tx_many))
+        assert_equal([i['scriptSig']['hex'] == '' for i in tx_many['vin']], [False] * 3)   # one signature per coin
         self.in_second_mempool(r_many['txid'])
         self.mine(1)
+        if restarted:
+            self.restart(0)
+            n0 = self.nodes[0]
 
         print('a multi-note Sapling lock, and the 20-note limit')
         zmulti = n0.z_getnewaddress('sapling')

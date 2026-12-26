@@ -769,6 +769,16 @@ BOOST_AUTO_TEST_CASE(an_operation_reports_the_lock_until_it_commits)
             std::vector<Payment>{Payment(key, 3 * COIN / 2, std::nullopt)}, 1, 1, strategy, std::nullopt, NullUniValue, pq);
     };
     const Make mergePQ = [&] { return mergeOf({AddCoin(COIN, GetScriptForPQKey(pq)), AddCoin(COIN, GetScriptForPQKey(pq))}, pq); };
+    CPQKeyID pq2;
+    {
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        BOOST_REQUIRE(pwalletMain->GetNewPQKey(1, pq2));
+    }
+    // Two coins at each of two post-quantum addresses: two shared signatures (beta7 shared-signatures.md §2.2).
+    const Make mergeTwoGroups = [&] {
+        return mergeOf({AddCoin(COIN, GetScriptForPQKey(pq)), AddCoin(COIN, GetScriptForPQKey(pq)),
+                        AddCoin(COIN, GetScriptForPQKey(pq2)), AddCoin(COIN, GetScriptForPQKey(pq2))}, pq);
+    };
     const auto fails = [&](const std::shared_ptr<AsyncRPCOperation>& operation, int code) {
         operation->main();
         BOOST_CHECK(operation->isFailed());
@@ -794,7 +804,47 @@ BOOST_AUTO_TEST_CASE(an_operation_reports_the_lock_until_it_commits)
         wallet->lockAt = LocksAtRead::TRANSPARENT;
         fails(operation, RPC_WALLET_UNLOCK_NEEDED);
     }
-    // Between two post-quantum signatures
+    // Beta7 (shared-signatures.md SS-4): from the first-use height (on regtest, PQREADY) the two coins of one post-quantum
+    // address share one signature, so the key is read once. The wallet locks at that read ...
+    for (const auto& make : {sendmanyPQ, mergePQ}) {
+        BOOST_REQUIRE(Unlock());
+        const auto operation = make();
+        wallet->lockAt = LocksAtRead::PQ;
+        fails(operation, RPC_WALLET_UNLOCK_NEEDED);
+    }
+    // ... and a lock at a second read never comes: the operation signs and goes on past the signature, to the commit,
+    // which the mempool refuses (it does not know the coins), or, for the merge whose fee this test fixes at 1,000 zat,
+    // to the check of the signed size against that fee. The wallet stays unlocked and no coin stays locked.
+    const std::vector<std::pair<Make, std::string>> pastTheSignature = {
+        {sendmanyPQ, "SendTransaction: "}, {mergePQ, "fell short of the"}};
+    for (const auto& [make, after] : pastTheSignature) {
+        BOOST_REQUIRE(Unlock());
+        const auto operation = make();
+        wallet->nSkip = 1;
+        wallet->lockAt = LocksAtRead::PQ;
+        operation->main();
+        BOOST_CHECK(operation->isFailed());
+        BOOST_CHECK_MESSAGE(operation->getErrorCode() == RPC_WALLET_ERROR, operation->getErrorCode() << ": " << operation->getErrorMessage());
+        BOOST_CHECK_MESSAGE(Contains(operation->getErrorMessage(), after), operation->getErrorMessage());
+        BOOST_CHECK(wallet->lockAt == LocksAtRead::PQ);   // one read of the key: the second one this lock waits for is not made
+        BOOST_CHECK(!pwalletMain->IsLocked());
+        wallet->lockAt = LocksAtRead::NONE;
+        wallet->nSkip = 0;
+        std::vector<COutPoint> locked;
+        LOCK2(cs_main, pwalletMain->cs_wallet);
+        pwalletMain->ListLockedCoins(locked);
+        BOOST_CHECK(locked.empty());
+    }
+    // Between two shared signatures: two addresses, two coins each
+    {
+        BOOST_REQUIRE(Unlock());
+        const auto operation = mergeTwoGroups();
+        wallet->nSkip = 1;
+        wallet->lockAt = LocksAtRead::PQ;
+        fails(operation, RPC_WALLET_UNLOCK_NEEDED);
+    }
+    // Between two post-quantum signatures, one by one as before the first-use height (-pqsharesigs=0)
+    mapArgs["-pqsharesigs"] = "0";
     for (const auto& make : {sendmanyPQ, mergePQ}) {
         BOOST_REQUIRE(Unlock());
         const auto operation = make();
@@ -802,6 +852,7 @@ BOOST_AUTO_TEST_CASE(an_operation_reports_the_lock_until_it_commits)
         wallet->lockAt = LocksAtRead::PQ;
         fails(operation, RPC_WALLET_UNLOCK_NEEDED);
     }
+    mapArgs.erase("-pqsharesigs");
     // At the top-up of an empty key pool, for the change key
     BOOST_REQUIRE(Unlock());
     {
