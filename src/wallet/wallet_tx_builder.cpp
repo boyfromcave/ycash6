@@ -61,7 +61,7 @@ CalcZIP317Fee(
     std::vector<CTxOut> vout{};
     size_t sproutOutputCount{}, saplingOutputCount{}, orchardOutputCount{};
     for (const PQPayment& pq : pqPayments) {
-        vout.emplace_back(pq.amount, GetScriptForDestination(pq.address));
+        vout.emplace_back(pq.amount, GetScriptForDestination(PQRecipientDestination(pq.address)));
     }
     for (const auto& payment : payments) {
         std::visit(match {
@@ -362,7 +362,7 @@ ResolveNetPQPayment(
         return tl::make_unexpected(validFinal.error());
     }
     // The net amount against the dust threshold of a PQ output, on the fee this merge really pays.
-    EnsurePQAmountNotDust(CTxDestination(pq), spendable.Total() - finalFee);
+    EnsurePQAmountNotDust(PQRecipientDestination(pq), spendable.Total() - finalFee);
     Payments payments({});
     payments.AddPQPayment({pq, spendable.Total() - finalFee, false});
     return InputSelection(spendable, payments, finalFee, std::nullopt);
@@ -652,7 +652,7 @@ WalletTxBuilder::PreparePQTransaction(
     CAmount sendAmount = 0;
     for (const auto& payment : payments) {
         sendAmount += payment.GetAmount();
-        if (const CPQKeyID* pq = payment.GetPQAddress()) {
+        if (const PQRecipient* pq = payment.GetPQAddress()) {
             if (!strategy.AllowRevealedRecipients()) {
                 return tl::make_unexpected(AddressResolutionError::TransparentRecipientNotAllowed);
             }
@@ -804,7 +804,7 @@ WalletTxBuilder::PreparePQTransaction(
         });
     }
     for (const PQPayment& pq : pqPayments) {
-        tOuts.emplace_back(pq.amount, GetScriptForDestination(pq.address));
+        tOuts.emplace_back(pq.amount, GetScriptForDestination(PQRecipientDestination(pq.address)));
     }
     const CScript changeScript = GetScriptForDestination(source);
 
@@ -1143,7 +1143,7 @@ WalletTxBuilder::ResolveInputsAndPayments(
     std::vector<PQPayment> pqPayments;
     std::optional<AddressResolutionError> resolutionError;
     for (const auto& payment : payments) {
-        if (const CPQKeyID* pq = payment.GetPQAddress()) {
+        if (const PQRecipient* pq = payment.GetPQAddress()) {
             // A post-quantum recipient is a transparent recipient (beta2 D-5).
             if (!strategy.AllowRevealedRecipients()) {
                 return tl::make_unexpected(AddressResolutionError::TransparentRecipientNotAllowed);
@@ -1550,7 +1550,7 @@ TransactionBuilderResult TransactionEffects::ApproveAndBuild(
     }
     // Post-quantum (TX_PQPKH) outputs, change included (beta2 D-2, D-4).
     for (const PQPayment& pq : payments.GetPQPayments()) {
-        builder.AddTransparentOutput(GetScriptForDestination(pq.address), pq.amount);
+        builder.AddTransparentOutput(GetScriptForDestination(PQRecipientDestination(pq.address)), pq.amount);
     }
 
     // Add transparent utxos. A post-quantum coin is added unsigned and signed after Build() under the vault

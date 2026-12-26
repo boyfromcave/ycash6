@@ -14,6 +14,8 @@
 #include "checkpoints.h"
 #include "coincontrol.h"
 #include "core_io.h"
+#include "crypto/pq/bonsai.h"
+#include "crypto/sha256.h"
 #include "crypto/pq/scheme.h"
 #include "vault/act.h"
 #include "vault/node.h"
@@ -34,6 +36,7 @@
 #include "random.h"
 #include "rpc/protocol.h"
 #include "rpc/server.h"
+#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/pqsharedsign.h"
 #include "script/sign.h"
@@ -50,6 +53,9 @@
 #include "wallet/asyncrpcoperation_saplingconsolidation.h"
 #include "wallet/asyncrpcoperation_saplingmigration.h"
 #include "wallet/yugenaccount.h"
+#include "wallet/pqbonsai.h"
+#include "wallet/pqmultisig.h"
+#include "wallet/pqmultisigspend.h"
 
 #include <algorithm>
 #include <assert.h>
@@ -1245,11 +1251,27 @@ void CWallet::TopUpPQKeys(std::optional<uint8_t> only)
             nKeyLookaheadGrowth++;   // beta2: ScanForWalletTransactions re-checks earlier blocks for the new key
         }
     }
+    // Scheme 3 keys are pqkey2 records of their own chain (00-integration.md §2.6), not this derivation.
+    if (pq::BonsaiBuilt() && (!only.has_value() || only.value() == pq::SCHEME_BONSAI))
+        TopUpPQBonsaiKeys(*this);
+    // Co-signer keys of Falcon multisig: pqkey2 records (role 1) of their own derivation (wallet/pqmultisig.h).
+    if (!only.has_value())
+        TopUpPQCosignerKeys(*this);
 }
 
 void CWallet::MarkPQKeyUsed(const CPQKeyID& id)
 {
     AssertLockHeld(cs_wallet);
+    // A pqkey2 key (00-integration.md §2.6) has a chain of its own: a co-signer key never moves the receive counter,
+    // a Bonsai key moves the Bonsai look-ahead.
+    CPQKey2Meta meta;
+    if (GetPQKey2Meta(id, meta)) {
+        if (meta.role == PQKEY2_ROLE_OWN && id.scheme == pq::SCHEME_BONSAI && pq::BonsaiBuilt())
+            NotePQBonsaiKeyUsed(*this, id);
+        if (meta.role == PQKEY2_ROLE_COSIGNER)
+            NotePQCosignerKeyUsed(*this, id);   // moves the co-signer counter, never the receive counter
+        return;
+    }
     std::vector<unsigned char> pk;
     uint32_t index;
     // index + 1 must stay a real index (never PQ_INDEX_NONE, which would stop GetNewPQKey for good)
@@ -1391,6 +1413,153 @@ bool CWallet::LoadCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& crypted,
     if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
         nTimeFirstKey = nCreateTime;
     return true;
+}
+
+// ---- pqkey2 / cpqkey2, pqmultisig, pqsigcount (beta7 00-integration.md §2.6, IN-8) ----
+
+static CPQKey2Record PQKey2RecordOf(const CPQKey2Meta& meta, int64_t nCreateTime)
+{
+    CPQKey2Record rec;
+    rec.role = meta.role;
+    rec.mode = meta.mode;
+    rec.index = meta.index;
+    rec.pk = meta.pk;
+    rec.nCreateTime = nCreateTime;
+    return rec;
+}
+
+bool CWallet::AddPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, int64_t nCreateTime)
+{
+    LOCK(cs_wallet);
+    if (!CheckPQKey2Seed(id, meta, seed))
+        return false;
+    mapPQKeyCreateTime[id] = nCreateTime;   // before the store: an encrypted store writes "cpqkey2" with it
+    if (!CCryptoKeyStore::AddPQKey2(id, meta, seed))   // encrypted: AddCryptedPQKey2 writes "cpqkey2"
+        return false;
+    if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
+        nTimeFirstKey = nCreateTime;
+    MarkDirty();   // an output already in the wallet may pay this key
+    if (!fFileBacked || IsCrypted())
+        return true;
+    CPQKey2Record rec = PQKey2RecordOf(meta, nCreateTime);
+    rec.secret = seed;
+    return CWalletDB(strWalletFile).WritePQKey2(id, rec);
+}
+
+bool CWallet::AddCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed)
+{
+    if (!CCryptoKeyStore::AddCryptedPQKey2(id, meta, cryptedSeed))
+        return false;
+    if (!fFileBacked)
+        return true;
+    LOCK(cs_wallet);
+    CPQKey2Record rec = PQKey2RecordOf(meta, mapPQKeyCreateTime.count(id) ? mapPQKeyCreateTime[id] : 0);
+    rec.secret.assign(cryptedSeed.begin(), cryptedSeed.end());
+    if (pwalletdbEncryption)
+        return pwalletdbEncryption->WriteCryptedPQKey2(id, rec);
+    return CWalletDB(strWalletFile).WriteCryptedPQKey2(id, rec);
+}
+
+bool CWallet::LoadPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, int64_t nCreateTime)
+{
+    AssertLockHeld(cs_wallet);
+    if (!CheckPQKey2Seed(id, meta, seed) || !LoadPlainPQKey2(id, meta, seed))
+        return false;
+    mapPQKeyCreateTime[id] = nCreateTime;   // no NotePQIndex: never the ordinary counter
+    if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
+        nTimeFirstKey = nCreateTime;
+    return true;
+}
+
+bool CWallet::LoadCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed, int64_t nCreateTime)
+{
+    AssertLockHeld(cs_wallet);
+    // The seed is checked at the first unlock (CCryptoKeyStore::Unlock); here the public key must name the id.
+    if (meta.pk.size() != pq::PubKeySize(id.scheme) || pq::KeyHash(id.scheme, meta.pk) != id.hash ||
+        !CCryptoKeyStore::LoadCryptedPQKey2(id, meta, cryptedSeed))
+        return false;
+    mapPQKeyCreateTime[id] = nCreateTime;
+    if (nCreateTime && (!nTimeFirstKey || nCreateTime < nTimeFirstKey))
+        nTimeFirstKey = nCreateTime;
+    return true;
+}
+
+/**
+ * The form of a multisig policy, k || n || keyHash_1 .. keyHash_n with 1 <= k <= n <= 16 and the hashes strictly
+ * ascending, and its hash SHA256("YcashPQMultisig1" || 0x02 || policy): the rules of ParsePQMultisigPolicy and
+ * PQMultisigPolicyHash (script/pqmultisig.cpp, falcon-multisig.md §3.2), written again here so that the wallet does
+ * not link the consensus object (the test binary test_pq_hooks replaces that object's switches).
+ * src/test/pq_wallet_records_tests.cpp compares both with the consensus functions.
+ */
+static bool IsWellFormedPQMultisigPolicy(const std::vector<unsigned char>& policy)
+{
+    if (policy.size() < 2) return false;
+    const size_t k = policy[0], n = policy[1];
+    if (k < 1 || k > n || n > MAX_PQ_MULTISIG_KEYS || policy.size() != 2 + 32 * n) return false;
+    for (size_t i = 1; i < n; i++) {
+        const unsigned char* a = &policy[2 + 32 * (i - 1)];
+        const unsigned char* b = &policy[2 + 32 * i];
+        if (!std::lexicographical_compare(a, a + 32, b, b + 32)) return false;   // strictly ascending
+    }
+    return true;
+}
+
+static uint256 WalletPQMultisigPolicyHash(const std::vector<unsigned char>& policy)
+{
+    static const unsigned char TAG[] = {'Y', 'c', 'a', 's', 'h', 'P', 'Q', 'M', 'u', 'l', 't', 'i', 's', 'i', 'g', '1', pq::SCHEME_FN_DSA_512};
+    uint256 hash;
+    CSHA256().Write(TAG, sizeof(TAG)).Write(policy.data(), policy.size()).Finalize(hash.begin());
+    return hash;
+}
+
+uint32_t CWallet::PQCosignerNext() const
+{
+    uint32_t next = 0;
+    for (const CPQKeyID& id : GetPQKey2s(PQKEY2_ROLE_COSIGNER)) {
+        CPQKey2Meta meta;
+        if (GetPQKey2Meta(id, meta) && meta.index != CPQKey::PQ_INDEX_NONE && meta.index + 1 > next)
+            next = meta.index + 1;
+    }
+    return next;
+}
+
+bool CWallet::AddPQMultisigPolicy(const CPQMultisigRecord& rec)
+{
+    LOCK(cs_wallet);
+    if (!IsWellFormedPQMultisigPolicy(rec.policy))
+        return false;
+    const uint256 hash = WalletPQMultisigPolicyHash(rec.policy);
+    if (fFileBacked && !CWalletDB(strWalletFile).WritePQMultisig(hash, rec))
+        return false;
+    mapPQMultisig[hash] = rec;
+    return true;
+}
+
+bool CWallet::LoadPQMultisigPolicy(const uint256& policyHash, const CPQMultisigRecord& rec)
+{
+    AssertLockHeld(cs_wallet);
+    if (!IsWellFormedPQMultisigPolicy(rec.policy) || WalletPQMultisigPolicyHash(rec.policy) != policyHash)
+        return false;
+    mapPQMultisig[policyHash] = rec;
+    return true;
+}
+
+bool CWallet::SetPQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec)
+{
+    LOCK(cs_wallet);
+    if (fFileBacked) {
+        CWalletDB walletdb(strWalletFile, "r+", true);   // flushed when it closes, before this returns
+        if (!walletdb.WritePQSigCount(id, rec))
+            return false;
+    }
+    mapPQSigCount[id] = rec;
+    return true;
+}
+
+void CWallet::LoadPQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec)
+{
+    AssertLockHeld(cs_wallet);
+    mapPQSigCount[id] = rec;
 }
 
 libzcash::transparent::AccountKey CWallet::GetLegacyAccountKey() const {
@@ -2243,6 +2412,15 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 if (!this->HaveMnemonicSeed()) {
                     this->GenerateNewSeed();
                 }
+                // beta7 (IN-8 step 5): pqkey2 records a version without them left in plain text when it encrypted
+                // the wallet are encrypted now (the load warned about them).
+                if (!PlainPQKey2sInCryptedStore().empty()) {
+                    const size_t n = PlainPQKey2sInCryptedStore().size();
+                    if (EncryptPlainPQKey2s())
+                        LogPrintf("Unlock: encrypted %u post-quantum keys the wallet held in plain text\n", (unsigned)n);
+                    else
+                        LogPrintf("Unlock: could not encrypt the post-quantum keys the wallet holds in plain text; trying again at the next unlock\n");
+                }
                 TopUpPQKeys();   // 6.20.0 (review B I-2): the lookahead a locked wallet could not derive
                 std::map<CKeyID, std::pair<bool, uint32_t>> watched;
                 {
@@ -2350,6 +2528,7 @@ void CWallet::ChainTip(const CBlockIndex *pindex,
     const auto& consensus = Params().GetConsensus();
     if (added.has_value()) {
         ChainTipAdded(pindex, pblock, added.value(), true);
+        ReleasePQMultisigLocks(*this, pindex->nHeight);   // pqmultisig_newtx's coin locks (wallet/pqmultisigspend.h)
         // Review 3 (M-c LOW): a restore made during initial block download completes its scan only at a start after
         // the sync; once the node is out of it, say so where the user looks (getinfo errors, the GUI status bar).
         // Review 4 (LOW): IsInitialBlockDownload takes cs_main until it has latched to false, which wallet sync must not

@@ -10,6 +10,7 @@
 #include "consensus/params.h"
 #include "consensus/validation.h"
 #include "core_io.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "deprecation.h"
 #include "experimental_features.h"
@@ -35,6 +36,8 @@
 #include "yellowback/wallet.h"
 #include "zcbenchmarks.h"
 #include "script/interpreter.h"
+#include "script/pqmultisig.h"
+#include "rpc/register.h"
 #include "zcash/Zcash.h"
 #include "zcash/Address.hpp"
 #include "zcash/address/zip32.h"
@@ -48,6 +51,7 @@
 #include "wallet/asyncrpcoperation_saplingmigration.h"
 #include "wallet/asyncrpcoperation_sendmany.h"
 #include "wallet/asyncrpcoperation_shieldcoinbase.h"
+#include "wallet/pqbonsai.h"
 #include "wallet/wallet_tx_builder.h"
 #include "yugen/state.h"
 #include "wallet/yugenaccount.h"
@@ -203,17 +207,7 @@ void WalletTxToJSON(const CWalletTx& wtx, UniValue& entry, const std::optional<i
     }
 }
 
-void EnsurePQRecipientPayable(const CTxDestination& dest)
-{
-    const CPQKeyID* pq = std::get_if<CPQKeyID>(&dest);
-    if (!pq) return;
-    AssertLockHeld(cs_main);
-    const int next = chainActive.Height() + 1;
-    if (!Params().GetConsensus().NetworkUpgradeActive(next, Consensus::UPGRADE_PQREADY))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "post-quantum addresses can be paid only once the PQREADY upgrade is active at the next block");
-    if (pq->scheme == pq::SCHEME_FN_DSA_512 && !IsPQFalconActive(Params().GetConsensus(), next))
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "an FN-DSA-512 (scheme 2) post-quantum address can be paid only once Falcon is active at the next block");
-}
+// EnsurePQRecipientPayable and EnsurePQAmountNotDust: wallet/pqrecipient.cpp (beta7 IN-8).
 
 void EnsurePQSourceSpendable(const CTxDestination& dest)
 {
@@ -229,15 +223,6 @@ void EnsurePQSourceSpendable(const CTxDestination& dest)
     if (!pwalletMain->HavePQKey(*pq))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "From address does not belong to this node, post-quantum key not found.");
     EnsureWalletIsUnlocked();
-}
-
-void EnsurePQAmountNotDust(const CTxDestination& dest, CAmount amount)
-{
-    if (!IsPQKeyDestination(dest)) return;
-    const CTxOut out(amount, GetScriptForDestination(dest));
-    const CAmount dust = GetPQDustThreshold(out, ::minRelayTxFee);
-    if (amount < dust)
-        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid parameter, amount %s is below the dust threshold %s of a post-quantum output", FormatMoney(amount), FormatMoney(dust)));
 }
 
 UniValue getnewaddress(const UniValue& params, bool fHelp)
@@ -270,6 +255,8 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
             "                  A post-quantum address receives plain YEC; z_sendmany and z_mergetoaddress spend it (fee by\n"
             "                  size, change back to it); z_shieldcoinbase moves its mature coinbase to Sapling; sendtoaddress\n"
             "                  and sendmany never spend it.\n"
+            "                  \"pqbonsai\": a Bonsai (scheme 3) address (sqb…/tqb…/rqb…), refused while Bonsai is not usable at\n"
+            "                  the next block (getblockchaininfo pqfeatures.bonsai.nextblock); \"pq\" never means Bonsai.\n"
 
             "\nResult:\n"
             "\"zcashaddress\"    (string) The new transparent Ycash address\n"
@@ -287,7 +274,8 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
     // ycash-dd's (#164).
     std::string type = "p2pkh";
     if (params.size() > 0 && params[0].isStr() &&
-        (params[0].get_str() == "p2pkh" || params[0].get_str() == "pq" || params[0].get_str() == "pqslh")) {
+        (params[0].get_str() == "p2pkh" || params[0].get_str() == "pq" || params[0].get_str() == "pqslh" ||
+         params[0].get_str() == "pqbonsai")) {
         if (params.size() > 1 && !params[1].isNull())
             throw JSONRPCError(RPC_INVALID_PARAMETER, "the address type is given first, so there is no second argument (getnewaddress pq, or getnewaddress \"\" pq)");
         type = params[0].get_str();
@@ -322,8 +310,22 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
         pwalletMain->SetAddressBook(id, "", "receive");
         return KeyIO(chainparams).EncodeDestination(id);
     }
+    if (type == "pqbonsai") {
+        // beta7 (bonsai.md §4.4): a Bonsai (scheme 3) address. "pq" never means Bonsai. Refused while Bonsai is not
+        // usable at the next block (pqfeatures.bonsai.nextblock false), also on a node without Bonsai.
+        const int next = chainActive.Height() + 1;
+        if (!IsPQFeatureUsable(chainparams.GetConsensus(), PQFeature::BONSAI, next))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "pqbonsai-not-active: Bonsai addresses can be made only once Bonsai is usable at the next block");
+        const uint8_t mode = GetBoolArg("-pqbonsaicustody", DEFAULT_PQ_BONSAI_CUSTODY) ? PQKEY2_MODE_CUSTODY : PQKEY2_MODE_REGULAR;
+        CPQKeyID id;
+        std::string error;
+        if (!GetNewPQBonsaiKey(*pwalletMain, mode, id, error))
+            throw JSONRPCError(RPC_WALLET_ERROR, error.empty() ? "cannot derive a Bonsai key" : error);
+        pwalletMain->SetAddressBook(id, "", "receive");
+        return KeyIO(chainparams).EncodeDestination(id);
+    }
     if (type != "p2pkh")
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "type must be \"p2pkh\", \"pq\" or \"pqslh\"");
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "type must be \"p2pkh\", \"pq\", \"pqslh\" or \"pqbonsai\"");
 
     // Generate a new key that is added to wallet
     CPubKey newKey = pwalletMain->GenerateNewKey(true);
@@ -673,14 +675,16 @@ static UniValue ReceiverTypesToJSON(const std::set<ReceiverType>& receiverTypes)
 // figure is the rest (P2PKH, P2SH), computed as transparent minus post-quantum so the two always add up.
 // ---------------------------------------------------------------------------------------------------------------
 
-//! The schemes a balance split reports, always both and in this order (an unused scheme shows zero).
-static const uint8_t PQ_BALANCE_SCHEMES[] = {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512};
+//! The schemes a balance split reports, all of them and in this order (an unused scheme shows zero): 1 and 2, and 3
+//! where this node has Bonsai (WalletPQSchemes, beta7 IN-8 step 4).
+static std::vector<uint8_t> PQBalanceSchemes() { return WalletPQSchemes(); }
 
 std::string PQSchemeName(uint8_t scheme)
 {
     switch (scheme) {
         case pq::SCHEME_SLH_DSA_SHA2_128S: return "SLH-DSA-SHA2-128s";
         case pq::SCHEME_FN_DSA_512:        return "FN-DSA-512";
+        case pq::SCHEME_BONSAI:            return "Bonsai";   // bonsai.md §4.4
         default:                           return "unknown";
     }
 }
@@ -688,18 +692,24 @@ std::string PQSchemeName(uint8_t scheme)
 //! The post-quantum scheme of a TX_PQPKH output script, or nullopt for any other script. The template is checked
 //! by its bytes, as script/standard.cpp MatchPayToPQKeyHash checks it (quantum spec §2.1: 0x20 <keyHash:32>
 //! OP_1|OP_2 OP_CHECKPQSIG, 35 bytes), so the balance calls pay a byte compare per output, not a Solver call.
+//! A Falcon multisig output (TX_PQMULTISIG, 0x20 <policyHash:32> OP_2 OP_CHECKPQMULTISIG) is post-quantum too and
+//! counts as scheme 2, FN-DSA-512, where this node has the multisig forms (beta7 MS-6a; the lead architect's ruling:
+//! every signature of a multisig spend is Falcon). It is watch-only in the wallet, so it shows in a split only where
+//! watch-only coins are counted.
 static std::optional<uint8_t> PQSchemeOfScript(const CScript& s)
 {
-    if (s.size() == 35 && s[0] == 32 && (s[33] == OP_1 || s[33] == OP_2) && s[34] == OP_CHECKPQSIG)
+    if (s.size() == 35 && s[0] == 32 && (s[33] == OP_1 || s[33] == OP_2 || (s[33] == OP_3 && pq::BonsaiBuilt())) && s[34] == OP_CHECKPQSIG)
         return (uint8_t)CScript::DecodeOP_N((opcodetype)s[33]);
+    if (s.size() == 35 && s[0] == 32 && s[33] == OP_2 && s[34] == OP_CHECKPQMULTISIG && PQMultisigFormsBuilt())
+        return pq::SCHEME_FN_DSA_512;
     return std::nullopt;
 }
 
 //! Post-quantum amounts by scheme (index = scheme byte).
 struct PQAmounts {
-    CAmount byScheme[3] = {0, 0, 0};
-    void Add(uint8_t scheme, CAmount v) { if (scheme < 3) byScheme[scheme] += v; }
-    CAmount Total() const { return byScheme[1] + byScheme[2]; }
+    CAmount byScheme[4] = {0, 0, 0, 0};
+    void Add(uint8_t scheme, CAmount v) { if (scheme < 4) byScheme[scheme] += v; }
+    CAmount Total() const { return byScheme[1] + byScheme[2] + byScheme[3]; }
 };
 
 //! getBalanceTaddr(std::nullopt, std::nullopt, minDepth, ignoreUnspendable) and its post-quantum part, in its one
@@ -855,6 +865,9 @@ UniValue listaddresses(const UniValue& params, bool fHelp)
             "        \"pqschemename\": \"name\",     (string) \"SLH-DSA-SHA2-128s\" or \"FN-DSA-512\"\n"
             "        \"yed_holder\": true          (boolean) Where Yellowback is live, present only on a YED holder key: the\n"
             "                                    Yellowback index holds a YED token of this wallet at this address\n"
+            "        \"cosignerkey\": true         (boolean) Present only on a Falcon multisig co-signer key (pqmultisig_newkey)\n"
+            "                                    that received coins: spendable as any post-quantum coin; use another\n"
+            "                                    address for payments\n"
             "      },\n"
             "      ...\n"
             "    ],\n"
@@ -1005,8 +1018,15 @@ UniValue listaddresses(const UniValue& params, bool fHelp)
         UniValue* target = nullptr;
         std::vector<unsigned char> pk;
         uint32_t index;
+        CPQKey2Meta meta2;
+        bool fCosigner = false;
         if (pwalletMain->GetPQKeyInfo(id, pk, index)) {
             target = index != CPQKey::PQ_INDEX_NONE ? &pq_mnemonic : &pq_imported;
+        } else if (pwalletMain->GetPQKey2Meta(id, meta2) && meta2.role == PQKEY2_ROLE_COSIGNER) {
+            // beta7 MS-6a: someone paid the sqf… address of a co-signer key (multisig spec 4.1): a plain post-quantum
+            // balance of this wallet, marked as a co-signer key.
+            target = meta2.index != CPQKey::PQ_INDEX_NONE ? &pq_mnemonic : &pq_imported;
+            fCosigner = true;
         } else if (::IsMine(*pwalletMain, GetScriptForDestination(id)) & ISMINE_WATCH_ONLY) {
             target = &pq_watchonly;
         }
@@ -1014,6 +1034,8 @@ UniValue listaddresses(const UniValue& params, bool fHelp)
         UniValue pqEntry(UniValue::VOBJ);
         pqEntry.pushKV("address", keyIO.EncodeDestination(id));
         PushPQScheme(pqEntry, id.scheme);
+        if (fCosigner)
+            pqEntry.pushKV("cosignerkey", true);   // use another address for payments
         if (yedHolders.count(GetScriptForDestination(id)))
             pqEntry.pushKV("yed_holder", true);   // beta2: a YED holder key (the Yellowback index holds a token of this wallet at it)
         target->push_back(std::move(pqEntry));
@@ -2261,7 +2283,7 @@ UniValue ListReceived(const UniValue& params)
     for (const std::pair<CTxDestination, CAddressBookData>& item : pwalletMain->mapAddressBook)
         listed.push_back(item.first);
     for (const std::pair<CTxDestination, tallyitem>& t : mapTally)
-        if (std::get_if<CPQKeyID>(&t.first) && !pwalletMain->mapAddressBook.count(t.first))
+        if ((std::get_if<CPQKeyID>(&t.first) || std::get_if<CPQMultisigID>(&t.first)) && !pwalletMain->mapAddressBook.count(t.first))
             listed.push_back(t.first);
     for (const CTxDestination& dest : listed) {
         std::map<CTxDestination, tallyitem>::iterator it = mapTally.find(dest);
@@ -2285,8 +2307,14 @@ UniValue ListReceived(const UniValue& params)
         obj.pushKV("amount",        ValueFromAmount(nAmount));
         obj.pushKV("amountZat",     nAmount);
         obj.pushKV("confirmations", (nConf == std::numeric_limits<int>::max() ? 0 : nConf));
-        if (const CPQKeyID* pq = std::get_if<CPQKeyID>(&dest))
+        if (const CPQKeyID* pq = std::get_if<CPQKeyID>(&dest)) {
             PushPQScheme(obj, pq->scheme);    // beta2 item 15: a post-quantum address shows its scheme
+            CPQKey2Meta meta2;
+            if (pwalletMain->GetPQKey2Meta(*pq, meta2) && meta2.role == PQKEY2_ROLE_COSIGNER)
+                obj.pushKV("cosignerkey", true);   // beta7 MS-6a: a co-signer key (multisig spec 4.1)
+        } else if (std::holds_alternative<CPQMultisigID>(dest)) {
+            PushPQScheme(obj, pq::SCHEME_FN_DSA_512);   // beta7 MS-6a: a Falcon multisig address is post-quantum (FN-DSA-512)
+        }
         if (yedHolders.count(GetScriptForDestination(dest)))
             obj.pushKV("yed_holder", true);   // beta2: a YED holder key (the Yellowback index holds a token of this wallet at it)
         UniValue transactions(UniValue::VARR);
@@ -3531,7 +3559,7 @@ UniValue getwalletinfo(const UniValue& params, bool fHelp)
             obj.pushKV("unconfirmed_balance_pq", ValueFromAmount(pqUnc.Total()));
         }
         UniValue byScheme(UniValue::VARR);
-        for (uint8_t scheme : PQ_BALANCE_SCHEMES) {
+        for (uint8_t scheme : PQBalanceSchemes()) {
             UniValue s(UniValue::VOBJ);
             PushPQScheme(s, scheme);
             s.pushKV("balance_pq", ValueFromAmount(pqBal.byScheme[scheme]));
@@ -5485,7 +5513,7 @@ UniValue z_gettotalbalance(const UniValue& params, bool fHelp)
     result.pushKV("transparent_ecc", FormatMoney(nBalance - pqBal.Total()));
     result.pushKV("transparent_pq", FormatMoney(pqBal.Total()));
     UniValue byScheme(UniValue::VARR);
-    for (uint8_t scheme : PQ_BALANCE_SCHEMES) {
+    for (uint8_t scheme : PQBalanceSchemes()) {
         UniValue s(UniValue::VOBJ);
         PushPQScheme(s, scheme);
         s.pushKV("transparent_pq", FormatMoney(pqBal.byScheme[scheme]));
@@ -7765,7 +7793,7 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
     }
 
     std::set<PaymentAddress> recipientAddrs;
-    std::set<CPQKeyID> pqRecipientAddrs;
+    std::set<CScript> pqRecipientAddrs;   // post-quantum recipients, by script
     std::vector<Payment> recipients;
     bool hasTransparentRecipient = false;
     CAmount nTotalOut = 0;
@@ -7783,9 +7811,14 @@ UniValue z_sendmany(const UniValue& params, bool fHelp)
         std::string addrStr = find_value(o, "address").get_str();
         // A post-quantum recipient is a transparent (TX_PQPKH) output (beta2 D-2; reverses quantum spec A-15).
         const CTxDestination pqDest = keyIO.DecodeDestination(addrStr);
-        if (const CPQKeyID* pq = std::get_if<CPQKeyID>(&pqDest)) {
+        // beta7 MS-6a: a Falcon multisig address (TX_PQMULTISIG) is paid like a post-quantum key, once multisig is
+        // usable at the next block (EnsurePQRecipientPayable: pq-multisig-not-yet before H_U).
+        std::optional<PQRecipient> pq;
+        if (const CPQKeyID* key = std::get_if<CPQKeyID>(&pqDest)) pq = *key;
+        if (const CPQMultisigID* ms = std::get_if<CPQMultisigID>(&pqDest)) pq = *ms;
+        if (pq.has_value()) {
             EnsurePQRecipientPayable(pqDest);
-            if (!pqRecipientAddrs.insert(*pq).second) {
+            if (!pqRecipientAddrs.insert(GetScriptForDestination(pqDest)).second) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, string("Invalid parameter, duplicated recipient address: ") + addrStr);
             }
             if (!find_value(o, "memo").isNull()) {
@@ -8652,7 +8685,10 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
     auto destStr = params[1].get_str();
     // A post-quantum destination receives the merge as one TX_PQPKH output (beta2 D-6).
     const CTxDestination pqDest = keyIO.DecodeDestination(destStr);
-    const CPQKeyID* pqDestKey = std::get_if<CPQKeyID>(&pqDest);
+    // beta7 MS-6a: a Falcon multisig address receives the merge as one TX_PQMULTISIG output, as a key does.
+    std::optional<PQRecipient> pqDestKey;
+    if (const CPQKeyID* key = std::get_if<CPQKeyID>(&pqDest)) pqDestKey = *key;
+    if (const CPQMultisigID* ms = std::get_if<CPQMultisigID>(&pqDest)) pqDestKey = *ms;
     auto destaddress = pqDestKey ? std::nullopt : keyIO.DecodePaymentAddress(destStr);
     bool isToTaddr = false;
     bool isToSprout = false;
@@ -9325,5 +9361,6 @@ void RegisterWalletRPCCommands(CRPCTable &tableRPC)
 {
     for (unsigned int vcidx = 0; vcidx < ARRAYLEN(commands); vcidx++)
         tableRPC.appendCommand(commands[vcidx].name, &commands[vcidx]);
+    RegisterPQMultisigWalletRPCCommands(tableRPC);   // beta7 MS-6a, MS-6b: wallet/rpcpqmultisig.cpp
     RPCServer::OnPreCommand(&OnWalletRPCPreCommand);
 }
