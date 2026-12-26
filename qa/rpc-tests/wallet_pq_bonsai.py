@@ -24,7 +24,7 @@ Regtest, PQREADY at 5, Bonsai at 20 (H_B), first use at 30 (H_U). What this chec
 Where pqfeatures.bonsai.nextblock is true (a build with Bonsai and the wallet hooks of 00-integration.md IN-8), it
 also checks: getnewaddress "pqbonsai" gives an rqb... address of scheme 3 in regular mode, validateaddress shows
 pqscheme 3, pqschemename "Bonsai" and pqsignatures {used 0, limit 2097152, mode regular, exact true}. That branch
-is not reached by this tree (doc/pq-bonsai.md, "Not verified").
+is reached by a build that switches Bonsai on (BZ-3).
 
     ZCASHD=<ycashd> [YCASHD_BETA6=<6.25.0-beta6 ycashd>] [DB_UTILS=<dir of db_dump, db_load>] \\
         python qa/rpc-tests/wallet_pq_bonsai.py --portseed=<n> --tmpdir=<dir>
@@ -91,21 +91,33 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         entry = node.getblockchaininfo().get('pqfeatures', {}).get('bonsai')
         return entry is not None and entry['nextblock']
 
-    def check_refused(self, node, label):
+    def check_refused(self, node, label, has_height=True):
         n = node.getblockcount() + 1
         for args in (('pqbonsai',), ('', 'pqbonsai')):
             msg = refused(node.getnewaddress, *args)
             assert msg.startswith('pqbonsai-not-active'), msg
             print('    refused   getnewaddress%r, next block %d (%s): %s' % (args, n, label, msg[:100]))
-        msg = refused(node.z_importpqkey, HD0_TEXT, False)
-        assert 'pqseed must be' in msg or 'pqbonsai' in msg, msg   # as before beta7 while Bonsai is not built
-        print('    refused   z_importpqkey of a Bonsai key, next block %d (%s): %s' % (n, label, msg[:100]))
-        assert_equal(node.validateaddress(HD0_RQB)['isvalid'], False)
-        assert_equal(node.z_validateaddress(HD0_RQB)['isvalid'], False)
+        if self.built and has_height:
+            # Bonsai switched on (BZ-3), BZ-D9a: with a height the address decodes at every height, a send waits
+            # for first use. The key text imports (only getnewaddress waits for H_U, bonsai.md BZ-4).
+            got = node.z_importpqkey(HD0_TEXT, False)
+            assert_equal((got['scheme'], got['address']), (3, HD0_RQB))
+            print('    ACCEPTED  z_importpqkey of a Bonsai key, next block %d (%s)' % (n, label))
+            assert_equal(node.validateaddress(HD0_RQB)['isvalid'], True)
+            assert_equal(node.z_validateaddress(HD0_RQB)['pqscheme'], 3)
+            want = 'pq-bonsai-not-yet'
+        else:
+            if not self.built:
+                msg = refused(node.z_importpqkey, HD0_TEXT, False)
+                assert 'pqseed must be' in msg or 'pqbonsai' in msg, msg   # as before beta7 while Bonsai is not built
+                print('    refused   z_importpqkey of a Bonsai key, next block %d (%s): %s' % (n, label, msg[:100]))
+            assert_equal(node.validateaddress(HD0_RQB)['isvalid'], False)
+            assert_equal(node.z_validateaddress(HD0_RQB)['isvalid'], False)
+            want = 'nvalid'
         for name, call, args in (('sendtoaddress', node.sendtoaddress, (HD0_RQB, 1)),
                                  ('sendmany', node.sendmany, ('', {HD0_RQB: 1}))):
             msg = refused(call, *args)
-            assert 'nvalid' in msg, (name, msg)
+            assert want in msg, (name, msg)
             print('    refused   %s to rqb..., next block %d (%s): %s' % (name, n, label, msg[:100]))
 
     def check_pq_is_not_bonsai(self, node):
@@ -119,11 +131,12 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
 
     def run_test(self):
         node, plain = self.nodes
-        node.generate(PQ_H)
-        plain.generate(PQ_H)
+        node.generate(PQ_H)   # one miner: two chains of equal work would not sync
         self.sync_all()
 
-        print('== below the Bonsai height')
+        # A build that switches Bonsai on decodes rqb... wherever the network has a Bonsai height (BZ-D9a).
+        self.built = node.validateaddress(HD0_RQB)['isvalid']
+        print('== below the Bonsai height (Bonsai built: %s)' % self.built)
         self.check_refused(node, 'below H_B')
         self.check_pq_is_not_bonsai(node)
 
@@ -139,7 +152,7 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         self.sync_all()
         assert_equal(self.bonsai_next_block(plain), False)
         print('== a node without a Bonsai height, at the same tip')
-        self.check_refused(plain, 'no Bonsai height')
+        self.check_refused(plain, 'no Bonsai height', has_height=False)
 
         if not usable:
             print('== Bonsai is not usable in this build: refused from H_U too')
@@ -147,7 +160,6 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
             self.records_leg()
             return
 
-        # Not reached by this tree: needs pq::BonsaiBuilt() and the wallet hooks (IN-8).
         print('== Bonsai usable: a new Bonsai address')
         addr = node.getnewaddress('pqbonsai')
         assert addr.startswith('rqb'), addr
@@ -208,18 +220,24 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         got = self.view(1)
         assert_equal(got, ref)
         print('    ACCEPTED  beta7 loads it: balances %s, next receive address as without the records' % (got[0],))
-        types = record_types(dump_records(tmp, 1)[1])
-        assert_equal((types.get('pqkey2'), types.get('pqsigcount')), (1, 1))
+        # Both hand-written records are kept (a build with Bonsai also holds its own look-ahead keys beside them).
+        kept = set(k for k, _ in dump_records(tmp, 1)[1])
+        assert all(k in kept for k, _ in new_recs), 'a hand-written record is gone'
         # The dump of a node without Bonsai says what it leaves out: never a silently incomplete backup.
         exportdir = os.path.join(tmp, 'export1')
         os.makedirs(exportdir, exist_ok=True)
         n1 = start_node(1, tmp, self.node_args(1) + ['-exportdir=%s' % exportdir])
         path = n1.z_exportwallet('bonsaidump')
         text = open(path, encoding='utf-8').read()
-        assert '# WARNING: this wallet holds 1 Bonsai keys that this version does not export' in text, text[-600:]
-        assert seed.hex() not in text   # the seed is not written in a line that this node cannot read back
-        stop_node(n1, 1)
-        print('    ACCEPTED  z_exportwallet warns that it leaves the Bonsai key out')
+        if self.built:   # BZ-4: the key's line, which z_importwallet reads back
+            assert ('pqbonsai=3:0:-1:%s' % seed.hex()) in text, [l for l in text.splitlines() if 'pqbonsai' in l][:5]
+            stop_node(n1, 1)
+            print('    ACCEPTED  z_exportwallet writes the Bonsai key line')
+        else:
+            assert '# WARNING: this wallet holds 1 Bonsai keys that this version does not export' in text, text[-600:]
+            assert seed.hex() not in text   # the seed is not written in a line that this node cannot read back
+            stop_node(n1, 1)
+            print('    ACCEPTED  z_exportwallet warns that it leaves the Bonsai key out')
         if self.beta6:
             got6 = self.view(3, binary=self.beta6)
             assert_equal(got6, ref)

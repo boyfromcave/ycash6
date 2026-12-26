@@ -367,7 +367,8 @@ class WalletPQAddressTest(BitcoinTestFramework):
             if line.startswith('pqseed=') and ('yecaddr=%s' % a2) in line:
                 seed_hex = line.split()[0][len('pqseed='):].split(':')[2]
         assert seed_hex is not None, 'no pqseed line for %s' % a2
-        assert_raises_rpc('unknown post-quantum scheme', n1.z_importpqkey, '3:' + seed_hex)
+        assert_raises_rpc('unknown post-quantum scheme', n1.z_importpqkey, '4:' + seed_hex)
+        assert_raises_rpc('invalid Bonsai key', n1.z_importpqkey, '3:' + seed_hex)   # scheme 3 is Bonsai (BZ-3)
         assert_raises_rpc('the seed must be 48 bytes', n1.z_importpqkey, '1:' + seed_hex[:-2])
         assert_raises_rpc('pqseed must be', n1.z_importpqkey, 'garbage')
         r = n1.z_importpqkey('1:' + seed_hex)

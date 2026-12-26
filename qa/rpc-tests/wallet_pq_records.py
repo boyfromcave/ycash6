@@ -155,6 +155,8 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         a = [nuparams(VAULT_BRANCH_ID, ACTIVATION), '-pqfalcon', '-experimentalfeatures', '-developerencryptwallet']
         if i == 0 and not beta6:
             a += ['-pqmultisigforms=1', '-atomicswaps', '-pqfeaturesuseheight=1000']   # H_U above the test's chain
+        elif i == 1 and not beta6:
+            a += ['-pqmultisigforms=0']   # the forms are on by default since MS-3: this node keeps them off
         return a
 
     def setup_network(self, split=False):
@@ -183,7 +185,7 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         self.nodes[0].generate(ACTIVATION - n0.getblockcount() + 1)
         self.sync_all()
 
-        print('refusals: rqk… (multisig, forms on) and rqb… (Bonsai, not built) in every send call')
+        print('refusals: rqk… (multisig, forms on) and rqb… (Bonsai, no Bonsai height) in every send call')
         rqk = base58check_encode(RQK + bytes(range(32)))
         rqb = base58check_encode(RQB + bytes(range(32)))
         assert rqk.startswith('rqk') and rqb.startswith('rqb'), (rqk, rqb)
@@ -209,8 +211,9 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         for to, text in ((rqk, 'pq-multisig-not-yet'), (rqb, 'nvalid')):
             assert_raises_rpc(text, n0.refundswap, swap['contract'], swap['contractTxid'], swap['contractVout'], to)
         assert_raises_rpc('pqbonsai-not-active', n0.getnewaddress, 'pqbonsai')
-        assert_raises_rpc('unknown post-quantum scheme', n0.z_importpqkey, '3:' + '00' * 60)   # as before beta7
-        assert_raises_rpc('pqseed must be', n0.z_importpqkey, '3:0:0:' + '00' * 60)            # Bonsai's text form: not read here
+        assert_raises_rpc('invalid Bonsai key', n0.z_importpqkey, '3:' + '00' * 60)   # scheme 3 is Bonsai since BZ-3
+        r = n0.z_importpqkey('3:0:0:' + '00' * 60, False)   # Bonsai's text form is read (BZ-4); no Bonsai height: no address
+        assert_equal((r['scheme'], r['address']), (3, ''))
         # a Falcon address is still paid as before
         falcon = n1.getnewaddress('pq')
         assert_equal(decode_pq_address(falcon)[2], FN_DSA)
@@ -257,15 +260,17 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         v = n3.validateaddress(cos)
         assert_equal((v['isvalid'], v['ismine']), (True, True))   # the co-signer key is the wallet's
         stop_node(n3, 3)
-        types = record_types(dump_records(self.options.tmpdir, 3)[1])
-        assert_equal((types.get('pqkey2'), types.get('pqmultisig'), types.get('pqsigcount')), (1, 1, 1))
+        # The three records are kept (with Bonsai and the forms on, beta7 also writes its own look-ahead keys).
+        kept = dict(dump_records(self.options.tmpdir, 3)[1])
+        assert all(k in kept for k, _ in new_recs), 'a hand-written record is gone'
+        assert_equal(record_types([(k, v) for k, v in kept.items()]).get('pqmultisig'), 1)
 
         if self.beta6:
             print('6.25.0-beta6 opens the same file: same balances and next receive address, records kept')
             got6 = self.view(4, binary=self.beta6, beta6=True)
             assert_equal(got6, ref)
-            types = record_types(dump_records(self.options.tmpdir, 4)[1])
-            assert_equal((types.get('pqkey2'), types.get('pqmultisig'), types.get('pqsigcount')), (1, 1, 1))
+            kept = dict(dump_records(self.options.tmpdir, 4)[1])
+            assert all(k in kept for k, _ in new_recs), 'beta6 dropped a record'
             n4 = start_node(4, self.options.tmpdir, self.node_args(4))   # and beta7 again after it
             assert_equal(n4.validateaddress(cos)['ismine'], True)
             stop_node(n4, 4)
@@ -277,8 +282,9 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         n5.encryptwallet('pass5')
         bitcoind_processes[5].wait()
         del bitcoind_processes[5]
-        types = record_types(dump_records(self.options.tmpdir, 5)[1])
-        assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (None, 1))
+        recs5 = dump_records(self.options.tmpdir, 5)[1]
+        assert_equal(record_types(recs5).get('pqkey2'), None)   # every pqkey2, the look-ahead keys of beta7 included
+        assert (ser_str(b'cpqkey2') + key_id) in dict(recs5)
         n5 = start_node(5, self.options.tmpdir, self.node_args(5))
         assert_equal(n5.validateaddress(cos)['ismine'], True)
         n5.walletpassphrase('pass5', 60)
@@ -291,15 +297,15 @@ class WalletPQRecordsTest(BitcoinTestFramework):
             n6.encryptwallet('pass6')
             bitcoind_processes[6].wait()
             del bitcoind_processes[6]
-            types = record_types(dump_records(self.options.tmpdir, 6)[1])
-            assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (1, None))
+            recs6 = dict(dump_records(self.options.tmpdir, 6)[1])
+            assert (ser_str(b'pqkey2') + key_id) in recs6 and record_types(list(recs6.items())).get('cpqkey2') is None
             n6 = start_node(6, self.options.tmpdir, self.node_args(6))
             log = open(os.path.join(self.options.tmpdir, 'node6', 'regtest', 'debug.log'), encoding='utf-8', errors='replace').read()
-            assert 'holds 1 post-quantum keys in plain text' in log, 'no warning at load'
+            assert 'post-quantum keys in plain text' in log, 'no warning at load'   # the count includes beta7's look-ahead keys
             n6.walletpassphrase('pass6', 60)
             stop_node(n6, 6)
-            types = record_types(dump_records(self.options.tmpdir, 6)[1])
-            assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (None, 1))
+            recs6 = dict(dump_records(self.options.tmpdir, 6)[1])
+            assert record_types(list(recs6.items())).get('pqkey2') is None and (ser_str(b'cpqkey2') + key_id) in recs6
             n6 = start_node(6, self.options.tmpdir, self.node_args(6))
             assert_equal(n6.validateaddress(cos)['ismine'], True)
             stop_node(n6, 6)
