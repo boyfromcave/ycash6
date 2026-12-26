@@ -43,8 +43,10 @@ identical qa/rpc-tests/test_framework/yellowback_attest.py
 identical qa/rpc-tests/test_framework/test_yellowback_attest.py
 identical qa/rpc-tests/test_framework/test_yellowback_math_spec.py
 identical qa/rpc-tests/test_framework/test_yellowback_model.py
-identical src/pqkey.h
-identical src/pqkey.cpp
+# ycash6 only: Bonsai wallet keys (beta7 BZ-4)
+shim src/pqkey.h f0899f67cf5476c8d80df097494373ad518cefbbf6d7f1db538372bd17dd021e 5d1bc3f8be8cc2faf9c065adff30a599488dac13657d53d80b7f91c70b3e12fc
+# ycash6 only: Bonsai wallet keys (beta7 BZ-4)
+shim src/pqkey.cpp 6679bd198f54ed9e7ccfabdbe7dcee4a9cc4dbb2bf2c4fc21d2aa377435c7216 a0e1e51f0da05207ef00923659b18fbeabc6204b9639400c491c91d35b1321b4
 identical src/script/pqshared.h
 identical doc/yellowback-spec.md
 identical src/test/vault_fuzz_harness.h
@@ -69,7 +71,8 @@ identical qa/rpc-tests/ycash_ydf_default.py
 identical qa/rpc-tests/ycash_ydf_mandate_end.py
 identical src/test/testnet_params_tests.cpp
 identical qa/rpc-tests/getcoinbasetemplatefor.py
-identical qa/rpc-tests/wallet_pq_coinbase_spend.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/wallet_pq_coinbase_spend.py cd0d0b10220902d2b1f3d148e338c2edc3ac35ba3f5330d077ff3b93aaaf6512 95a5606bd0f68f536ea2c9dae16550244cafa82757265c71f0d56c9396097985
 identical src/test/coinbase_for_tests.cpp
 identical doc/yellowback-testnet-shadow-fork.md
 identical qa/rpc-tests/ycash_bootstrap.py
@@ -81,11 +84,13 @@ identical contrib/docker/ycashd/test_entrypoint.py
 # kept identical by this list, not by discipline (beta2 list item 71).
 identical qa/rpc-tests/wallet_address_matrix.py
 identical qa/rpc-tests/wallet_balance_by_type.py
-identical qa/rpc-tests/wallet_pq_fee_cap.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/wallet_pq_fee_cap.py c68a4b5a12c9c2da6f6af8ba1c459781fa112dc624f5fd9b81d4f3357d2ffdaf 19becdc569d5e631e67514f618dc2f1005c1f4ba52daf5c361aac9797382538a
 identical qa/rpc-tests/wallet_pq_sendmany_lock.py
 identical qa/rpc-tests/wallet_yed_ecc_token.py
 identical qa/rpc-tests/wallet_getnewaddress_type.py
-identical qa/rpc-tests/vault_lock_from.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/vault_lock_from.py 83e457d1524c39fadf7a50dfbeaa350b9dc1b51d7e5870dc02294d8725c53ca2 ddbcff9c5aac60ec82ba4a8bacbb559b0eadd486f7cf47d4b3db68cbc53468a2
 identical qa/rpc-tests/wallet_yed_held_guard.py
 identical qa/rpc-tests/wallet_yed_output_guard.py
 identical qa/rpc-tests/wallet_gettransaction_fee.py

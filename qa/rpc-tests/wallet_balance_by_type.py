@@ -333,7 +333,7 @@ class WalletBalanceByTypeTest(BitcoinTestFramework):
                           spent_confirmed[k + 'transparent_pq'] + Decimal('0.5')))
             assert_equal([(x['pqscheme'], D(x['transparent_pq'])) for x in t['pq_by_scheme']],
                          [(SLH, spent_confirmed[k + 'pq_1']), (FN, spent_confirmed[k + 'pq_2'] + Decimal('0.5'))] +
-                         [(BONSAI, spent_confirmed[k + 'pq_3'])] * (BONSAI in self.schemes()))
+                         ([(BONSAI, spent_confirmed[k + 'pq_3'])] if BONSAI in self.schemes() else []))
         assert_equal((D(n0.z_getbalance(w_e)), D(n0.z_getbalance(w_fn))), (1, Decimal('0.5')))
         w = {r['address']: r for r in n0.listreceivedbyaddress(0, True, True)}
         assert_equal((w[w_fn]['involvesWatchonly'], w[w_fn]['pqscheme'], w[w_fn]['pqschemename']), (True, FN, NAMES[FN]))
