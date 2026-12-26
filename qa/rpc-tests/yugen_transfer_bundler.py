@@ -46,7 +46,7 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import VAULT_BRANCH_ID, assert_equal, nuparams, start_node
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import STUB_SCAN, wait_scanned, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 LEAFVERIFY = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
@@ -80,6 +80,8 @@ if mode == 'submit':
     s = ctl.get('submit', 'accept')
     if s == 'transport':
         out({'error': 'transport: every bundler failed'})
+    if s == 'slow':
+        time.sleep(4)
     if s == 'crash':
         sys.exit(3)   # no answer at all (as a time-out): a bundler may hold it
     if s == 'capacity':
@@ -94,6 +96,7 @@ out({'error': 'stub: unknown mode ' + mode})
 # node it is pointed at (-node), authorised by the credential file (-rpccookiefile); a refusal is its error.
 ENGINE = r'''#!%(py)s
 import base64, json, os, sys, time, urllib.request
+%(scan)s
 d = os.environ['YUGEN_STUB_DIR']
 opts = dict(a[1:].split('=', 1) for a in sys.argv[1:] if a.startswith('-') and '=' in a)
 args = [a for a in sys.argv[1:] if not a.startswith('-')]
@@ -107,18 +110,31 @@ def rpc(m, p):
         return json.loads(urllib.request.urlopen(req, timeout=120).read())
     except urllib.error.HTTPError as e:
         return json.loads(e.read())
+scan()
 if method == 'getaddress':
     print(json.dumps('yqstubaccount0001'))
 elif method in ('send', 'withdraw'):
     ctl = json.load(open(os.path.join(d, 'control.json')))
+    if ctl.get('engine') == 'gone':   # ends while its request is still served
+        import socket
+        body = json.dumps({'id': 1, 'method': 'submittransfer', 'params': [{'tx': ctl['tx'], 'route': 'leaf'}]}).encode()
+        host, port = opts['node'].split(':')
+        c = socket.create_connection((host, int(port)))
+        c.sendall(b'POST / HTTP/1.1\r\nHost: x\r\nAuthorization: Basic %%s\r\nContent-Type: application/json\r\nContent-Length: %%d\r\n\r\n%%s'
+                  %% (base64.b64encode(cred.encode()), len(body), body))
+        time.sleep(2)
+        os._exit(1)
     r = rpc('submittransfer', [{'tx': ctl['tx'], 'route': 'leaf'}])
     if r.get('error'):
         print(json.dumps({'error': r['error']['message']}))
         sys.exit(1)
+    if ctl.get('engine') == 'lost':   # sent, and no answer
+        sys.exit(1)
     # as the engine's mark_pending: the note it spent is pending under the txid the node answered
     wf = os.path.join(opts['datadir'], 'wallet.json')
-    st = json.load(open(wf)) if os.path.exists(wf) else {}
-    st.setdefault('notes', []).append({'nf': r['result']['nf1'], 'v': 100000, 'pending': r['result']['txid'], 'spent_in': None})
+    st = json.load(open(wf))
+    st['notes'].append({'d': '02' + '00' * 6, 'auth': '', 'nkc': '', 'rho': '', 'rcm': '', 'txid': '', 'applied': True,
+                        'pos': 1 << 30, 'height': st['scanned'], 'nf': r['result']['nf1'], 'v': 100000, 'pending': r['result']['txid'], 'spent_in': None})
     json.dump(st, open(wf, 'w'))
     print(json.dumps({'txid': r['result']['txid'], 'nf1': r['result']['nf1'], 'node_answer': r['result']}))
 else:
@@ -140,7 +156,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         for name, body in (('builder', BUILDER), ('engine', ENGINE)):
             p = os.path.join(self.stub, name)
             with open(p, 'w') as f:
-                f.write(body % {'py': sys.executable})
+                f.write(body % {'py': sys.executable, 'scan': STUB_SCAN})
             os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
         self.args = list(YCASH_UPGRADE_ARGS) + [
             '-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32),
@@ -208,6 +224,7 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         self.wait_wallet(lambda: len(node.listunspent(1, 9999999, [ta])) == 1)
         acct = node.z_getnewaddress('yugen')
         assert_equal(acct, 'yqstubaccount0001')
+        wait_scanned(node)
 
         # a stub deposit (its record holds a leaf transaction the transfers below are made from)
         op = node.z_sendmany(ta, [{'address': DEST, 'amount': Decimal('1')}], 1)
@@ -307,6 +324,22 @@ class YugenTransferBundlerTest(BitcoinTestFramework):
         assert_equal(node.yugen_depositstatus(nf5)['kind'], 'transfer')
         assert_equal(node.yugen_depositstatus(nf5)['state'], 'submitted')
         assert_equal([json.loads(l)['method'] for l in open(os.path.join(self.stub, 'engine.log'))][-1], 'withdraw')
+
+        # 3c. the engine fails after the transfer was handed over: sent; or while it is: not known
+        tx8, nf8 = self.transfer_hex()
+        self.control({'tx': tx8, 'engine': 'lost'})
+        r = self.send(acct)
+        assert_equal((r['status'], r['result']['nf1'], r['result']['txid']), ('success', nf8, node.yugen_depositstatus(nf8)['transfer_txid']))
+        tx9, nf9 = self.transfer_hex()
+        self.control({'tx': tx9, 'engine': 'gone', 'submit': 'slow'})
+        r = self.send(acct)
+        assert_equal(r['status'], 'failed', str(r))
+        assert 'not known whether the payment was sent' in r['error']['message'] and 'pay again only if' in r['error']['message'], r
+        self.wait_state(nf9, 'submitted', 60)
+        tx9, nf9 = self.transfer_hex()   # refused: not sent, and said so
+        self.control({'tx': tx9, 'submit': 'capacity'})
+        r = self.send(acct)
+        assert 'capacity' in r['error']['message'] and 'not known' not in r['error']['message'], r
 
         # 4. submittransfer under the node's own credential is the leaf route: no bundler call (the node's verifier
         # refuses the stub's proofs)

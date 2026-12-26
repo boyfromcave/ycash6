@@ -26,6 +26,7 @@
 #include "yugen/verifypool.h"
 #ifdef ENABLE_WALLET
 #include "wallet/rpcwallet.h"
+#include "wallet/yugenaccount.h"
 #endif
 
 #include <map>
@@ -70,7 +71,12 @@ UniValue yugen_getinfo(const UniValue& params, bool fHelp)
     o.pushKV("activation_height", consensus.vUpgrades[Consensus::UPGRADE_YUGEN].nActivationHeight);
     o.pushKV("branch_id", (int64_t)NetworkBranchId(Consensus::UPGRADE_YUGEN, consensus));
     o.pushKV("network", YugenNetworkByte(chainparams));
+#ifdef ENABLE_WALLET
+    // a background scan step shows the wallet's engine the chain up to the step's end (doc/yugen-node.md N-A6)
+    o.pushKV("tip_height", IsYugenEngineRequest() ? yugenwallet::EngineTip(tip) : tip);
+#else
     o.pushKV("tip_height", tip);
+#endif
     o.pushKV("anchor_window", 96);
     o.pushKV("anchor_grid", 16);
     // §13.3.6: the pool cap in force at the tip (the room left for deposits is pool_cap_zat - pool_balance_zat).
@@ -233,6 +239,26 @@ UniValue gettransferstatus(const UniValue& params, bool fHelp)
 
 UniValue sendrawtransaction(const UniValue& params, bool fHelp);
 
+static UniValue SubmitLeaf(const UniValue& txHex)
+{
+#ifdef ENABLE_WALLET
+    // doc/yugen-bundler-first.md rule 4: the wallet's own Yugen engine (its per-call credential, wallet/yugenaccount.cpp)
+    // submits through here; its transfers go to the -yugenbundler list first, the leaf only as the fallback.
+    if (IsYugenEngineRequest() && txHex.isStr()) {
+        if (auto r = YugenEngineSubmitTransfer(txHex.get_str())) return *r;
+    }
+#endif
+    UniValue p(UniValue::VARR);
+    p.push_back(txHex);
+    UniValue txid = sendrawtransaction(p, false);
+    CTransaction tx;
+    DecodeHexTx(tx, txHex.get_str());
+    UniValue o(UniValue::VOBJ);
+    o.pushKV("txid", txid);
+    if (auto t = tx.GetYugenTransfer()) o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
+    return o;
+}
+
 UniValue submittransfer(const UniValue& params, bool fHelp)
 {
     if (fHelp || params.size() != 1 || !params[0].isObject())
@@ -244,21 +270,21 @@ UniValue submittransfer(const UniValue& params, bool fHelp)
     std::string route = req.exists("route") ? req["route"].get_str() : "leaf";
     if (route != "leaf") throw JSONRPCError(RPC_INVALID_PARAMETER, "only the leaf route is served on this node");
 #ifdef ENABLE_WALLET
-    // doc/yugen-bundler-first.md rule 4: the wallet's own Yugen engine (its per-call credential, wallet/yugenaccount.cpp)
-    // submits through here; its transfers go to the -yugenbundler list first, the leaf only as the fallback.
     if (IsYugenEngineRequest() && req["tx"].isStr()) {
-        if (auto r = YugenEngineSubmitTransfer(req["tx"].get_str())) return *r;
+        CTransaction tx;
+        DecodeHexTx(tx, req["tx"].get_str());
+        yugenwallet::EngineSubmit submit(tx);
+        try {
+            const UniValue r = SubmitLeaf(req["tx"]);
+            submit.Done(true);
+            return r;
+        } catch (const UniValue&) {   // refused
+            submit.Done(false);
+            throw;
+        }
     }
 #endif
-    UniValue p(UniValue::VARR);
-    p.push_back(req["tx"]);
-    UniValue txid = sendrawtransaction(p, false);
-    CTransaction tx;
-    DecodeHexTx(tx, req["tx"].get_str());
-    UniValue o(UniValue::VOBJ);
-    o.pushKV("txid", txid);
-    if (auto t = tx.GetYugenTransfer()) o.pushKV("nf1", HexStr(t->nf[0].begin(), t->nf[0].end()));
-    return o;
+    return SubmitLeaf(req["tx"]);
 }
 
 UniValue submitbundle(const UniValue& params, bool fHelp)

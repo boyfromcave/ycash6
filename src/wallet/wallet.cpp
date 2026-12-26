@@ -47,6 +47,7 @@
 #include "crypter.h"
 #include "wallet/asyncrpcoperation_saplingconsolidation.h"
 #include "wallet/asyncrpcoperation_saplingmigration.h"
+#include "wallet/yugenaccount.h"
 
 #include <algorithm>
 #include <assert.h>
@@ -6161,10 +6162,22 @@ uint32_t CWallet::BIP44CoinType() const {
 
 bool CWallet::SetYugenSeed(const CKeyingMaterial& seed)
 {
+    LOCK(cs_wallet);   // before cs_KeyStore: the background thread comes here without a lock
     if (!CCryptoKeyStore::SetYugenSeed(seed)) return false;
     if (!fFileBacked) return true;
-    LOCK(cs_wallet);
     if (!IsCrypted()) return CWalletDB(strWalletFile).WriteYugenSeed(YugenSeedFingerprint(seed), seed);
+    return true;
+}
+
+bool CWallet::DropYugenSeed()
+{
+    LOCK(cs_wallet);
+    const auto rec = CryptedYugenSeedRecord();
+    const auto held = GetYugenSeed();
+    if (!rec.has_value() && !held.has_value()) return true;
+    const uint256 fp = rec.has_value() ? rec->first : YugenSeedFingerprint(held.value());
+    if (fFileBacked && !CWalletDB(strWalletFile).EraseYugenSeed(fp)) return false;
+    ClearYugenSeed();
     return true;
 }
 
@@ -9326,6 +9339,7 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
         if (!walletInstance->IsCrypted()) {
             // generate a new HD seed
             walletInstance->GenerateNewSeed();
+            yugenwallet::NoteNewWallet(walletInstance);
         }
     }
     // 6.20.0 (review B I-2): the post-quantum key lookahead (an encrypted wallet derives it at walletpassphrase).

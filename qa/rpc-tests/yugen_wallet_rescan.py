@@ -42,7 +42,7 @@ from test_framework.util import (
 )
 from yugen_wallet_encrypted import YugenWalletEncryptedTest
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import known_balance, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -138,7 +138,7 @@ class YugenWalletRescanTest(BitcoinTestFramework):
     def anchored(self, node, addr, want, timeout=600):
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if zat(node.z_getbalance(addr)) >= want:
+            if zat(known_balance(node, addr)) >= want:
                 return
             time.sleep(2)
             self.mine(1)

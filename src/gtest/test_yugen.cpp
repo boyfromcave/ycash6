@@ -3106,6 +3106,7 @@ TEST(Yugen, DepositSighashSigningRoundTrip) {
 // writes the bundle to wallet.dat as mined.
 #include "wallet/wallet.h"
 #include "wallet/yugenaccount.h"
+#include "wallet/yugentags.h"
 TEST(Yugen, WalletBundleRecordView) {
     YugenChain c("accept");
     VbBundle vb;
@@ -3392,3 +3393,53 @@ TEST(Yugen, BundleDepositNeverShares) {
     EXPECT_EQ(block({sig(0, SIGHASH_PQ_SHARED), CScript()}), refused);
     EXPECT_EQ(block({sig(0, SIGHASH_PQ_SHARED), sig(1, SIGHASH_ALL)}), refused);
 }
+
+#ifdef ENABLE_WALLET
+// The hashes the node uses to find an account's own outputs, against the specification's vectors (keys, tags, request, note).
+TEST(Yugen, WalletTags)
+{
+    using namespace yugenwallet;
+    const auto h32 = [](const std::string& s) { Hash32 a{}; const auto b = ParseHex(s); std::copy(b.begin(), b.end(), a.begin()); return a; };
+    const auto seed = ParseHex("7af61d9a8d3903d2621bb06309ca115a1ea3e22a65fb33689616cb9c79f43be5");
+    const TagKeys k(CKeyingMaterial(seed.begin(), seed.end()), 0);
+    EXPECT_EQ(HexStr(k.ovk), "36a0a17c9b7a6ce4884ce6991ef266631b2e9414ef7fd883fdf53b06f887c924");
+    EXPECT_EQ(HexStr(k.ivk), "1c4a227a03ad1ad6fc47fdf75dc46d0ceaa65452de8b321f68d6df2da2d2e30d");
+    EXPECT_NE(HexStr(TagKeys(CKeyingMaterial(seed.begin(), seed.end()), 1).ovk), HexStr(k.ovk));
+    EXPECT_EQ(HexStr(OutgoingTag(h32("2cd0ed602fe8f1b618563c7f7bb5c002ff29511322aad94fc0b7d07bc219f0f2"), 11, 1)), "20e9afc93f3ed8b9");
+    const Hash32 key = RequestKey(h32("c4de752ab5b4494d24ab854c15f27b966128ccae5e57048e775b4bc6ea9d306c"), 2003, 5);
+    EXPECT_EQ(HexStr(key), "afa4796c1ffb7a607f0b00d58f0535ae4f5b382cd77507425c195d0c33a89ce2");
+    const auto nonce = OutputNonce(h32("577ede06b9a8636570f080e822e36fab202ffb434dcf51a217c84f6f31557703"), 2);
+    EXPECT_EQ(HexStr(nonce), "992a32055d39ed47");
+    EXPECT_EQ(HexStr(RequestTag(key, nonce)), "b1d140237e19");
+    const auto auth = ParseHex("8eace9e1e58d91ed492872995afe52859e616a0b5268472e821307de56d3ef30"), nkc = ParseHex("f302dffa7b24eb1fd980e39e5ae9ab585ab0b70b0a53da0a494dd90a7094071ed685ef098d4ce3d851da1fe942a89b04");
+    const auto rho = ParseHex("09ac7c0e967df2ca8e338b54af6966b0d42129422d71082b46a0d5842d586e52abd4c3575bb32a49c2dc2c90a95a65df");
+    const auto rcm = ParseHex("ae517a1838e254c2e26c9ff51ff5ca459c71325ec1f7387e3a5bf32b4a8367ac");
+    EXPECT_EQ(HexStr(NoteCommitment(18446744073709551615ULL, auth, nkc, rho, rcm)),
+              "3d241f1cd1d4c9f4e04239e88a3246f0ba3e3bcf5cb42a3a9255ee90b6de7c16f5340b83e5545faecf3ca1f26c61aad1");
+    EXPECT_TRUE(NoteCommitment(1, auth, nkc, rho, nkc).empty());
+}
+
+// A background scan step that is too long is never repeated as it was, down to one block, and grows back up to the option.
+TEST(Yugen, ScanStepFollowsItsTime)
+{
+    EXPECT_EQ(yugenwallet::NextScanStep(1000, 300, true, 1000), 250);
+    EXPECT_EQ(yugenwallet::NextScanStep(1000, 31, false, 1000), 500);
+    EXPECT_EQ(yugenwallet::NextScanStep(1000, 20, false, 1000), 1000);
+    EXPECT_EQ(yugenwallet::NextScanStep(250, 1, false, 1000), 500);
+    EXPECT_EQ(yugenwallet::NextScanStep(700, 1, false, 1000), 1000);
+    for (int step = 100000, n = 0; step > 1; n++) {
+        const int next = yugenwallet::NextScanStep(step, 300, true, 100000);
+        ASSERT_LT(next, step);
+        ASSERT_LT(n, 10);
+        step = next;
+    }
+    EXPECT_EQ(yugenwallet::NextScanStep(1, 300, true, 1000), 1);
+    EXPECT_EQ(yugenwallet::NextScanStep(1, 1000, false, 1000), 1);
+}
+
+// submittransfer of an engine whose run is over sends nothing.
+TEST(Yugen, NoSubmitAfterTheRun)
+{
+    EXPECT_THROW(yugenwallet::EngineSubmit{CTransaction()}, UniValue);
+}
+#endif

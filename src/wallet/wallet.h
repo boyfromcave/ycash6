@@ -2736,6 +2736,8 @@ public:
     //! DB_TXN_WRITE_NOSYNC), syncs the files (F_FULLFSYNC on macOS), then reads the record back and compares it
     //! with the seed held in memory. Only after this may a copy of the seed elsewhere be destroyed.
     bool YugenSeedDurable();
+    //! Erases the Yugen seed record. Only for a never-used account that the recovery phrase gives back.
+    bool DropYugenSeed();
     bool SetCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret);
     bool LoadYugenSeed(const CKeyingMaterial& seed);
     bool LoadCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& seed);

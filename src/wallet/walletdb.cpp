@@ -1767,6 +1767,14 @@ bool CWalletDB::ReadYugenSeed(const uint256& seedFp, CKeyingMaterial& plain, std
     return p || c;
 }
 
+bool CWalletDB::EraseYugenSeed(const uint256& seedFp)
+{
+    nWalletDBUpdateCounter++;
+    const bool p = Erase(std::make_pair(std::string("yugenseed"), seedFp));
+    const bool c = Erase(std::make_pair(std::string("cyugenseed"), seedFp));
+    return p && c;   // true for a record that is not there
+}
+
 bool CWalletDB::WriteCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret)
 {
     nWalletDBUpdateCounter++;

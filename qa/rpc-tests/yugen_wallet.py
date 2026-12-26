@@ -38,7 +38,7 @@ from test_framework.util import (
     start_node, start_nodes, stop_node, sync_blocks, sync_mempools,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import known_balance, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -130,7 +130,7 @@ class YugenWalletTest(BitcoinTestFramework):
     def anchored(self, node, addr, want):
         """Mines until `addr`'s spendable balance reaches `want` (the note under the wallet's anchor)."""
         def ok():
-            return zat(node.z_getbalance(addr)) >= want
+            return zat(known_balance(node, addr)) >= want
         return self.wait_for('spendable %d at %s' % (want, addr), ok, timeout=600, mine_every=True)
 
     def run_test(self):
@@ -255,7 +255,7 @@ class YugenWalletTest(BitcoinTestFramework):
         shutil.rmtree(ydir)
         self.nodes[0] = n0 = start_node(0, self.options.tmpdir, ARGS)
         connect_nodes_bi(self.nodes, 0, 1)
-        assert 'yugen' in n0.z_gettotalbalance() and n0.z_gettotalbalance()['yugen'] == '0.00'
+        assert n0.z_gettotalbalance()['yugen_status'] in ('no_account', 'scanning')   # not a balance yet (N-A6)
         n0.z_importwallet(dump)
         assert_equal(n0.z_getnewaddress('yugen'), a)      # same seed, same address
         self.mine_to(self.next_boundary())

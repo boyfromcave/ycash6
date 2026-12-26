@@ -449,8 +449,16 @@ class SpendMatrixTest(BitcoinTestFramework):
     def yc_received(self, txid):
         return [r for r in self.nodes[1].z_listreceivedbyaddress(self.yc_dst, 0) if r['txid'] == txid]
 
-    def yc_balance(self, node, addr):
-        return zat(node.z_getbalance(addr, 0))
+    def yc_balance(self, node, addr, minconf=0):
+        """z_getbalance, again while it says that the balance is not known yet (the engine is busy)."""
+        for _ in range(60):
+            try:
+                return zat(node.z_getbalance(addr, minconf))
+            except JSONRPCException as e:
+                if e.error['code'] != -4 or 'not known yet' not in e.error['message']:
+                    raise
+            time.sleep(1)
+        raise AssertionError('the balance of %s stays unknown' % addr)
 
     def ycashd_from(self, d, memo, amount):
         """ONE z_sendmany from node 0's Yugen account to any recipient."""
@@ -589,7 +597,7 @@ class SpendMatrixTest(BitcoinTestFramework):
         h = n2.getblockcount() + 1
         self.mine(1)
         self.mine_to_anchor(h)
-        assert_equal(zat(n0.z_getbalance(self.yc_src)), zat(10))
+        assert_equal(self.yc_balance(n0, self.yc_src, 1), zat(10))
         print('  ycashd Yugen account %s funded with 10' % self.yc_src[:20])
 
         rows = []

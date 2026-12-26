@@ -37,7 +37,7 @@ from test_framework.util import (
     start_node, start_nodes, stop_node, sync_blocks, sync_mempools,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
-from test_framework.yugen_util import yugen_helper
+from test_framework.yugen_util import known_balance, yugen_helper
 
 YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -143,7 +143,7 @@ class YugenWalletEncryptedTest(BitcoinTestFramework):
     def anchored(self, node, addr, want, timeout=600):
         t0 = time.time()
         while time.time() - t0 < timeout:
-            if zat(node.z_getbalance(addr)) >= want:
+            if zat(known_balance(node, addr)) >= want:
                 return
             time.sleep(2)
             self.mine(1)
@@ -166,6 +166,20 @@ class YugenWalletEncryptedTest(BitcoinTestFramework):
 
     def body(self):
         n0, n1 = self.nodes
+        # 1. an earlier version's account state on node 1. Before Yugen is active, so that encryptwallet has to move the
+        # seed: from then on the background thread would
+        ydir1 = os.path.join(self.datadir(1), 'regtest', 'yugenwallet')
+        os.makedirs(ydir1, exist_ok=True)
+        legacy = {'seed': LEGACY, 'network': 2, 'scanned': None, 'leaves': [], 'sizes': {}, 'requests': [],
+                  'next_change': 0, 'otag_counters': {}, 'dummy_counter': 0, 'notes': [], 'deposit_utxos': []}
+        with open(os.path.join(ydir1, 'wallet.json'), 'w') as f:
+            json.dump(legacy, f)
+        os.chmod(os.path.join(ydir1, 'wallet.json'), 0o644)
+        time.sleep(3)
+        with open(os.path.join(ydir1, 'wallet.json')) as f:
+            assert_equal(json.load(f)['seed'], LEGACY)
+        n1 = self.encrypt(1)
+        assert_no_seed(self.datadir(1), LEGACY)
         self.mine(140)
 
         # 0. N-A2 vector
@@ -176,16 +190,7 @@ class YugenWalletEncryptedTest(BitcoinTestFramework):
         assert 'seed' not in json.load(open(sf0)) and stat.S_IMODE(os.stat(sf0).st_mode) == 0o600
         print('0 N-A2 vector ok; the state file holds no seed')
 
-        # 1. migration of an earlier version's state file by encryptwallet
-        ydir1 = os.path.join(self.datadir(1), 'regtest', 'yugenwallet')
-        os.makedirs(ydir1, exist_ok=True)
-        legacy = {'seed': LEGACY, 'network': 2, 'scanned': None, 'leaves': [], 'sizes': {}, 'requests': [],
-                  'next_change': 0, 'otag_counters': {}, 'dummy_counter': 0, 'notes': [], 'deposit_utxos': []}
-        with open(os.path.join(ydir1, 'wallet.json'), 'w') as f:
-            json.dump(legacy, f)
-        os.chmod(os.path.join(ydir1, 'wallet.json'), 0o644)
-        n1 = self.encrypt(1)
-        assert_no_seed(self.datadir(1), LEGACY)
+        # 1. (continued) the wallet has the seed
         try:
             n1.z_getnewaddress('yugen')
             raise AssertionError('locked: a new Yugen address needs the seed')

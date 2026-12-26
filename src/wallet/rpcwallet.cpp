@@ -2997,6 +2997,7 @@ UniValue walletpassphrase(const UniValue& params, bool fHelp)
     // No need to check return values, because the wallet was unlocked above
     pwalletMain->UpdateNullifierNoteMap();
     pwalletMain->TopUpKeyPool();
+    yugenwallet::Wake();   // the Yugen account is made, or its scan goes on, now (N-A6)
 
     int64_t nSleepTime = params[1].get_int64();
     LOCK(cs_nWalletUnlockTime);
@@ -3191,6 +3192,8 @@ UniValue encryptwallet(const UniValue& params, bool fHelp)
             + HelpExampleRpc("encryptwallet", "\"my pass phrase\"")
         );
 
+    std::optional<yugenwallet::EngineHold> yugenHold;   // the Yugen seed moves with no engine running, before the locks
+    if (!fHelp) yugenHold.emplace(60);
     LOCK2(cs_main, pwalletMain->cs_wallet);
 
     if (fHelp)
@@ -5049,6 +5052,9 @@ UniValue z_getbalance(const UniValue& params, bool fHelp)
             "3. inZat            (bool, optional, default=false) Get the result amount in " + MINOR_CURRENCY_UNIT + " (as an integer).\n"
             "\nResult:\n"
             "amount              (numeric) The total amount in " + CURRENCY_UNIT + "(or " + MINOR_CURRENCY_UNIT + " if inZat is true) received at this address.\n"
+            "                    For a Yugen address error -4, \"the balance is not known yet\", while the account is not scanned to\n"
+            "                    the tip or the mailbox hosts are not read (z_gettotalbalance, yugen_status); a locked wallet\n"
+            "                    cannot scan. It can take 20 s; ask again later.\n"
             "\nExamples:\n"
             "\nThe total amount received by address \"myaddress\"\n"
             + HelpExampleCli("z_getbalance", "\"myaddress\"") +
@@ -5064,7 +5070,7 @@ UniValue z_getbalance(const UniValue& params, bool fHelp)
         if (!yugenwallet::Exists() || !yugenwallet::IsOwnAddress(params[0].get_str()))
             throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "From address does not belong to this node, Yugen address not found.");
         int nMinDepth = parseMinconf(1, params, 1, std::nullopt);
-        auto b = yugenwallet::GetBalances();
+        auto b = yugenwallet::KnownBalances();   // an amount alone cannot say that it is not all (N-A6)
         CAmount v = b.spendable + (nMinDepth == 0 ? b.pending : 0);
         if (params.size() > 2 && params[2].get_bool()) return v;
         return ValueFromAmount(v);
@@ -5397,7 +5403,19 @@ UniValue z_gettotalbalance(const UniValue& params, bool fHelp)
             "      \"pqschemename\": \"name\",   (string) \"SLH-DSA-SHA2-128s\" (1) or \"FN-DSA-512\" (2)\n"
             "      \"transparent_pq\": xxxxx   (numeric) this scheme's part of transparent_pq\n"
             "    }, ...\n"
-            "  ]\n"
+            "  ],\n"
+            "  \"yugen\": xxxxx,           (string) the Yugen account's spendable notes, in total; this and the yugen_ fields only on\n"
+            "                             a node with a Yugen height and -yugenprover\n"
+            "  \"yugen_pending\": xxxxx,   (string) its notes not yet spendable\n"
+            "  \"yugen_outgoing_pending\": xxxxx, (string) its payments waiting for the next sync\n"
+            "  \"yugen_error\": \"text\",   (string, optional) the engine failed; the amounts are those of the last state\n"
+            "  \"yugen_status\": \"name\",  (string) whether the Yugen amounts are all: only \"complete\" and \"inactive\" (Yugen is not\n"
+            "                             active yet) say so. \"no_account\": no account yet (it is made without any call);\n"
+            "                             \"locked\": not scanned to the tip, goes on at the next walletpassphrase; \"scanning\":\n"
+            "                             in progress; \"incomplete\": no -yugenhosts, so payments only they show are missing\n"
+            "  \"yugen_scanned_height\": n, (numeric or null) the chain is scanned for the account up to this block\n"
+            "  \"yugen_last_sync\": n,     (numeric or null) the mailbox hosts are read up to this block\n"
+            "  \"yugen_sync_incomplete\": \"text\" (string or null) why the amounts may not be all\n"
             "}\n"
             "\nEvery figure counts an output by its confirmations alone: at minconf 1 (the default) an unconfirmed output\n"
             "is left out even when it is this wallet's own change (getwalletinfo's balance counts that); minconf 0 counts\n"
@@ -5416,10 +5434,14 @@ UniValue z_gettotalbalance(const UniValue& params, bool fHelp)
 
     // The Yugen account (N-A1), fetched before the locks (its engine calls back into this node).
     std::optional<yugenwallet::Balances> yugenBal;
+    yugenwallet::ScanStatus yugenScan;   // of the state the amounts are from
     std::string yugenErr;
-    if (yugenwallet::Exists()) {
-        try { yugenBal = yugenwallet::GetBalances(); }
-        catch (const UniValue& e) { yugenErr = find_value(e, "message").getValStr(); }
+    if (yugenwallet::Configured()) {
+        try { yugenBal = yugenwallet::GetBalances(true, &yugenScan); }
+        catch (const UniValue& e) {   // the last state's amounts, not 0; yugen_error and yugen_status say so
+            yugenErr = find_value(e, "message").getValStr();
+            yugenBal = yugenwallet::GetBalances(false, &yugenScan);
+        }
     }
 
     LOCK2(cs_main, pwalletMain->cs_wallet);
@@ -5449,6 +5471,11 @@ UniValue z_gettotalbalance(const UniValue& params, bool fHelp)
         result.pushKV("yugen_pending", FormatMoney(yugenBal.has_value() ? yugenBal->pending : 0));
         result.pushKV("yugen_outgoing_pending", FormatMoney(yugenBal.has_value() ? yugenBal->outgoing : 0));
         if (!yugenErr.empty()) result.pushKV("yugen_error", yugenErr);
+        // Whether these amounts are all of it (doc/yugen-node.md N-A6).
+        result.pushKV("yugen_status", yugenScan.status);
+        result.pushKV("yugen_scanned_height", yugenScan.scanned.has_value() ? UniValue(yugenScan.scanned.value()) : NullUniValue);
+        result.pushKV("yugen_last_sync", yugenScan.lastSync.has_value() ? UniValue(yugenScan.lastSync.value()) : NullUniValue);
+        result.pushKV("yugen_sync_incomplete", yugenScan.incomplete.empty() ? NullUniValue : UniValue(yugenScan.incomplete));
     }
     result.pushKV("total", FormatMoney(nTotalBalance));
     // The split by address type (beta2 item 15), by the rule transparent follows: ECC = transparent minus its PQ part.
@@ -6945,6 +6972,20 @@ static void YugenDepositFallback(YugenDeposit& d, const std::string& why)
     }
 }
 
+std::set<std::string> YugenOpenTransferNullifiers()
+{
+    std::set<std::string> r;
+    std::lock_guard<std::mutex> g(yugenDepMutex);
+    YugenDepositLoad();
+    for (const auto& [k, d] : yugenDeposits) {
+        CMutableTransaction mtx;
+        if (!d.transfer || !YugenDepositOpen(d.state) || !YugenDecodeTx(mtx, d.depHex)) continue;
+        const auto t = CTransaction(mtx).GetYugenTransfer();
+        if (t) for (const auto& nf : t->nf) r.insert(HexStr(nf.begin(), nf.end()));
+    }
+    return r;
+}
+
 static void YugenResumeHop(YugenDeposit& d, int h);   // after AsyncRPCOperation_yugensend
 
 // One pass over the open deposits. The bundler calls and the broadcast run without yugenDepMutex held; a record
@@ -7369,6 +7410,8 @@ static UniValue YugenSendMany(const UniValue& params, const KeyIO& keyIO)
 UniValue z_sendmany(const UniValue& params, bool fHelp);
 static const CAmount YUGEN_SAPLING_HOP_FEE = 1000;   // yewd facade SAPLING_HOP_FEE (Y-W9)
 
+static const std::string YUGEN_NOT_AGAIN = strprintf("pay again only if listtransactions does not show it %d blocks from now", YUGEN_ANCHOR_WINDOW);
+
 class AsyncRPCOperation_yugenaccount : public AsyncRPCOperation {
 public:
     enum Kind { TO_YUGEN, TO_TRANSPARENT, TO_SAPLING };
@@ -7433,7 +7476,7 @@ private:
             UniValue r = yugenwallet::Call("send", Arr3(to_, amount_, memoText_));
             if (!find_value(r, "txid").isNull()) return r;
             // decision Y-16: queued for the next scheduled sync; the scheduler thread sends it
-            const int64_t id = find_value(r, "id").get_int64();
+            const std::string id = find_value(r, "id").getValStr();
             {
                 LOCK(pendingLock_);
                 pendingMsg_ = find_value(r, "message").getValStr();
@@ -7445,8 +7488,8 @@ private:
                 bool found = false;
                 const UniValue& ps = find_value(st, "pending_sends");
                 if (ps.isArray()) for (const auto& p : ps.getValues()) {
-                    if (p["id"].get_int64() != id) continue;
-                    const std::string s = p["state"].get_str();
+                    if (p["id"].getValStr() != id) continue;
+                    const std::string s = p["state"].getValStr();
                     if (s == "sent") {
                         UniValue o(UniValue::VOBJ);
                         o.pushKV("txid", p["txid"]);
@@ -7455,10 +7498,12 @@ private:
                         o.pushKV("queued_at", p["queued"]);
                         return o;
                     }
+                    if (s != "waiting" && yugenwallet::UnrecordedTransfer())
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: it is not known whether the queued payment was sent (" + p["error"].getValStr() + "); " + YUGEN_NOT_AGAIN);
                     if (s != "waiting") throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: " + p["error"].getValStr());
                     found = true;
                 }
-                if (!found) throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen: queued payment %d is no longer in the account", id));
+                if (!found) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: queued payment " + id + " is not in the account's state: it is not known whether it was sent; " + YUGEN_NOT_AGAIN);
             }
         }
         if (kind_ == TO_TRANSPARENT) return yugenwallet::Call("withdraw", Arr3(to_, amount_, ""));

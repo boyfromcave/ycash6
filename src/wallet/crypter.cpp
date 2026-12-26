@@ -477,6 +477,13 @@ bool CCryptoKeyStore::SetCryptedYugenSeed(const uint256& seedFp, const std::vect
     return true;
 }
 
+void CCryptoKeyStore::ClearYugenSeed()
+{
+    LOCK(cs_KeyStore);
+    yugenSeed = std::nullopt;
+    cryptedYugenSeed = std::nullopt;
+}
+
 bool CCryptoKeyStore::HaveYugenSeed() const
 {
     LOCK(cs_KeyStore);
