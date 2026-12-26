@@ -432,8 +432,8 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
             "                addr= and yecaddr= may be in the form used before D-9 (2-byte version || scheme byte, e.g.\n"
             "                \"rq4…\"/\"yr…\"), so a dump made before the change still imports: the one place the node\n"
             "                accepts that form; everywhere else it is refused.\n"
-            "                A Bonsai (scheme 3) key is \"3:<mode>:<index>:<120 hex>\" (bonsai.md §4.3), refused while this\n"
-            "                node has no Bonsai.\n"
+            "                A Bonsai (scheme 3) key is \"3:<mode>:<index>:<120 hex>\" (bonsai.md §4.3), refused as an unknown\n"
+            "                scheme while this node has no Bonsai.\n"
             "2. rescan       (boolean, optional, default=true) Rescan the chain for the key's transactions\n"
             "3. \"label\"      (string, optional, default=\"\") The address book label\n"
             "\nResult:\n"
@@ -466,12 +466,11 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
     if (boost::algorithm::starts_with(arg, "pqseed="))
         arg = arg.substr(7);
 
-    // beta7 (IN-8): a Bonsai key is a pqkey2 record of its own, read by Bonsai's import (wallet/pqbonsai.h).
-    if (boost::algorithm::starts_with(arg, "3:")) {
+    // beta7 (IN-8): a Bonsai key is a pqkey2 record of its own, read by Bonsai's import (wallet/pqbonsai.h). A node
+    // without Bonsai refuses scheme 3 below as an unknown scheme, as before.
+    if (pq::BonsaiBuilt() && boost::algorithm::starts_with(arg, "3:")) {
         for (std::string& w : words) memory_cleanse(&w[0], w.size());
         memory_cleanse(&arg[0], arg.size());
-        if (!pq::BonsaiBuilt())
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "pqbonsai-not-active: this node has no Bonsai (scheme 3) keys");
         const bool fRescan = params.size() > 1 && !params[1].isNull() ? params[1].get_bool() : true;
         const std::string strLabel = params.size() > 2 && !params[2].isNull() ? params[2].get_str() : "";
         int64_t nTimeBegin = chainActive.Tip()->GetBlockTime();

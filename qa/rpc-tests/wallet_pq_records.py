@@ -10,8 +10,8 @@ beta7 IN-8, the wallet hooks (docs/plans/beta7/sections/00-integration.md §2.6 
    height H_U above the chain (-pqfeaturesuseheight), an rqk… address decodes and is refused with pq-multisig-not-yet
    by sendtoaddress, sendmany, z_sendmany,
    z_mergetoaddress, claimswap and refundswap. An rqb… address (Bonsai) decodes nowhere on a node without Bonsai and
-   is refused as invalid by the same calls; getnewaddress "pqbonsai" and z_importpqkey "3:…" are refused with
-   pqbonsai-not-active.
+   is refused as invalid by the same calls; getnewaddress "pqbonsai" is refused with pqbonsai-not-active, and
+   z_importpqkey "3:…" as an unknown scheme, as before.
 2. The new records in a wallet file. A co-signer key record ("pqkey2", role 1), a policy ("pqmultisig") and a
    signature counter ("pqsigcount") are written into a wallet by hand (db_dump / db_load). beta7 loads the wallet:
    the co-signer key is the wallet's, the next receive address and the balances are those of the same wallet without
@@ -209,7 +209,7 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         for to, text in ((rqk, 'pq-multisig-not-yet'), (rqb, 'nvalid')):
             assert_raises_rpc(text, n0.refundswap, swap['contract'], swap['contractTxid'], swap['contractVout'], to)
         assert_raises_rpc('pqbonsai-not-active', n0.getnewaddress, 'pqbonsai')
-        assert_raises_rpc('pqbonsai-not-active', n0.z_importpqkey, '3:0:0:' + '00' * 60)
+        assert_raises_rpc('unknown post-quantum scheme', n0.z_importpqkey, '3:0:0:' + '00' * 60)   # as before beta7
         # a Falcon address is still paid as before
         falcon = n1.getnewaddress('pq')
         assert_equal(decode_pq_address(falcon)[2], FN_DSA)
