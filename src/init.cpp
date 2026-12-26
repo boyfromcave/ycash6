@@ -2503,6 +2503,16 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 if (!mapBlockIndex.empty() && mapBlockIndex.count(chainparams.GetConsensus().hashGenesisBlock) == 0)
                     return InitError(_("Incorrect or no genesis block found. Wrong datadir for network?"));
 
+                // A database built with -insightexplorer or -lightwalletd turns the address index on (LoadBlockIndexDB),
+                // which lives in the insight database, open only with either option. Refuse here: under
+                // -reindex-chainstate InitBlockIndex connects the genesis block before the option checks below.
+                if (fAddressIndex && !pinsightExplorerDB) {
+                    strLoadError = fTimestampIndex
+                        ? _("You need to rebuild the database using -reindex to change -insightexplorer")
+                        : _("You need to rebuild the database using -reindex to change -lightwalletd");
+                    break;
+                }
+
                 // Initialize the block index (no-op if non-empty database was already loaded)
                 if (!InitBlockIndex(chainparams)) {
                     strLoadError = _("Error initializing block database");

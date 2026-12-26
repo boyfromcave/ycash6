@@ -803,8 +803,9 @@ bool CInsightExplorerDB::ReadTimestampIndex(unsigned int high, unsigned int low,
             break;
         }
         if (fActiveOnly) {
-            CBlockIndex* pblockindex = mapBlockIndex[key.second.blockHash];
-            if (chainActive.Contains(pblockindex)) {
+            // A row can name a block the block tree does not know (rewound or lost in a kill): it is not active.
+            BlockMap::const_iterator mi = mapBlockIndex.find(key.second.blockHash);
+            if (mi != mapBlockIndex.end() && mi->second && chainActive.Contains(mi->second)) {
                 hashes.push_back(std::make_pair(key.second.blockHash, key.second.timestamp));
             }
         } else {

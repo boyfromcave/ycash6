@@ -311,6 +311,7 @@ BASE_SCRIPTS= [
     'z_validateaddress_nowallet.py',
     'spentindex.py',
     'timestampindex.py',
+    'index_robust.py',
     'decodescript.py',
     'blockchain.py',
     'disablewallet.py',

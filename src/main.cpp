@@ -3439,6 +3439,13 @@ bool ReadBlockUndo(CBlockUndo& blockundo, const CBlockIndex* pindex)
     return UndoReadFromDisk(blockundo, pos, pindex->pprev->GetBlockHash());
 }
 
+/** The height of the block of a restored output: the undo data holds it only for a transaction's last output. */
+static int CoinsHeight(const CCoinsViewCache& view, const uint256& txid, const CTxInUndo& undo)
+{
+    const CCoins* coins = view.AccessCoins(txid);
+    return coins ? coins->nHeight : undo.nHeight;
+}
+
 /**
  * Apply the undo operation of a CTxInUndo to the given chain state.
  * @param undo The undo object.
@@ -3591,7 +3598,7 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
                     addressIndex.push_back(make_pair(
                         CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, j, true), undo.txout.nValue * -1));
                     addressUnspentIndex.push_back(make_pair(CAddressUnspentKey(scriptType, addrHash, prevouts[j].hash, prevouts[j].n),
-                        CAddressUnspentValue(undo.txout.nValue, undo.txout.scriptPubKey, undo.nHeight)));
+                        CAddressUnspentValue(undo.txout.nValue, undo.txout.scriptPubKey, CoinsHeight(view, prevouts[j].hash, undo))));
                 }
                 if (fSpentIndex)
                     spentIndex.push_back(make_pair(CSpentIndexKey(prevouts[j].hash, prevouts[j].n), CSpentIndexValue()));
@@ -3634,7 +3641,7 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
                         // restore unspent index
                         addressUnspentIndex.push_back(make_pair(
                             CAddressUnspentKey(scriptType, addrHash, input.prevout.hash, input.prevout.n),
-                            CAddressUnspentValue(prevout.nValue, prevout.scriptPubKey, undo.nHeight)));
+                            CAddressUnspentValue(prevout.nValue, prevout.scriptPubKey, CoinsHeight(view, input.prevout.hash, undo))));
                     }
                 }
                 // insightexplorer
