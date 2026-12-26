@@ -320,9 +320,18 @@ class WalletPQRecordsTest(BitcoinTestFramework):
                 n6 = start_node(6, self.options.tmpdir, self.node_args(6), stderr=err6)
                 assert_equal(n6.validateaddress(cos)['ismine'], True)
                 stop_node(n6, 6)
+                err6.seek(0)
+                assert_equal(err6.read(), b'')   # the record is encrypted now: no warning, nothing else
 
         # the test framework stops self.nodes at the end
         self.nodes = [self.start(i) for i in range(2)]
+        # node 0's stderr holds only its -atomicswaps warning, once per start
+        warn = ("Warning: -atomicswaps is enabled without -txindex. Local swaps (where this wallet is the initiator or"
+                " participant) work fully, but resolving the status of a historical third-party claim/refund may report"
+                " 'unknown'. Enable -txindex if you need to audit swaps this wallet is not a party to.")
+        with open(os.path.join(self.options.tmpdir, 'node0-stderr.log'), encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+        assert lines and all(l == warn for l in lines), lines
 
 
 if __name__ == '__main__':
