@@ -121,6 +121,7 @@ class UpdateInPlaceTest(BitcoinTestFramework):
 
         print('1. beta6 mines a block with an output %s' % self.form_hex)
         old = start_node(0, tmp, self.node_args(new=False), binary=old_bin)
+        self.nodes = [old]   # a failed step still stops it: wait_bitcoinds waits for every started node
         info = old.getnetworkinfo()
         print('    node 0: %s' % info['subversion'])
         assert '6.25.0' in info['subversion'], info['subversion']
@@ -152,9 +153,11 @@ class UpdateInPlaceTest(BitcoinTestFramework):
             kog.wait_tip(before[0], 'the beta6 koganyd follows the beta6 ycashd')
             kog.stop()
         stop_node(old, 0)
+        self.nodes = []
 
         print('2. this build on the same directory')
         node = start_node(0, tmp, self.node_args())
+        self.nodes = [node]
         if kog.active:
             kog.start(self.node_args(), new=True)       # no -reindex: it must start on the beta6 directory
             kog.wait_tip(before[0], 'the beta7 koganyd starts on the beta6 directory')
@@ -179,6 +182,7 @@ class UpdateInPlaceTest(BitcoinTestFramework):
             kog.wait_tip(node.getbestblockhash(), 'the beta7 koganyd follows the spend')
             kog.stop()
         stop_node(node, 0)
+        self.nodes = []
         node = start_node(0, tmp, self.node_args())
         self.nodes = [node]
         if kog.active:
