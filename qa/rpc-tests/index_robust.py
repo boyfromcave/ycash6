@@ -16,6 +16,9 @@ Index reads and starts after rewinds, kills and rebuilds. One node per case, so 
 5. After invalidateblock, a restart with -reindex-chainstate and new blocks, the chain is fully notified (regtest).
 6. getblockhashes with noOrphans after invalidateblock, no restart: rows of blocks the block tree knows off the
    active chain are left out.
+7. A kill after a reorg onto a fork block the block tree had flushed (known, off the active chain at the restart,
+   the old chain longer):
+   the address rows of the fork blocks are undone, and getaddressdeltas answers what the active chain holds.
 Run one case with --case=N.
 """
 
@@ -40,12 +43,12 @@ class IndexRobustTest(BitcoinTestFramework):
 
     def __init__(self):
         super().__init__()
-        self.num_nodes = 6
+        self.num_nodes = 8
         self.cache_behavior = 'clean'
         self.setup_clean_chain = True
 
     def add_options(self, parser):
-        parser.add_option('--case', dest='case', type='int', default=0, help='run one case (1-6)')
+        parser.add_option('--case', dest='case', type='int', default=0, help='run one case (1-7)')
 
     def setup_chain(self):
         initialize_chain_clean(self.options.tmpdir, self.num_nodes)
@@ -181,8 +184,48 @@ class IndexRobustTest(BitcoinTestFramework):
         self.active_only(node)
         self.stop(5)
 
+    def coinbase_addrs(self, node, blockhash):
+        return set(a for o in node.getblock(blockhash, 2)['tx'][0]['vout'] for a in o['scriptPubKey'].get('addresses', []))
+
+    def case7(self):
+        print('case 7: a kill after a reorg onto a flushed fork block, the old chain longer than the fork the block tree holds')
+        victim = self.start(6, INSIGHT)
+        other = self.start(7, INSIGHT)
+        for h in victim.generate(5):
+            other.submitblock(victim.getblock(h, 0))
+        assert_equal(other.getbestblockhash(), victim.getbestblockhash())
+        a = victim.generate(2)
+        b = other.generate(1)[0]
+        victim.submitblock(other.getblock(b, 0))
+        assert_equal(victim.getbestblockhash(), a[1])  # b is known, off the active chain
+        victim.gettxoutsetinfo()                       # flushes the chainstate and the block tree with b in it
+        rest = other.generate(2)
+        for h in rest:
+            victim.submitblock(other.getblock(h, 0))
+        assert_equal(victim.getbestblockhash(), rest[1])  # the reorg onto b and two more, not flushed
+        addrs = set()
+        for h in [b] + rest:
+            addrs |= self.coinbase_addrs(other, h)
+        for h in a:
+            addrs |= self.coinbase_addrs(victim, h)
+        self.kill(6)
+        victim = self.start(6, INSIGHT)
+        active = self.tip_hashes(victim)
+        assert b not in active                         # the block tree lost the fork after b; a[1] has more work
+        for addr in sorted(addrs):
+            expected = []
+            for height, blockhash in enumerate(active, 1):
+                for tx in victim.getblock(blockhash, 2)['tx']:
+                    for o in tx['vout']:
+                        if addr in o['scriptPubKey'].get('addresses', []):
+                            expected.append((tx['txid'], o['n'], height))
+            got = [(d['txid'], d['index'], d['height']) for d in victim.getaddressdeltas({'addresses': [addr]})]
+            assert_equal(sorted(got), sorted(expected))
+        self.stop(6)
+        self.stop(7)
+
     def run_test(self):
-        cases = [self.options.case] if self.options.case else [1, 2, 3, 4, 5, 6]
+        cases = [self.options.case] if self.options.case else [1, 2, 3, 4, 5, 6, 7]
         try:
             for c in cases:
                 getattr(self, 'case%d' % c)()
