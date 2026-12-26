@@ -33,6 +33,12 @@ Two separate two-node networks run the same steps, one with -regtestshieldcoinba
   node 0, node 2   the pool's node: stock getblocktemplate + getcoinbasetemplatefor + submitblock
   node 1, node 3   the miner's wallet: it owns the payout addresses and never mines
 
+Beta7 (shared-signatures.md SS-4): from the first-use height (on regtest, PQREADY) the coins of one post-quantum
+address in a send share one signature: its first input carries it, the others are empty, and two rewards pay at most
+one ZIP-317 action more than one. Node 1 shares (the default); node 3 runs with -pqsharesigs=0, one signature per
+coin, and each SLH-DSA input is priced on its full size, as before. A node without the rule (getblockchaininfo.pqfeatures
+names no "sharedsignatures" usable at the next block) is checked against the one-by-one form on both pairs.
+
     BITCOIND=<ycashd> ../.venv/bin/python -u qa/rpc-tests/wallet_pq_coinbase_spend.py --srcdir=<src> --tmpdir=<dir> --portseed=<n>
 
 One file on both C++ lines (ycash-dd: BITCOIND=, ycash6: ZCASHD=).
@@ -164,7 +170,8 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
             '-pqcoinbaseheight=1000000',
         ]
         shield = common + ['-regtestshieldcoinbase']
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, extra_args=[shield, shield, common, common])
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir,
+                                 extra_args=[shield, shield, common, common + ['-pqsharesigs=0']])
         connect_nodes_bi(self.nodes, 0, 1)      # the network where coinbase must be shielded
         connect_nodes_bi(self.nodes, 2, 3)      # the network where it need not be
         self.is_network_split = False
@@ -252,6 +259,12 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
         assert txid in self.pool.getrawmempool(), txid
         return txid, self.wallet.decoderawtransaction(self.wallet.gettransaction(txid)['hex'])
 
+    def check_signatures(self, tx):
+        """The send's post-quantum coins (every input here spends one address): shared, one signature and the other
+        inputs empty; with -pqsharesigs=0, a signature on each."""
+        empty = [i for i in tx['vin'] if i['scriptSig']['hex'] == '']
+        assert_equal(len(empty), len(tx['vin']) - 1 if self.share else 0)
+
     def value_of(self, tx):
         """(inputs in zat, fee in zat) of a decoded wallet transaction with transparent inputs only."""
         value_in = 0
@@ -279,10 +292,13 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
 
     # ---- the steps -------------------------------------------------------------------------------------------
 
-    def run_pair(self, pool, wallet, shield):
+    def run_pair(self, pool, wallet, shield, share):
         self.pool, self.wallet = pool, wallet
-        print('==== coinbase must be shielded: %s ====' % shield)
         self.mine_to(5)         # Vault and FN-DSA-512 are active and the development-fund mandate has ended
+        # `share`: the wallet node runs with the default -pqsharesigs; it shares if the node has the rule, usable here
+        entry = wallet.getblockchaininfo().get('pqfeatures', {}).get('sharedsignatures')
+        self.share = share and bool(entry and entry['nextblock'])
+        print('==== coinbase must be shielded: %s; shared signatures: %s ====' % (shield, self.share))
 
         z = wallet.z_getnewaddress('sapling')           # where the miner shields to
         z2 = wallet.z_getnewaddress('sapling')
@@ -421,9 +437,15 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
         one, fee_one = self.change_refusal(slh, [(z, Decimal('1'))], reward, zat('1'))
         both, fee_both = self.change_refusal(slh, [(z, yec(reward))], 2 * reward, reward)
         assert_equal((send, hint_fee), (both, fee_both))     # the transparent refusal named the amount that moves both
-        assert fee_both > fee_one > fee, (fee_both, fee_one, fee)       # each SLH-DSA input is priced on its size
+        assert fee_one > fee, (fee_one, fee)                             # an SLH-DSA input is priced on its size
+        if self.share:
+            # one signature for both: the second coin adds 41 bytes, at most one ZIP-317 action (500 zat)
+            assert fee_one <= fee_both <= fee_one + 500, (fee_both, fee_one)
+        else:
+            assert fee_both > fee_one, (fee_both, fee_one)                # each SLH-DSA input is priced on its size
         txid, tx = self.send(slh, [(z, yec(both))])
         assert_equal(sorted((i['txid'], i['vout']) for i in tx['vin']), sorted([(slh_a[0], 0), (slh_b[0], 0)]))
+        self.check_signatures(tx)
         assert_equal(tx['vout'], [])
         assert_equal(self.value_of(tx), (2 * reward, fee_both))
         self.mine()
@@ -468,6 +490,7 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
         txid, tx = self.send(mix, [(z, yec(total - 1))])
         assert_equal(sorted((i['txid'], i['vout']) for i in tx['vin']),
                      sorted([(mix_cb[0], 0), self.unspent_outpoint(txid2, mix)]))
+        self.check_signatures(tx)                                        # a coinbase coin and an ordinary one: one address
         assert_equal(tx['vout'], [])
         assert_equal(self.value_of(tx), (reward + rest, fee_mixed + 1))
         self.mine()
@@ -487,6 +510,7 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
         both, fee_both = self.change_refusal(fn, [(z, yec(late + COIN // 2))], 2 * late, late + COIN // 2)
         txid, tx = self.send(fn, [(z, yec(both))])
         assert_equal(sorted((i['txid'], i['vout']) for i in tx['vin']), sorted([(fn_c[0], 0), (fn_d[0], 0)]))
+        self.check_signatures(tx)
         assert_equal(tx['vout'], [])
         assert_equal(self.value_of(tx), (2 * late, fee_both))
         self.mine()
@@ -511,8 +535,8 @@ class WalletPQCoinbaseSpendTest(BitcoinTestFramework):
         return (txid, outs[0])
 
     def run_test(self):
-        self.run_pair(self.nodes[0], self.nodes[1], True)
-        self.run_pair(self.nodes[2], self.nodes[3], False)
+        self.run_pair(self.nodes[0], self.nodes[1], True, True)
+        self.run_pair(self.nodes[2], self.nodes[3], False, False)
 
 
 if __name__ == '__main__':

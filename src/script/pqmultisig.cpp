@@ -17,7 +17,7 @@ static const size_t CHUNKS_PER_SIGNER = 4;
 static const size_t CHUNK_SIZES[CHUNKS_PER_SIGNER] = {520, 147, 520, 377};
 
 bool PQMultisigBuilt() { return true; }
-static bool fPQMultisigForms = false;   // the switch
+static bool fPQMultisigForms = true;    // the switch (beta7 MS-3: on)
 bool PQMultisigFormsBuilt() { return fPQMultisigForms; }
 void SetPQMultisigFormsBuiltForTest(bool built) { fPQMultisigForms = built; }
 

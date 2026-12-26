@@ -14,14 +14,18 @@ sent again from other funds and the restart broadcast the first send too: the re
 
 Now: z_sendmany and z_mergetoaddress refuse an explicit fee above the cap up front, nothing is recorded, and a
 restart broadcasts nothing; the same send at an allowed fee goes through once. Audit A-M2: a post-quantum coin worth
-no more than the fee its own input adds (PQInputMarginalFee) is never merged or selected. ECC and Sapling sends with an explicit
+no more than the fee its own input adds (PQInputMarginalFee) is never merged or selected. Beta7 (shared-signatures.md
+SS-4 step 4): from the first-use height (on regtest, PQREADY) the coins of one address share one signature, so a coin
+below the full input price (27,000 zat for SLH-DSA) is merged beside a larger coin of its address, whose own input pays
+the signature, at the price of a further coin (41 bytes); with only such coins nothing is merged or selected. With
+-pqsharesigs=0 the old rule holds: they are never merged or selected. ECC and Sapling sends with an explicit
 fee above -maxtxfee keep their stock behaviour (z_sendmany's own "Fee … is greater than the sum of outputs" bound,
 the mempool's absurd-fee refusal at the commit).
 
 Review L-1: a computed fee above the cap (here -minrelaytxfee=0.05 makes a 0.9 YEC change dust, folded into the fee)
 is refused before signing with the same "Fee … is above the … cap" string, not after.
 Review M-2, the erase at the commit: with -txexpirydelta=4 and two blocks mined while a 24-input SLH-DSA send is
-signed, the mempool refuses it as expiring soon; the send fails, the transaction is erased from the wallet (no depth
+signed one by one (-pqsharesigs=0: shared, the 24 coins take one signature and no time), the mempool refuses it as expiring soon; the send fails, the transaction is erased from the wallet (no depth
 -1 entry) and its coins are spendable again. Review H-1: sent again in the same process from the same coins, followed
 by resendwallettransactions, the node stays up (a stale spend index used to recreate the erased txid as an empty
 entry, on which the relay asserted), the recipient is paid exactly once, the new send shows its own metadata, and a
@@ -166,26 +170,44 @@ class WalletPQFeeCapTest(BitcoinTestFramework):
         assert_equal(n1.getreceivedbyaddress(b, 1), Decimal('2'))
         assert_equal(n0.gettransaction(txid)['confirmations'], 1)
 
-        print('audit A-M2: SLH-DSA coins worth no more than their own input fee (27,000 zat) are never merged or selected')
         for _ in range(3):
             n1.sendtoaddress(slh, Decimal('0.0001'))
         self.mine(1)
         coins_before = sorted(Decimal(u['amount']) for u in n0.listunspent(1, 9999999, [slh]))
         assert_equal(coins_before.count(Decimal('0.0001')), 3)
+        assert len(coins_before) > 3, coins_before                 # the change of the send above: the larger coin
+        r = z_mergetoaddress_call(n0, [slh], b)
+        if self.shares(n0):
+            print('beta7 SS-4: SLH-DSA coins below their full input fee (27,000 zat) are merged beside a larger coin of the address')
+            assert_equal(r['mergingUTXOs'], len(coins_before))    # every coin, the small ones as further coins
+            txid = wait_and_assert_operationid_status(n0, r['opid'])
+            self.mine(1)
+            merged = n0.decoderawtransaction(n0.gettransaction(txid)['hex'])
+            assert_equal(len(merged['vin']), len(coins_before))
+            assert_equal(len([i for i in merged['vin'] if i['scriptSig']['hex'] == '']), len(coins_before) - 1)   # one signature
+            assert_equal(n0.listunspent(1, 9999999, [slh]), [])
+            print('  with only coins below the full price, nothing is merged or selected')
+            self.small_coins_unspendable(n0, n1, slh, b)
+        else:
+            print('audit A-M2 (no shared signatures on this node): SLH-DSA coins worth no more than their own input fee are never merged or selected')
+            assert_equal(r['mergingUTXOs'], len(coins_before) - 3)
+            wait_and_assert_operationid_status(n0, r['opid'])
+            self.mine(1)
+            self.small_coins_unspendable(n0, n1, slh, b, send=False)
+
+        print('audit A-M2 with -pqsharesigs=0: SLH-DSA coins worth no more than their own input fee are never merged or selected')
+        n0 = self.restart0(['-pqsharesigs=0'])
+        assert not self.shares(n0, ['-pqsharesigs=0'])
+        n0.sendtoaddress(slh, Decimal('1'))
+        self.mine(1)
+        coins_before = sorted(Decimal(u['amount']) for u in n0.listunspent(1, 9999999, [slh]))
+        assert_equal(coins_before, [Decimal('0.0001')] * 3 + [Decimal('1')])
         r = z_mergetoaddress_call(n0, [slh], b)
         assert_equal(r['mergingUTXOs'], len(coins_before) - 3)
         wait_and_assert_operationid_status(n0, r['opid'])
         self.mine(1)
-        assert_equal(sorted(Decimal(u['amount']) for u in n0.listunspent(1, 9999999, [slh])), [Decimal('0.0001')] * 3)
-        try:
-            opid = z_sendmany_opid(n0, slh, [(b, Decimal('0.0001'))])
-            res = self.op_result(n0, opid)
-            assert_equal(res['status'], 'failed')
-            msg = res['error']['message']
-        except JSONRPCException as e:
-            msg = e.error['message']
-        assert 'Insufficient transparent funds, no UTXOs found for taddr from address.' in msg, msg
-        assert_raises_rpc('Could not find any funds to merge.', z_mergetoaddress_call, n0, [slh], b)
+        self.small_coins_unspendable(n0, n1, slh, b, send=False)
+        n0 = self.restart0()
 
         print('stock sends keep their behaviour: an ECC z_sendmany at fee 0.2 fails at the commit as before')
         ecc2 = n0.getnewaddress()
@@ -196,6 +218,32 @@ class WalletPQFeeCapTest(BitcoinTestFramework):
         assert STOCK_FEE_OVER_MAXTXFEE in res['error']['message'], res['error']['message']
         self.computed_fee_over_cap()
         self.refused_commit_is_erased()
+
+    @staticmethod
+    def shares(node, args=()):
+        """Whether `node` signs the coins of one post-quantum address with one shared signature in the next block: the
+        node has the rule and its first-use height is reached (getblockchaininfo.pqfeatures), and it was not started
+        with -pqsharesigs=0. The same file runs on both C++ lines; a line without the rule answers False."""
+        entry = node.getblockchaininfo().get('pqfeatures', {}).get('sharedsignatures')
+        return bool(entry and entry['nextblock']) and '-pqsharesigs=0' not in args
+
+    def small_coins_unspendable(self, n0, n1, slh, b, send=True):
+        """Three 0.0001 coins (below the full SLH-DSA input price) and nothing else at slh: neither a send nor a merge takes them."""
+        if send:
+            for _ in range(3):
+                n1.sendtoaddress(slh, Decimal('0.0001'))
+            self.mine(1)
+        assert_equal(sorted(Decimal(u['amount']) for u in n0.listunspent(1, 9999999, [slh])), [Decimal('0.0001')] * 3)
+        try:
+            opid = z_sendmany_opid(n0, slh, [(b, Decimal('0.0001'))])
+            res = self.op_result(n0, opid)
+            assert_equal(res['status'], 'failed')
+            msg = res['error']['message']
+        except JSONRPCException as e:
+            msg = e.error['message']
+        assert 'Insufficient transparent funds, no UTXOs found for taddr from address.' in msg, msg
+        assert_raises_rpc('Could not find any funds to merge.', z_mergetoaddress_call, n0, [slh], b)
+        assert_equal(len(n0.listunspent(1, 9999999, [slh])), 3)
 
     def computed_fee_over_cap(self):
         print('review L-1: a computed fee above the cap is refused before signing, with the cap string')
@@ -217,7 +265,8 @@ class WalletPQFeeCapTest(BitcoinTestFramework):
     def refused_commit_is_erased(self):
         print('review M-2: a PQ send the mempool refuses at the commit (expiring soon) is erased from the wallet')
         ncoins = 24
-        n0 = self.restart0(['-txexpirydelta=4'])
+        # One by one (-pqsharesigs=0): the window this case needs is the ~8 s of 24 SLH-DSA signatures.
+        n0 = self.restart0(['-txexpirydelta=4', '-pqsharesigs=0'])
         n1 = self.nodes[1]
         slh = n0.getnewaddress('', 'pqslh')
         for _ in range(ncoins):

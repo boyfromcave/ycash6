@@ -12,6 +12,8 @@
 #include "test/pq_hooks_forced.h"
 
 #include "crypto/pq/bonsai.h"
+#include "crypto/pq/scheme.h"
+#include "crypto/sha256.h"
 #include "hash.h"
 #include "policy/pqfeatures.h"
 #include "policy/pqmultisigpolicy.h"
@@ -19,6 +21,7 @@
 #include "script/interpreter.h"
 #include "script/pqmultisig.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace forced {
@@ -123,6 +126,46 @@ bool EvalPQMultisig(std::vector<std::vector<unsigned char>>& stack, const CScrip
     }
     stack.push_back({1});
     return true;
+}
+
+// The pure helpers of script/pqmultisig.cpp and policy/pqmultisigpolicy.cpp that the container code (pqmultisig_tx.cpp,
+// rpc/pqmultisig.cpp) calls, as they are written there: no hook, so nothing for a test to set.
+std::optional<PQMultisigPolicy> ParsePQMultisigPolicy(const std::vector<unsigned char>& policy)
+{
+    const size_t HASH = pq::KEYHASH_SIZE;
+    if (policy.size() < 2 + HASH) return std::nullopt;
+    const size_t k = policy[0], n = policy[1];
+    if (n < 1 || n > MAX_PQ_MULTISIG_KEYS || k < 1 || k > n || policy.size() != 2 + HASH * n) return std::nullopt;
+    PQMultisigPolicy out;
+    out.k = k;
+    for (size_t i = 0; i < n; i++) {
+        const auto begin = policy.begin() + 2 + HASH * i;
+        const uint256 hash(std::vector<unsigned char>(begin, begin + HASH));
+        if (i > 0 && !(out.keyHashes.back() < hash)) return std::nullopt;
+        out.keyHashes.push_back(hash);
+    }
+    return out;
+}
+
+uint256 PQMultisigPolicyHash(const std::vector<unsigned char>& policy)
+{
+    static const unsigned char TAG[] = {'Y', 'c', 'a', 's', 'h', 'P', 'Q', 'M', 'u', 'l', 't', 'i', 's', 'i', 'g', '1', pq::SCHEME_FN_DSA_512};
+    uint256 hash;
+    CSHA256().Write(TAG, sizeof(TAG)).Write(policy.data(), policy.size()).Finalize(hash.begin());
+    return hash;
+}
+
+size_t PQMultisigSpendInputSize(size_t k, size_t n)
+{
+    if (k < 1 || k > n || n > MAX_PQ_MULTISIG_KEYS) return 0;
+    const auto push = [](size_t size) { return size + (size < OP_PUSHDATA1 ? 1 : size <= 0xff ? 2 : 3); };
+    size_t signer = 0;
+    for (const size_t item : {pq::SigSize(pq::SCHEME_FN_DSA_512) + 1, pq::PubKeySize(pq::SCHEME_FN_DSA_512)}) {
+        for (size_t left = item; left > 0; left -= std::min(left, pq::MAX_CHUNK))
+            signer += push(std::min(left, pq::MAX_CHUNK));
+    }
+    const size_t ss = signer * k + push(2 + pq::KEYHASH_SIZE * n);
+    return 40 + (ss > 252 ? 3 : 1) + ss;
 }
 
 bool pq::BonsaiVerify(const std::vector<unsigned char>&, const uint256&, const std::vector<unsigned char>&)
