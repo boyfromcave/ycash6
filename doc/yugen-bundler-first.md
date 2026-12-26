@@ -75,7 +75,9 @@ the `bad-yugen-bundle-deposit-*` rejections).
    - A URL must be `https://`, except `http://` to a loopback address (a bundler beside the node,
      regtest). Credentials, if any, ride in the URL's user part (HTTP basic, the bundler's `--auth`).
    - HTTPS lives in the Rust helpers, not in ycashd: ycashd calls `yugen-sendbuild submit`
-     (`-yugenbuilder`), which already speaks HTTPS to the mailbox hosts.
+     (`-yugenbuilder`), which speaks HTTPS to the bundlers, and the engine (`yewd-yugen`) speaks HTTPS
+     to the mailbox hosts itself (since 6.25.0-beta7: no local forwarder). A certificate that is not
+     valid for the host under the Mozilla roots is refused.
    - Unset: the wallet broadcasts the leaf as today and logs once that no bundler is configured.
 
 5. **Fallback rule.** The wallet broadcasts the leaf (`submittransfer` route `leaf` to its node, or

@@ -1330,6 +1330,10 @@ balance call (a read would write keys); a new RPC for the status (balance reader
   `yugen-proof-b2`, `yew`). A checkout already at its pin is reused without a fetch.
   `yugen-sendbuild` and `yewd-yugen` build from the wallet (yew), whose `yewd/yugen/deps` is pointed
   at the same checkouts.
+  `yewd-yugen` is built with the cargo feature `node-seed`, the one build that takes the seed ycashd
+  hands it (`-seedfd=3`); yew's default build refuses it. yew's own `yewd/yugen/PINS` names older
+  `yugen-spec` and `yugen-proof-b2` revisions than `contrib/yugen-sendbuild/PINS`; ycashd builds
+  with its own PINS, so ycash6's revisions win.
 - Offline (default configure): depends vendors the helpers' crates.io dependencies into ycashd's
   vendored directory (`depends/Makefile`, `NO_YUGEN_HELPERS=1` to skip), so the helpers build from
   a cold cargo cache; see `doc/yugen-release.md`.

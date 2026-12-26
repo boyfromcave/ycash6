@@ -27,6 +27,9 @@ Next release (beta7), changes since 6.25.0-beta6
   rebuilt with `-reindex`, is refused by 6.25.0-beta6 once its chain has reached the height. A directory whose two
   records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`. On regtest this
   happens when the height was changed, or `-saplingnodepositheight` was not given, while the chain was below it.
+- **Yugen: no local HTTPS forwarder is needed any more.** The Yugen engine ycashd runs (`-yugenprover`) now reaches
+  the mailbox hosts over HTTPS itself: give `-yugenhosts=https://…` directly. A host whose certificate is not valid
+  for its name is refused. Keep a copy of the data directory before the first start of this release.
 - **`rpcversion` is 15. Update the clients too**: YecWallet, YEW and lightwalletd of 6.25.0-beta6 accept at most 14 and
   refuse this node's Yellowback.
 - `getblockchaininfo` has a new object `pqfeatures` on a network with a PQREADY height: which of shared signatures, Falcon
