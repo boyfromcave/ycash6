@@ -23,8 +23,7 @@ What beta7 carries
 - **Shared post-quantum signatures** (ycash6 #258 consensus, #265 relay): one post-quantum signature
   covers all coins of one address in a transaction. Ten SLH-DSA coins take about 8.4 KB in place of
   about 79.9 KB (computed). `signrawtransaction` takes the signing hash type `"ALL|PQSHARED"`.
-  The rule accepts a group of any post-quantum scheme; the wallet signs each Bonsai coin on its own.
-  <!-- TODO-MERGE ycash6#270 -->
+  The rule accepts a group of any post-quantum scheme, Bonsai included. <!-- TODO-MERGE ycash6 Bonsai grouping PR (b7/bonsai-shared-wallet): the wallet groups Bonsai coins like the other schemes -->
 - **Falcon multisig** (ycash6 #259 `OP_CHECKPQMULTISIG`, #266 relay): k-of-n Falcon addresses for
   ordinary coins, up to 16 keys, relayed up to 5 signers. Counted as post-quantum everywhere (value
   pool `pq_multisig`). `validateaddress` reports `pqmultisig {policyhash, k, n}`; address type
