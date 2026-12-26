@@ -33,6 +33,7 @@ is not reached by this tree (doc/pq-bonsai.md, "Not verified").
 import json
 import os
 import struct
+import time
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
@@ -46,7 +47,6 @@ from test_framework.util import (
     nuparams,
     start_node,
     stop_node,
-    stop_nodes,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from wallet_pq_records import dump_records, load_records, record_types, ser_str
@@ -168,8 +168,16 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
 
     def view(self, i, binary=None):
         """(balances, next post-quantum receive address) of node i's wallet; stops the node again."""
-        n = start_node(i, self.options.tmpdir, self.node_args(1), binary=binary)
-        tot = n.z_gettotalbalance()
+        # -maxtipage: the copies start on a tip of the past, and refuse wallet calls while they think they sync
+        n = start_node(i, self.options.tmpdir, self.node_args(1) + ['-maxtipage=2000000000'], binary=binary)
+        for _ in range(120):   # a node that completes an index at its start refuses wallet calls until it is done
+            try:
+                tot = n.z_gettotalbalance()
+                break
+            except JSONRPCException as e:
+                if 'reindexing' not in e.error['message']:
+                    raise
+                time.sleep(0.5)
         bal = (n.getbalance(), tot['transparent'], tot['total'])
         nxt = n.getnewaddress('pq')
         stop_node(n, i)
@@ -188,7 +196,8 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         pqkey2 = struct.pack('<iBBI', 1, 0, 0, 0xffffffff) + ser_str(pk) + ser_str(seed) + struct.pack('<q', 1700000000)
         pqsigcount = struct.pack('<iQB', 1, 12, 1)   # CPQSigCountRecord: version 1, 12 used, exact
         new_recs = [(ser_str(b'pqkey2') + key_id, pqkey2), (ser_str(b'pqsigcount') + key_id, pqsigcount)]
-        stop_nodes(self.nodes)
+        for i, n in enumerate(self.nodes):
+            stop_node(n, i)   # waits for the process: the copies below need the flushed chain and wallet
         self.nodes = []
         tmp = self.options.tmpdir
         self.copy_node(1, 2)                          # 2: without the records (the reference)
