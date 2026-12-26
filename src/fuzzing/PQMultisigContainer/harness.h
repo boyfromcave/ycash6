@@ -54,7 +54,7 @@ inline std::string Text(const valtype& data, uint8_t& network)
     if (data[0] & 8) {
         unsigned char sum[CSHA256::OUTPUT_SIZE];
         CSHA256().Write(payload.data(), payload.size()).Finalize(sum);
-        payload.insert(payload.end(), sum, sum + sizeof(sum));
+        payload.insert(payload.end(), std::begin(sum), std::end(sum));
     }
     return EncodeBase64(payload.data(), payload.size());
 }

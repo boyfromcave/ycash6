@@ -184,7 +184,7 @@ valtype Binary(const Container& c)
     valtype data = c.Body();
     unsigned char sum[CSHA256::OUTPUT_SIZE];
     CSHA256().Write(data.data(), data.size()).Finalize(sum);
-    data.insert(data.end(), sum, sum + sizeof(sum));
+    data.insert(data.end(), std::begin(sum), std::end(sum));
     return data;
 }
 
@@ -196,7 +196,7 @@ std::string Reseal(valtype binary)
     binary.resize(binary.size() - CSHA256::OUTPUT_SIZE);
     unsigned char sum[CSHA256::OUTPUT_SIZE];
     CSHA256().Write(binary.data(), binary.size()).Finalize(sum);
-    binary.insert(binary.end(), sum, sum + sizeof(sum));
+    binary.insert(binary.end(), std::begin(sum), std::end(sum));
     return Text(binary);
 }
 

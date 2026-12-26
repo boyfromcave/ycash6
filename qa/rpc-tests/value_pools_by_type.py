@@ -73,7 +73,7 @@ class Totals(object):
     """The model: running totals by class, from the blocks of one chain."""
 
     KEYS = ['transparent', 'transparent_ecc', 'transparent_pq', 'pq1', 'pq2', 'pq_channel', 'vault', 'vault_intent',
-            'yed', 'unspendable']
+            'yed', 'unspendable', 'pq_multisig']   # pq_multisig: this scenario makes no multisig output
 
     def __init__(self, other=None):
         self.t = dict(other.t) if other else {k: 0 for k in self.KEYS}
@@ -156,7 +156,7 @@ class ValuePoolsByTypeTest(VaultTestBase):
         assert_equal(list(tp.keys()), ['monitored', 'transparent', 'pools', 'pq_by_scheme', 'vault_by_module'])
         assert_equal(tp['monitored'], True)
         self.check_entry(tp['transparent'], t.t['transparent'], d('transparent'), [])
-        assert_equal([p['id'] for p in tp['pools']], POOL_IDS)
+        assert_equal([p['id'] for p in tp['pools']], self.pool_ids())
         for p in tp['pools']:
             self.check_entry(p, t.t[p['id']], d(p['id']), ['id'])
         assert_equal(sum(p['chainValueZat'] for p in tp['pools']), tp['transparent']['chainValueZat'])
@@ -169,6 +169,12 @@ class ValuePoolsByTypeTest(VaultTestBase):
         assert_equal(sum(s['chainValueZat'] for s in tp['pq_by_scheme']), tp['pools'][1]['chainValueZat'])
         assert_equal([(m['module'], m['tag']) for m in tp['vault_by_module']], [('YED', YED_TAG_HEX)])
         self.check_entry(tp['vault_by_module'][0], t.t['yed'], d('yed'), ['module', 'tag'])
+
+    def pool_ids(self):
+        """transparentPools.pools ids. Beta7 MS-3: pq_multisig last, on a node with the Falcon multisig forms
+        (pqfeatures.multisig); none on ycash-dd."""
+        multisig = 'multisig' in self.node.getblockchaininfo().get('pqfeatures', {})
+        return POOL_IDS + (['pq_multisig'] if multisig else [])
 
     def line(self):
         """4 on ycash-dd (v4.5.0), 6 on ycash6 (6.x)."""
@@ -414,7 +420,7 @@ class ValuePoolsByTypeTest(VaultTestBase):
         self.restart0(extra=['-checklevel=1'], wipe_index=True, before_start=lambda: shutil.move(rev, aside))
         info = self.node.getblockchaininfo()['transparentPools']
         assert_equal(info['monitored'], False)
-        assert_equal([p['monitored'] for p in info['pools']], [False] * 5)
+        assert_equal([p['monitored'] for p in info['pools']], [False] * len(self.pool_ids()))
         assert 'chainValue' not in info['transparent']
         assert_equal(self.node.getblock(self.node.getblockhash(1))['transparentPools']['monitored'], False)
         assert 'the transparent pools by type are not monitored from this height: reindex to enable' in self.debug_log(), \
