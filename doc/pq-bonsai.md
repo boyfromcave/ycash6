@@ -5,11 +5,12 @@ keys: how the wallet makes, keeps, counts, exports and restores them. The rule (
 in [`pqready.md`](pqready.md); the plan is the workspace's `docs/plans/beta7/sections/bonsai.md`, §4.3 and §4.4
 (package BZ-4).
 
-**State in this tree.** Bonsai is not switched on (`pq::BonsaiBuilt()` is false), and the wallet hooks that read and
-write the new records and dispatch `getnewaddress "pqbonsai"` (00-integration.md IN-8) are not merged. So no RPC makes
-or imports a Bonsai key yet: `getnewaddress "pqbonsai"` and `z_importpqkey 3:…` are refused at every height. What
-exists is the key itself (`src/pqkey.*`), and the wallet's counter, limits, restore count and gating
-(`src/wallet/pqbonsai.*`), which those hooks call. There is no mainnet Bonsai height.
+**State in this tree.** Bonsai is not switched on (`pq::BonsaiBuilt()` is false), and there is no mainnet Bonsai
+height. The wallet hooks (00-integration.md IN-8) are merged and call into `src/wallet/pqbonsai.cpp`, but every
+Bonsai path there is gated on `PQBonsaiWalletBuilt()`, which is `pq::BonsaiBuilt()`: so `getnewaddress "pqbonsai"`
+is refused with `pqbonsai-not-active`, `z_importpqkey 3:…` is refused as an unknown scheme, `z_exportwallet` writes
+a warning for Bonsai keys it holds and cannot export, and `z_importwallet` skips `pqbonsai=` lines, as an older node
+does. The unit tests reach the wallet paths with a test-only override (`SetPQBonsaiWalletBuiltForTests`).
 
 ## The key
 
@@ -35,7 +36,7 @@ A Bonsai key can make only a limited number of signatures. Past the limit, or wi
 more signature brings a forgery within reach. So:
 
 1. **Count first.** `CPQKey::Sign` asks the process's counter (`SetPQSignatureCounter`, the wallet's
-   `CPQBonsaiCounters`) to count the signature. The counter writes the new count, the `pqsigcount` record of the key,
+   `CPQWalletBonsaiCounter`) to count the signature. The counter writes the new count, the `pqsigcount` record of the key,
    and the writer flushes it to disk before it returns. Only then is the count kept in memory.
 2. **Then sign twice and compare, then check that the signature is canonical, then release it** (`pq::BonsaiSign`).
    A mismatch is `pqbonsai-signer-fault`, and nothing is released.
@@ -56,12 +57,56 @@ key's `CPQKeyID`. Two records of one key keep the larger count, and are exact on
 has two counters, and each knows only its own signatures. Together they may pass the limit. Use one seed in one place;
 the fast testnet is where this is learned, not mainnet.
 
+## Where the wallet keeps them
+
+| Record | Holds |
+|---|---|
+| `pqkey2` / `cpqkey2` | the key: role 0 (own), its mode, its index (`-1` for an imported key), public key, seed (plain, or encrypted with the wallet) |
+| `pqsigcount` | the counter of a key **in use**: version 1, `used`, `exact` |
+
+6.25.0-beta6 skips both record types: it opens the wallet, does not see the Bonsai coins and keeps the records.
+
+**Keys in use and the look-ahead.** A key is in use once it has a counter: when `getnewaddress "pqbonsai"` hands it
+out (count 0, exact), when it is imported, or when the chain pays or spends it. The wallet also holds five keys of
+its seed beyond the highest in use (`PQ_BONSAI_LOOKAHEAD`), without a counter, so that a wallet restored from its
+seed sees their coins. Both modes share one index chain: an index in use in one mode is never handed out in the
+other. The look-ahead is derived in the mode of new keys (custody only under `-pqbonsaicustody`), so a pool restores
+with that option set.
+
+**The process's counter.** `CPQKey::Sign` asks the counter set with `SetPQSignatureCounter`. The wallet's is
+`CPQWalletBonsaiCounter`: it reads and writes the wallet's `pqsigcount` records (`CWallet::SetPQSigCount` writes and
+flushes before it returns) under `cs_wallet`, and signs only for an own Bonsai key of the wallet that has a counter.
+The hooks install the node wallet's counter when the first Bonsai key is made, loaded, imported or topped up
+(`EnsurePQBonsaiCounter`), so the node needs no call site of its own.
+
 ## Restore and import
 
-A key that is restored from the wallet seed (derived with the look-ahead) or imported has no exact count. Its count
-is the signatures found on the chain, plus 1,024, marked `exact: false`. A signature on the chain is an input whose
-scriptSig ends in the push of the key and `OP_1` (`CountPQBonsaiSignatures`; a member of a shared group has an empty
-scriptSig and made no signature of its own). A restore never lowers a count the wallet already has.
+A key that is restored from the wallet seed (found by the look-ahead) or imported has no exact count. Its count is
+the larger of what it had, what the dump line says and the signatures found on the chain, plus 1,024, marked
+`exact: false`. A signature on the chain is an input whose scriptSig ends in the push of the key and `OP_1`
+(`CountPQBonsaiSignatures`, over the wallet's transactions). A restore never lowers a count the wallet already has.
+
+Before each signature the wallet's counter compares its count with the signatures of the key in the wallet's
+transactions. More there than counted means another copy of the seed signed: the count becomes those signatures plus
+1,024, not exact, and only then is the new signature counted.
+
+**Dump line** (`z_exportwallet`, one per key in use, and per imported key):
+
+    pqbonsai=3:<mode>:<index>:<120 hex> <time> pqsigcount=<used>:<exact 0|1> # owner=03<key hash> addr=<sqb…>
+
+`z_importwallet` reads it back; `z_importpqkey` takes the text form `3:<mode>:<index>:<120 hex>` alone or the whole
+line. A comment's `owner=` and `addr=` must name the key of the line. The index is kept only where the importing
+wallet's own seed makes the key at it; otherwise the key is stored as imported (`-1`). The same key read back into
+the wallet that holds it keeps its count when that count already covers the line and the chain.
+
+## No shared signature
+
+A Bonsai key never takes part in a shared signature (a group of inputs of one address signed once,
+`"ALL|PQSHARED"`). `PQKeyMaySignShared(3)` is false, and `CPQKey::SignShared` refuses a Bonsai key with
+`pqbonsai-no-shared-signature` before its counter is asked: nothing is counted or signed. The signers that build
+groups (`SignPQSharedGroups`, the wallet's sends) must leave a Bonsai address's inputs out of every group and sign each
+one by one; each Bonsai signature is then one count and one scriptSig on the chain. This is a rule of the wallet,
+not of consensus: the script rule still accepts a valid group of any plain scheme (00-integration.md X-1).
 
 ## RPC
 
@@ -75,20 +120,26 @@ scriptSig and made no signature of its own). A restore never lowers a count the 
 
 ## Tests
 
-- `src/test/pq_bonsai_wallet_tests.cpp`: seed to key, key hash, script, address bytes and text form against
-  `pq_bonsai_vectors.json` in both modes; schemes 1 and 2 unchanged; text form round trip and its refusals; the
-  wallet key reproduces the vectors' signature bytes; count before signature, a failed write, a kill between write and
-  send, a test limit of 3 that refuses the 4th signature, an injected signer fault, restore, the record format, when a
-  new address may be made, and the custody option.
+- `src/test/pq_bonsai_wallet_tests.cpp`, suite `pq_bonsai_wallet_tests`: seed to key, key hash, script, address bytes
+  and text form against `pq_bonsai_vectors.json` in both modes; schemes 1 and 2 unchanged; text form round trip and its
+  refusals; the key reproduces the vectors' signature bytes; count before signature, a failed write, a kill between
+  write and send, a test limit of 3, an injected signer fault, restore, the record format, when a new address may be
+  made, and the custody option.
+- the same file, suite `pq_bonsai_wallet_db_tests`, through a wallet and its file: new keys and the look-ahead, one
+  index chain for both modes, dump and import (same keys, index kept only for the own seed, counts with the margin,
+  refused lines), the count in the file before the signature exists and after a reload, the limit and a signer fault
+  with the wallet's counter, another copy's signatures on the chain, restore from the seed, an encrypted wallet,
+  `validateaddress`'s object, no shared signature, and that nothing happens without Bonsai.
 - `qa/rpc-tests/wallet_pq_bonsai.py`: the refusals at the RPC, below and above `H_U` and on a node without a Bonsai
-  height; `"pq"` is never Bonsai.
+  height; `"pq"` is never Bonsai; a wallet with a hand-made Bonsai key and counter loads with the same balances and
+  next receive address, keeps the records and warns in its dump, also in 6.25.0-beta6 (`YCASHD_BETA6`).
 
 ## Not verified
 
-- The record handling in the wallet file (`pqkey2`, `cpqkey2`, `pqsigcount`: load, write and flush, encryption,
-  salvage), the `getnewaddress "pqbonsai"` dispatch, `validateaddress`'s `pqsignatures`, and export and import through
-  `z_exportwallet` / `z_importwallet` / `z_importpqkey`: they are IN-8's hooks, not in this tree. So: dump and import
-  through the RPC, a counter that survives a real kill of `ycashd`, and a 6.25.0-beta6 node that opens such a wallet,
-  are untested.
+- Every RPC path that makes, imports, exports or signs with a Bonsai key in a running node: they need Bonsai switched
+  on (`pq::BonsaiBuilt()`), which this tree does not do. They are tested at the unit level only.
+- A real kill of `ycashd` between the write of a count and the send (the unit test reads the file while the wallet
+  holds it).
 - Key setup in custody mode takes much longer than in regular mode (the key's top tree has 65,536 one-time keys
-  instead of 512). Whether the wallet should hold set-up keys in memory is open (bonsai.md BZ-2).
+  instead of 512), and the wallet sets a key up again at each signature and at load. Whether to hold set-up keys in
+  memory is open (bonsai.md BZ-2).
