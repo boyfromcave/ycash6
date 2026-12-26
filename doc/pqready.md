@@ -531,6 +531,40 @@ Tests: `src/test/pq_shared_policy_tests.cpp` (the `standardInputs` and `pqSigOps
 `qa/rpc-tests/pq_shared_relay.py` (two nodes, one with `-acceptnonstdtxn=0`: below and at `H_U`, by RPC and from a peer, a block
 below `H_U` and its disconnection, the exception above, the templates after a reorganisation).
 
+#### Shared signatures, measured
+
+SS-12, `qa/rpc-tests/pq_shared_cross_line.py --table=<file>`, one run, 2026-12-26: Apple M5, macOS 26.0, Apple clang 17.0.0,
+`-O3 -fwrapv -fno-strict-aliasing`, `./configure --disable-bench --enable-online-rust`, on a shared machine. A
+`z_mergetoaddress` of the coins of one address to one post-quantum output. Signing is the operation's `execution_secs`;
+connect is `submitblock` of the block that holds it at the node that did not make it.
+
+| Scheme | Coins | `-pqsharesigs` | Bytes | Fee (zat) | Signing (ms) | Connect (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| Falcon | 1 | 1 | 1,693 | 5,500 | 20.3 | 2.3 |
+| Falcon | 1 | 0 | 1,693 | 5,500 | 17.0 | 0.6 |
+| Falcon | 10 | 1 | 2,062 | 7,000 | 18.8 | 0.9 |
+| Falcon | 10 | 0 | 16,273 | 54,000 | 58.9 | 3.0 |
+| Falcon | 50 | 1 | 3,702 | 12,500 | 20.3 | 1.7 |
+| Falcon | 50 | 0 | 81,073 | 270,000 | 140.1 | 7.2 |
+| SLH-DSA | 1 | 1 | 8,054 | 27,000 | 278.1 | 2.0 |
+| SLH-DSA | 1 | 0 | 8,054 | 27,000 | 285.2 | 2.0 |
+| SLH-DSA | 10 | 1 | 8,423 | 28,000 | 258.2 | 2.7 |
+| SLH-DSA | 10 | 0 | 79,883 | 266,500 | 2,353.8 | 10.3 |
+| SLH-DSA | 50 | 1 | 10,063 | 33,500 | 267.9 | 2.7 |
+| SLH-DSA | 50 | 0 | 399,123 | 1,330,500 | 11,569.8 | 26.6 |
+
+The sizes and fees with sharing equal the table of shared-signatures.md §1.
+
+A block of one transaction with 45,000 member inputs (1,846,930 bytes) against one with 45,000 P2SH `OP_TRUE` inputs
+(43 bytes each, 1,935,351 bytes), `ConnectBlock` alone (`-debug=bench` "Connect total"), the median of five connects:
+447.1 ms against 653.2 ms. The bound is at most 10 % slower. On the same machine under other load the medians of earlier
+runs were 464.6 against 423.2 ms (9.8 % slower) and 736.9 against 414.6 ms: the load of the machine moves the result
+more than the bound, so the bound is to be read on an idle machine.
+
+A 6.25.0-beta6 node refuses the first block with a shared spend
+(`mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)`),
+stays at its parent and gives its peer a score of 0.
+
 ### Falcon multisig
 
 The rule of `OP_CHECKPQMULTISIG` is in this build. What is not consensus is built and **not switched on**
@@ -558,7 +592,23 @@ Tests: `src/test/pq_multisig_policy_tests.cpp`, `qa/rpc-tests/pq_multisig_policy
 
 ### Bonsai
 
-Not in this build yet: scheme 3 is `SCRIPT_ERR_PQ_SCHEME` with and without the script flag `SCRIPT_VERIFY_PQ_BONSAI`.
+Scheme 3 is valid in a block from `-pqbonsaiheight` (the script flag `SCRIPT_VERIFY_PQ_BONSAI`), relayed and mined from the
+first-use height. Below it, and in a build without it, a scheme-3 check is `SCRIPT_ERR_PQ_SCHEME`.
+
+Measured (BZ-6, `qa/rpc-tests/pq_bonsai_cross_line.py`, one run, 2026-12-26): Apple M5, macOS 26.0, Apple clang 17.0.0,
+`-O3 -fwrapv -fno-strict-aliasing`, `./configure --disable-bench --enable-online-rust`. The connect time is `submitblock`
+at a second node that has not seen the transactions.
+
+| Block | Bytes | Connect (ms) |
+|---|---:|---:|
+| 240 Bonsai spends, one input each | 1,922,206 | 61.3 |
+| 240 SLH-DSA spends, one input each | 1,930,846 | 78.7 |
+
+The worst Bonsai block is not slower than the worst SLH-DSA block of the same run.
+
+Tests: `qa/rpc-tests/pq_bonsai_rule.py`, `pq_bonsai_cross_line.py` (two nodes and the other lines across the height, a soak
+of the three schemes), `pq_bonsai_uses.py` (coinbase payout and its spend under the shielding rule, a shared group of ten,
+change), `pq_bonsai_update.py` (a beta6 node updated in place across a Bonsai output).
 
 ## Regtest
 

@@ -118,18 +118,47 @@ bool Read(const std::string& hex, valuepools::Record& r)
 
 BOOST_FIXTURE_TEST_SUITE(pq_forms_tests, RegtestSetup)
 
-// Until the features fill them: no new script type, address, index type or pool class.
-BOOST_AUTO_TEST_CASE(not_switched_on)
+// Without -pqmultisigforms the multisig forms are on: the built default (MS-3), not a regtest option.
+BOOST_AUTO_TEST_CASE(multisig_forms_on_by_default)
 {
+    BOOST_CHECK_EQUAL(mapArgs.count("-pqmultisigforms"), 0U);
+    BOOST_CHECK(PQMultisigFormsBuilt());
+    txnouttype type;
+    std::vector<std::vector<unsigned char>> sol;
+    const uint256 h = uint256S("11");
+    BOOST_CHECK(Solver(CScript() << std::vector<unsigned char>(h.begin(), h.end()) << OP_2 << OP_CHECKPQMULTISIG, type, sol));
+    BOOST_CHECK_EQUAL(type, TX_PQMULTISIG);
+}
+
+// Bonsai has a height on the fast testnet only (BZ-3): none on mainnet, the slow and the legacy testnet.
+BOOST_AUTO_TEST_CASE(bonsai_height_fast_testnet_only)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().pqBonsaiHeight, never);
+    const std::string before = SelectedTestnetProfile();
+    for (const std::string& profile : {CBaseChainParams::TESTNET_SLOW, CBaseChainParams::TESTNET_LEGACY}) {
+        SelectTestnetProfile(profile);
+        BOOST_CHECK_MESSAGE(Params(CBaseChainParams::TESTNET).GetConsensus().pqBonsaiHeight == never, profile);
+    }
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().pqBonsaiHeight, 510400);
+    if (!before.empty()) SelectTestnetProfile(before);
+}
+
+// With the multisig forms forced off: no new script type, address, index type or pool class for them.
+BOOST_AUTO_TEST_CASE(multisig_forms_off)
+{
+    // The forms are switched on (MS-3); with the switch forced off nothing of them is reached. Bonsai is on (BZ-3).
+    SetPQMultisigFormsBuiltForTest(false);
     BOOST_CHECK(PQMultisigBuilt());          // the consensus rule
     BOOST_CHECK(!PQMultisigFormsBuilt());    // everything else of Falcon multisig
-    BOOST_CHECK(!pq::BonsaiBuilt());
+    BOOST_CHECK(pq::BonsaiBuilt());
 
     txnouttype type;
     std::vector<valtype> sol;
     CTxDestination dest;
     uint256 hash;
-    for (const CScript& s : {Multisig(), PQPKH(BONSAI)}) {
+    for (const CScript& s : {Multisig()}) {
         BOOST_CHECK(!Solver(s, type, sol) && type == TX_NONSTANDARD);
         BOOST_CHECK(!ExtractDestination(s, dest));
         BOOST_CHECK_EQUAL(s.GetType(), CScript::UNKNOWN);
@@ -138,34 +167,29 @@ BOOST_AUTO_TEST_CASE(not_switched_on)
         BOOST_CHECK_EQUAL(CTxOut(0, s).GetDustThreshold(), GetPQDustThreshold(CTxOut(0, s), CFeeRate(ONE_THIRD_DUST_THRESHOLD_RATE)));
     }
     BOOST_CHECK(!MatchPQMultisig(Multisig(), hash));
-    BOOST_CHECK(GetScriptForPQKey(CPQKeyID(BONSAI, HASH)).empty());
-    BOOST_CHECK(GetScriptForDestination(CPQKeyID(BONSAI, HASH)).empty());
-    BOOST_CHECK_EQUAL(PQSpendInputSize(BONSAI), 0U);
     const CPubKey server(ParseHex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"));
     BOOST_CHECK(GetScriptForPQChannel(CPQKeyID(BONSAI, HASH), server, 3000000).empty());
     BOOST_CHECK(!GetScriptForPQChannel(CPQKeyID(FALCON, HASH), server, 3000000).empty());
 
-    // REJECTED as before: an rqb and an rqk address, also on a network with a Bonsai height.
+    // REJECTED as before: an rqk address, also on a network with a Bonsai height.
     const KeyIO keyIO(Params());
-    valtype bonsaiData = {0x4C, 0x54, 0x77}, multisigData = {0x4C, 0x55, 0x84};
-    bonsaiData.insert(bonsaiData.end(), HASH.begin(), HASH.end());
+    valtype multisigData = {0x4C, 0x55, 0x84};
     multisigData.insert(multisigData.end(), HASH.begin(), HASH.end());
     for (const int height : {NEVER, 300}) {
         UpdateRegtestPQFeatures(height, 0, 0);
-        for (const valtype& data : {bonsaiData, multisigData}) {
+        for (const valtype& data : {multisigData}) {
             const std::string address = EncodeBase58Check(data);
-            BOOST_CHECK(address.substr(0, 3) == "rqb" || address.substr(0, 3) == "rqk");
+            BOOST_CHECK(address.substr(0, 3) == "rqk");
             BOOST_CHECK(!IsValidDestination(keyIO.DecodeDestination(address)));
             BOOST_CHECK(!keyIO.DecodePaymentAddress(address).has_value());
         }
-        BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQKeyID(BONSAI, HASH)), "");
         BOOST_CHECK_EQUAL(keyIO.EncodeDestination(CPQMultisigID(FALCON, HASH)), "");
     }
 
     // Relay policy, at a height where every feature is usable: outputs, inputs, sigops.
     for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY}) UpdateNetworkUpgradeParameters(idx, 50);
     UpdateRegtestPQFeatures(60, 0, 0);
-    for (const CScript& s : {Multisig(), PQPKH(BONSAI)}) {
+    for (const CScript& s : {Multisig()}) {
         CMutableTransaction m = Tx(1, 0);
         m.vout[0] = CTxOut(COIN, s);
         std::string why;
@@ -190,6 +214,8 @@ BOOST_AUTO_TEST_CASE(not_switched_on)
     BOOST_CHECK_EQUAL(PQMultisigDustInputSize(), 0U);
     BOOST_CHECK(!IsStandardPQMultisigInput({}));
     for (auto idx : {Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_OVERWINTER}) UpdateNetworkUpgradeParameters(idx, NEVER);
+    UpdateRegtestPQFeatures(NEVER, 0, 0);
+    SetPQMultisigFormsBuiltForTest(true);
 }
 
 // The stored record: the bytes of a record without the two new amounts are those of 6.25.0-beta6.

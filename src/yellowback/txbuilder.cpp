@@ -12,12 +12,14 @@
 #include "txmempool.h"
 #include "policy/policy.h"
 #include "script/interpreter.h"
+#include "script/pqsharedsign.h"
 #include "script/script_error.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "streams.h"
 #include "util/system.h"
 #include "util/moneystr.h"
+#include "wallet/asyncrpcoperation_common.h"
 #include "wallet/wallet.h"
 #include "yellowback/coinselect.h"
 #include "yellowback/math.h"
@@ -30,6 +32,8 @@
 #include "zip317.h"
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <variant>
 
 namespace yellowback {
@@ -39,13 +43,39 @@ namespace yellowback {
  *  without SCRIPT_VERIFY_PQ, so under STANDARD alone (quantum spec §5.2); PQ_FALCON lets a Falcon holder verify (only past the Falcon height). */
 static const unsigned int SIGN_FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON;
 
+/** Beta7 (shared-signatures.md §2.1): a coin a shared signature group can hold: TX_PQPKH,
+ *  `0x20 <keyHash:32> OP_n OP_CHECKPQSIG` with a plain scheme (as SignPQSharedGroups groups them). */
+static bool IsSharedGroupCoin(const CScript& script)
+{
+    return script.size() == 35 && script[0] == pq::KEYHASH_SIZE && script[33] >= OP_1 && script[33] <= OP_16 &&
+           pq::IsPlainScheme(script[33] - OP_1 + 1) && script[34] == OP_CHECKPQSIG;
+}
+
+std::vector<bool> SharedMemberInputs(const std::vector<CScript>& scripts)
+{
+    std::vector<bool> member(scripts.size(), false);
+    std::set<CScript> seen;
+    for (size_t i = 0; i < scripts.size(); i++) {
+        if (IsSharedGroupCoin(scripts[i]) && !seen.insert(scripts[i]).second) member[i] = true;
+    }
+    return member;
+}
+
+bool ShareSigsAt(int nHeight)
+{
+    return PQShareSigs(nHeight);
+}
+
 /**
  * The estimated size of a YED transaction with these input scripts and owner scheme, before signing: every PQ
  * input -- a TX_PQPKH among `prevScripts` (a YED token or a YEC coin) or the V's owner (`ownerScheme`) -- at
- * PQSpendInputSize, every other input at 150 bytes, 1,000 bytes for the rest of the transaction.
+ * PQSpendInputSize, every other input at 150 bytes, 1,000 bytes for the rest of the transaction. Beta7 (SS-5): with
+ * `share`, `prevScripts` count as PQGroupInputBytes (one full input per post-quantum address, 41 bytes for each
+ * further coin, 150 for any other input); the V's owner is never in a group (its script is the V).
  */
-size_t YedEstimatedSize(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme)
+size_t YedEstimatedSize(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme, bool share)
 {
+    if (share) return 1000 + PQGroupInputBytes(prevScripts) + (ownerScheme.has_value() ? PQSpendInputSize(ownerScheme.value()) : 0);
     std::vector<uint8_t> schemes;
     size_t other = 0;
     if (ownerScheme.has_value()) schemes.push_back(ownerScheme.value());
@@ -69,9 +99,9 @@ size_t YedEstimatedSize(const std::vector<CScript>& prevScripts, std::optional<u
  * YedMaxTxFee(), min(max(-maxtxfee, $2 at the price), -yellowbackmaxtxfee) (D-Q-23a, review M-1): capped, never
  * refused (review B, Y-B sweep); never below the flat g_yellowbackFee.
  */
-CAmount YedNetworkFee(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme)
+CAmount YedNetworkFee(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme, bool share)
 {
-    const size_t bytes = YedEstimatedSize(prevScripts, ownerScheme);
+    const size_t bytes = YedEstimatedSize(prevScripts, ownerScheme, share);
     return std::max(g_yellowbackFee, std::min(YedSizeFee(g_yellowbackFee, bytes), YedMaxTxFee()));
 }
 
@@ -86,7 +116,7 @@ CAmount PQFeeFollower::Follow(const std::vector<std::pair<CScript, CAmount>>& se
 {
     std::vector<CScript> all = scripts;
     for (const auto& pv : selected) all.push_back(pv.first);
-    const CAmount next = YedNetworkFee(all, ownerScheme);
+    const CAmount next = YedNetworkFee(all, ownerScheme, share);
     if (next <= fee) return 0;              // never below the fee already set
     const CAmount rise = next - fee;
     fee = next;
@@ -102,7 +132,8 @@ size_t YecInputBytes(const CScript& scriptPubKey)
 }
 
 YecPick PickYecCoins(const std::vector<std::pair<CScript, CAmount>>& candidates, CAmount needed,
-                     const std::vector<std::pair<CScript, CAmount>>& prior, PQFeeFollower* follow, size_t maxInputs, size_t maxBytes)
+                     const std::vector<std::pair<CScript, CAmount>>& prior, PQFeeFollower* follow, size_t maxInputs, size_t maxBytes,
+                     bool share)
 {
     std::vector<size_t> order(candidates.size());
     for (size_t i = 0; i < order.size(); i++) order[i] = i;
@@ -113,11 +144,15 @@ YecPick PickYecCoins(const std::vector<std::pair<CScript, CAmount>>& candidates,
         YecPick r;
         r.needed = needed;
         std::vector<std::pair<CScript, CAmount>> all = prior;
+        std::set<CScript> seen;   // SS-5: the post-quantum addresses already spent, whose further coins are 41 bytes
+        if (share)
+            for (const auto& p : prior) seen.insert(p.first);
         size_t bytes = 0;
         for (size_t i : ord) {
             r.picked.push_back(i);
             r.selected += candidates[i].second;
-            bytes += YecInputBytes(candidates[i].first);
+            const bool further = share && IsSharedGroupCoin(candidates[i].first) && !seen.insert(candidates[i].first).second;
+            bytes += further ? PQ_SHARED_MEMBER_INPUT_SIZE : YecInputBytes(candidates[i].first);
             if (r.picked.size() > maxInputs || bytes > maxBytes) {
                 r.tooMany = true;
                 return r;
@@ -316,17 +351,57 @@ namespace {
  * 6.20.0 (plan P-3): every sighash takes a PrecomputedTransactionData. The overlay builds Sapling v4
  * transactions only (CreateNewContextualCMutableTransaction(..., requireV4 = true)), whose ZIP-243
  * digest never reads the spent outputs (script/interpreter.cpp SetPrecomputed), so no prevout list
- * is needed. A v5 transaction would need all of them (ZIP-244); refuse it here rather than sign over
- * an incomplete precompute, so nothing is silently wrong if NU5 ever activates.
+ * is needed for an ordinary signature (the vault owner, a carrier, a bond). A v5 transaction would need
+ * all of them (ZIP-244); refuse it here rather than sign over an incomplete precompute, so nothing is
+ * silently wrong if NU5 ever activates. Beta7 (SS-5): a shared post-quantum signature commits to every
+ * spent coin, so the inputs of the wallet's own coins are signed with the full list (`spent`; SignWalletOwnedInputs).
  */
-PrecomputedTransactionData V4TxData(const CTransaction& tx)
+PrecomputedTransactionData V4TxData(const CTransaction& tx, const std::vector<CTxOut>& spent = std::vector<CTxOut>())
 {
     if (!(tx.fOverwintered && tx.nVersionGroupId == SAPLING_VERSION_GROUP_ID && tx.nVersion == SAPLING_TX_VERSION)) {
         throw std::runtime_error("Yellowback signs Sapling v4 transactions only");
     }
-    return PrecomputedTransactionData(tx, std::vector<CTxOut>());
+    return PrecomputedTransactionData(tx, spent);
 }
 } // namespace
+
+void SignWalletOwnedInputs(const CKeyStore& keystore, CMutableTransaction& mtx, const std::vector<CTxOut>& spent,
+                           const std::vector<size_t>& own, uint32_t branchId, unsigned int flags, bool share)
+{
+    if (spent.size() != mtx.vin.size()) throw std::runtime_error("the spent coins do not match the transaction's inputs");
+    std::vector<bool> done(mtx.vin.size(), true);
+    for (size_t i : own) {
+        if (i >= mtx.vin.size()) throw std::runtime_error(strprintf("input %u is out of range", (unsigned)i));
+        done[i] = false;
+    }
+    // The shared groups first: only when some address has two or more of `own` (SignPQSharedGroups leaves an address
+    // with an input outside `own` alone, so a foreign or already-signed coin of the address keeps it one by one).
+    if (share) {
+        std::map<CScript, size_t> count;
+        bool group = false;
+        for (size_t i : own)
+            if (IsSharedGroupCoin(spent[i].scriptPubKey) && ++count[spent[i].scriptPubKey] == 2) group = true;
+        if (group) {
+            (void)V4TxData(CTransaction(mtx));   // a Sapling v4 transaction only, as every signature here
+            std::string error;
+            if (!SignPQSharedGroups(keystore, mtx, spent, branchId, flags, done, error))
+                throw std::runtime_error("failed to sign with a shared post-quantum signature: " + error);
+        }
+    }
+    // The others one by one, from data in which every group is complete and none of these inputs is half signed (§4.1).
+    CMutableTransaction snapshot(mtx);
+    for (size_t i : own)
+        if (!done[i]) snapshot.vin[i].scriptSig.clear();
+    const CTransaction snapshotTx(snapshot);
+    const PrecomputedTransactionData txdata = V4TxData(snapshotTx, spent);
+    for (size_t i : own) {
+        if (done[i]) continue;
+        if (!SignSignature(keystore, spent[i].scriptPubKey, mtx, txdata, (unsigned int)i, spent[i].nValue, SIGHASH_ALL, branchId, flags)) {
+            throw std::runtime_error(strprintf("failed to sign input %u", (unsigned)i));
+        }
+        done[i] = true;
+    }
+}
 
 void SignVaultSpend(BuiltTx& out, const CKeyStore& keystore, uint32_t branchId, bool ownerPath)
 {
@@ -337,6 +412,13 @@ void SignVaultSpend(BuiltTx& out, const CKeyStore& keystore, uint32_t branchId, 
     // flags (OP_CHECKPQSIG is BAD_OPCODE under STANDARD alone, quantum spec §5.2); PQ_FALCON lets a Falcon holder
     // input verify (only a chain past the Falcon height has one).
     const unsigned int flags = SIGN_FLAGS;
+    if (out.sharePQ) {
+        // Priced with shared signatures for the next block: refuse if that block no longer allows them (a reorg below
+        // the first-use height while a Sapling shape was proved with no lock held), as the stock wallet's send does.
+        LOCK(cs_main);
+        if (!ShareSigsAt(chainActive.Height() + 1))
+            throw std::runtime_error("rules-changed: the next block's rules changed while this transaction was built (a reorg or a network upgrade); send it again");
+    }
     if (ownerPath) {
         // The owner is a post-quantum key (quantum plan §4.3): the wallet's PQ signer (q/wallet) pushes the chunked
         // signature and key, then the V's OWNER selector (2); ZIP-243 over the bare V with the vault's value.
@@ -347,16 +429,29 @@ void SignVaultSpend(BuiltTx& out, const CKeyStore& keystore, uint32_t branchId, 
     } else {
         out.tx.vin[0].scriptSig = CScript() << OP_4;                      // U-23: the V's APP selector (the claim)
     }
+    // Beta7 (SS-5): the YED and fee inputs with the coin of every input (the vault at 0, the carrier last), so the coins
+    // of one post-quantum address can share one signature (out.sharePQ, as the spend was priced). Every input is in place.
+    std::vector<CTxOut> spent(out.tx.vin.size());
+    spent[0] = CTxOut(out.vaultValue, out.vaultScript);
+    std::vector<size_t> own;
     for (size_t i = 0; i < out.yedPrevs.size(); i++) {
-        if (!SignSignature(keystore, out.yedPrevs[i].first, out.tx, V4TxData(CTransaction(out.tx)), i + 1, out.yedPrevs[i].second, SIGHASH_ALL, branchId, flags)) {
-            throw std::runtime_error(strprintf("failed to sign YED input %u", (unsigned)i));
-        }
+        spent[1 + i] = CTxOut(out.yedPrevs[i].second, out.yedPrevs[i].first);
+        own.push_back(1 + i);
     }
     for (size_t i = 0; i < out.fundPrevs.size(); i++) {
         const size_t nIn = 1 + out.yedPrevs.size() + i;
-        if (!SignSignature(keystore, out.fundPrevs[i].first, out.tx, V4TxData(CTransaction(out.tx)), nIn, out.fundPrevs[i].second, SIGHASH_ALL, branchId, flags)) {
-            throw std::runtime_error(strprintf("failed to sign fee input %u", (unsigned)i));
-        }
+        spent[nIn] = CTxOut(out.fundPrevs[i].second, out.fundPrevs[i].first);
+        own.push_back(nIn);
+    }
+    if (out.carrierVin >= 0) {
+        if ((size_t)out.carrierVin != 1 + out.yedPrevs.size() + out.fundPrevs.size() || !out.carrier.has_value())
+            throw std::runtime_error("vault spend carrier input mismatch");
+        spent[out.carrierVin] = CarrierOutput(out.carrier->pk, out.carrier->bundle, CARRIER_VALUE);
+    }
+    try {
+        SignWalletOwnedInputs(keystore, out.tx, spent, own, branchId, flags, out.sharePQ);
+    } catch (const std::runtime_error& e) {
+        throw std::runtime_error(std::string("failed to sign the YED and fee inputs: ") + e.what());
     }
     if (out.carrierVin >= 0) SignCarrierInput(out.tx, (unsigned int)out.carrierVin, out.carrier.value(), keystore, branchId);
     out.path = ownerPath ? "owner" : "claim";
@@ -404,7 +499,7 @@ CScript PendingCarrierSig(const CarrierRecord& c)
 }
 
 VaultSpendPlan PlanPricedVaultSpend(VaultSpendShape& shape, const CKeyStore& keystore, const std::optional<CarrierRecord>& carrier,
-                                    const std::vector<std::pair<CScript, CAmount>>& fundPrevs)
+                                    const std::vector<std::pair<CScript, CAmount>>& fundPrevs, bool share)
 {
     // The fee moves collateralOut (or, on a claim, the funding change) alone, never the shape, so one
     // repricing settles it (a claim whose funding no longer covers it throws insufficient-yec).
@@ -417,9 +512,13 @@ VaultSpendPlan PlanPricedVaultSpend(VaultSpendShape& shape, const CKeyStore& key
     vault::VaultParams ownerVp;
     const bool pqOwner = shape.ownerPath && vault::ParseVault(shape.vaultScript, ownerVp) && pq::IsKnownScheme(ownerVp.owner.scheme);
     probe.vin[0].scriptSig = shape.ownerPath ? (pqOwner ? (PendingPQSig(ownerVp.owner.scheme) << OP_2) : (CScript() << valtype(MAX_SIG_SIZE, 0x30) << OP_2)) : (CScript() << OP_4);
-    for (size_t i = 0; i < shape.yedInputs.size(); i++) probe.vin[i + 1].scriptSig = PendingP2PKHSig(shape.yedInputs[i].token.scriptPubKey, keystore);
-    for (size_t i = 0; i < fundPrevs.size() && 1 + shape.yedInputs.size() + i < probe.vin.size(); i++)
-        probe.vin[1 + shape.yedInputs.size() + i].scriptSig = PendingP2PKHSig(fundPrevs[i].first, keystore);
+    // SS-5: with `share` a further coin of a post-quantum address among the YED and fee inputs is an empty input.
+    std::vector<CScript> ownScripts;
+    for (const YedCoin& c : shape.yedInputs) ownScripts.push_back(c.token.scriptPubKey);
+    for (size_t i = 0; i < fundPrevs.size() && 1 + shape.yedInputs.size() + i < probe.vin.size(); i++) ownScripts.push_back(fundPrevs[i].first);
+    const std::vector<bool> member = share ? SharedMemberInputs(ownScripts) : std::vector<bool>(ownScripts.size(), false);
+    for (size_t i = 0; i < ownScripts.size(); i++)
+        probe.vin[i + 1].scriptSig = member[i] ? CScript() : PendingP2PKHSig(ownScripts[i], keystore);
     if (carrier.has_value()) probe.vin.push_back(CTxIn(carrier->outpoint, PendingCarrierSig(carrier.value())));
     const CAmount fee = NetworkFee(probe, 0, shape.collateralScript.has_value() ? 0 : 1);
     if (fee > shape.networkFee) {
@@ -609,10 +708,11 @@ struct Context
     int spendRefHeight;                     //!< R for a vault spend: the index tip (the snapshot yed_listclaimable reads; RED-1's window holds at H = tip + 1)
     uint32_t branchId;
     CAmount fee;                            //!< P-2: the network fee the builder is pricing at (Reprice raises it)
+    bool sharePQ;                           //!< SS-5: ShareSigsAt the next block; the same answer prices and signs
 
     explicit Context(YellowbackWallet& yw_)
         : yw(yw_), wallet(*yw_.Wallet()), index(*yw_.Index()), params(yw_.Index()->GetParams()), st(yw_.Index()->View()),
-          chainHeight(0), indexHeight(-1), refHeight(-1), spendRefHeight(-1), branchId(0), fee(g_yellowbackFee)
+          chainHeight(0), indexHeight(-1), refHeight(-1), spendRefHeight(-1), branchId(0), fee(g_yellowbackFee), sharePQ(false)
     {
         AssertLockHeld(cs_main);
         AssertLockHeld(wallet.cs_wallet);
@@ -626,6 +726,7 @@ struct Context
         spendRefHeight = indexHeight;
         if (refHeight < params.startHeight) throw std::runtime_error(strprintf("index-below-start: the index must reach height %d first", params.startHeight + g_yellowbackMintLag));
         branchId = SignerBranchId();
+        sharePQ = ShareSigsAt(chainHeight + 1);
         if (wallet.IsLocked()) throw std::runtime_error("wallet-locked: walletpassphrase first");
     }
 
@@ -669,12 +770,16 @@ struct Context
 
     /**
      * P-2: the NetworkFee() of `probe` once signed — vin[first .. first + prevs.size()) as P2PKH of
-     * prevs, the carrier at `carrierVin` — with the Sapling spends/outputs still to come.
+     * prevs, the carrier at `carrierVin` — with the Sapling spends/outputs still to come. SS-5: with sharePQ
+     * a further coin of a post-quantum address among `prevs` is an empty input, as SignInputs signs it.
      */
     CAmount FeeOf(CMutableTransaction probe, const std::vector<std::pair<CScript, CAmount>>& prevs, unsigned int first,
                   const CarrierRecord* carrier = nullptr, int carrierVin = -1, size_t saplingSpends = 0, size_t saplingOutputs = 0) const
     {
-        for (size_t i = 0; i < prevs.size(); i++) probe.vin[first + i].scriptSig = PendingP2PKHSig(prevs[i].first, wallet);
+        std::vector<CScript> scripts;
+        for (const auto& p : prevs) scripts.push_back(p.first);
+        const std::vector<bool> member = sharePQ ? SharedMemberInputs(scripts) : std::vector<bool>(scripts.size(), false);
+        for (size_t i = 0; i < prevs.size(); i++) probe.vin[first + i].scriptSig = member[i] ? CScript() : PendingP2PKHSig(prevs[i].first, wallet);
         if (carrier && carrierVin >= 0) probe.vin[carrierVin].scriptSig = PendingCarrierSig(*carrier);
         return NetworkFee(probe, saplingSpends, saplingOutputs);
     }
@@ -806,7 +911,8 @@ struct Context
             outs.push_back(o);
             candidates.push_back(std::make_pair(c.tx->vout[c.i].scriptPubKey, c.Value()));
         }
-        const YecPick pick = PickYecCoins(candidates, needed, prevs, follow);   // B L-1: a PQ coin raises the fee; `needed` follows it
+        if (follow) follow->share = sharePQ;   // SS-5: the further coins of an address are priced as shared
+        const YecPick pick = PickYecCoins(candidates, needed, prevs, follow, MAX_YEC_INPUTS, MAX_YEC_INPUT_BYTES, sharePQ);   // B L-1: a PQ coin raises the fee; `needed` follows it
         if (pick.tooMany) {
             throw std::runtime_error(strprintf("too-many-coins: covering %s YEC would take more than %u coins (or %u bytes of inputs)%s; "
                                                "combine small coins first by sending them to yourself, then retry",
@@ -834,15 +940,24 @@ struct Context
         SelectSaplingNotes(wallet, addr, needed, extsk, sel, witnesses, anchor);
     }
 
-    /** Sign vin[first .. first + prevs.size()) as P2PKH (the inputs after them — a carrier — are signed separately, after this). */
-    void SignInputs(CMutableTransaction& mtx, const std::vector<std::pair<CScript, CAmount>>& prevs, unsigned int first) const
+    /**
+     * Sign vin[first .. first + prevs.size()) as the wallet's coins (the inputs after them — a carrier at `carrierVin`
+     * — are signed separately, after this). SS-5: `mtx` has no other input, so the signer gets the coin of every
+     * input; with sharePQ the coins of one post-quantum address share one signature (SignWalletOwnedInputs). Call it
+     * when every input and output is in place.
+     */
+    void SignInputs(CMutableTransaction& mtx, const std::vector<std::pair<CScript, CAmount>>& prevs, unsigned int first,
+                    const CarrierRecord* carrier = nullptr, int carrierVin = -1) const
     {
-        for (unsigned int i = first; i < first + prevs.size() && i < mtx.vin.size(); i++) {
-            const auto& p = prevs[i - first];
-            if (!SignSignature(wallet, p.first, mtx, V4TxData(CTransaction(mtx)), i, p.second, SIGHASH_ALL, branchId, SIGN_FLAGS)) {
-                throw std::runtime_error(strprintf("failed to sign input %u", i));
-            }
-        }
+        if (first != 0 || prevs.size() + (carrier && carrierVin >= 0 ? 1 : 0) != mtx.vin.size() ||
+            (carrier && carrierVin >= 0 && (size_t)carrierVin != prevs.size()))
+            throw std::runtime_error("the inputs to sign do not match the transaction built");
+        std::vector<CTxOut> spent;
+        for (const auto& p : prevs) spent.push_back(CTxOut(p.second, p.first));
+        if (carrier && carrierVin >= 0) spent.push_back(CarrierOutput(carrier->pk, carrier->bundle, CARRIER_VALUE));
+        std::vector<size_t> own;
+        for (size_t i = 0; i < prevs.size(); i++) own.push_back(first + i);
+        SignWalletOwnedInputs(wallet, mtx, spent, own, branchId, SIGN_FLAGS, sharePQ);
     }
 
     /** The vault `vaultTxid:0`, or `vault-not-found`. */
@@ -1024,7 +1139,7 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
         {
             std::vector<CScript> yedScripts;
             for (const YedCoin& c : sel) yedScripts.push_back(c.token.scriptPubKey);
-            shape.networkFee = std::max(shape.networkFee, YedNetworkFee(yedScripts, ownerPath ? std::optional<uint8_t>(owner.scheme) : std::nullopt));   // B L-1 (6.20.0: with P-2's fee)
+            shape.networkFee = std::max(shape.networkFee, YedNetworkFee(yedScripts, ownerPath ? std::optional<uint8_t>(owner.scheme) : std::nullopt, ctx.sharePQ));   // B L-1 (6.20.0: with P-2's fee)
         }
         out.changeCents = change;
         out.payee = shape.payee;
@@ -1053,7 +1168,7 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
         // whose value does not cover that, the protocol fees and a non-dust owner output (of the order of 0.003 YEC and
         // below) is refused vault-value-too-small (PlanVaultSpend), where ycash-dd's clamp to the floor rate spends it.
         shape.networkFee = ClampOwnerNetworkFee(shape.networkFee, spendable, dust,
-                                                YedFloorSizeFee(g_yellowbackFee, YedEstimatedSize(yedScripts, std::optional<uint8_t>(owner.scheme))));
+                                                YedFloorSizeFee(g_yellowbackFee, YedEstimatedSize(yedScripts, std::optional<uint8_t>(owner.scheme), ctx.sharePQ)));
     }
     const uint32_t expiry = ctx.Expiry(R);
     if (dest.kind == AddressChoice::TRANSPARENT_ADDR) {
@@ -1089,6 +1204,7 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
                 for (const YedCoin& c : shape.yedInputs) follow.scripts.push_back(c.token.scriptPubKey);
                 follow.ownerScheme = ownerPath ? std::optional<uint8_t>(owner.scheme) : std::nullopt;   // as shape.networkFee was priced
                 follow.fee = shape.networkFee;
+                follow.share = ctx.sharePQ;
                 ctx.SelectYec(needed, scratch, out.fundPrevs, nullptr, "", &follow);
                 shape.networkFee = follow.fee;                                  // B L-1: a PQ fee coin raises it
                 for (size_t i = 0; i < scratch.vin.size(); i++) shape.funding.push_back(std::make_pair(scratch.vin[i].prevout, out.fundPrevs[i].second));
@@ -1097,7 +1213,7 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
             }
             const CAmount feeBefore = shape.networkFee;
             try {
-                plan = PlanPricedVaultSpend(shape, ctx.wallet, pricedCarrier, out.fundPrevs);
+                plan = PlanPricedVaultSpend(shape, ctx.wallet, pricedCarrier, out.fundPrevs, ctx.sharePQ);
                 break;
             } catch (const std::runtime_error& e) {
                 const bool short_ = std::string(e.what()).rfind("insufficient-yec", 0) == 0;
@@ -1106,9 +1222,10 @@ BuiltTx BuildVaultSpend(Context& ctx, BuiltKind kind, const COutPoint& vaultOut,
         }
     } else {
         // P-2: the fee is the conventional fee of this shape; it comes out of the collateral.
-        plan = PlanPricedVaultSpend(shape, ctx.wallet, pricedCarrier);
+        plan = PlanPricedVaultSpend(shape, ctx.wallet, pricedCarrier, {}, ctx.sharePQ);
     }
     ctx.fee = shape.networkFee;
+    out.sharePQ = ctx.sharePQ;   // SS-5: SignVaultSpend signs as this was priced
     if (dest.kind == AddressChoice::SAPLING) {
         // Sapling shape (§4.6): the collateral is one Sapling note; vault, YED and carrier inputs go
         // in unsigned and are signed by SignVaultSpend() after FinishSapling().
@@ -1752,7 +1869,7 @@ BuiltTx BuildMint(YellowbackWallet& yw, Cents cents, int lockBlocks, CReserveKey
         mtx.vin.push_back(CTxIn(carrier.outpoint));   // vin[last] (§3.5); appended before any signature, since ZIP-243 commits to every prevout
         out.carrierVin = (int)mtx.vin.size() - 1;
     } while (ctx.Reprice(ctx.FeeOf(mtx, prevs, 0, &carrier, out.carrierVin)));
-    ctx.SignInputs(mtx, prevs, 0);
+    ctx.SignInputs(mtx, prevs, 0, &carrier, out.carrierVin);
     SignCarrierInput(mtx, (unsigned int)out.carrierVin, carrier, ctx.wallet, ctx.branchId);
 
     out.tx = mtx;
@@ -1784,7 +1901,7 @@ SendEstimate EstimateTransfer(YellowbackWallet& yw, int64_t amountCents, size_t 
         e.changeCents = s.change;
         std::vector<CScript> scripts;
         for (const YedCoin& c : e.inputs) scripts.push_back(c.token.scriptPubKey);
-        e.networkFeeZat = YedNetworkFee(scripts, std::nullopt);   // BuildTransfer's fee0 (B L-1)
+        e.networkFeeZat = YedNetworkFee(scripts, std::nullopt, ctx.sharePQ);   // BuildTransfer's fee0 (B L-1; SS-5 as it signs)
         return e;
     }
     e.error = s.insufficient ? "insufficient-yed" : (s.tooManyInputs ? "too-many-inputs" : "change-floor");
@@ -1844,7 +1961,6 @@ BuiltTx BuildTransfer(YellowbackWallet& yw, const std::vector<std::pair<CScript,
     const CAmount tokenIn = (CAmount)sel.size() * TOKEN_VALUE;
     const CAmount tokenOut = (CAmount)(recipients.size() + (change > 0 ? 1 : 0)) * TOKEN_VALUE;
     std::vector<std::pair<CScript, CAmount>> prevs;
-    const unsigned int firstYec = mtx.vin.size();
     std::vector<std::pair<CScript, CAmount>> yedPrevs;
     for (const YedCoin& c : sel) yedPrevs.push_back(std::make_pair(c.token.scriptPubKey, c.token.nValue));
     std::vector<std::pair<CScript, CAmount>> allPrevs;
@@ -1854,7 +1970,8 @@ BuiltTx BuildTransfer(YellowbackWallet& yw, const std::vector<std::pair<CScript,
         prevs.clear();
         PQFeeFollower follow;
         for (const YedCoin& c : sel) follow.scripts.push_back(c.token.scriptPubKey);
-        follow.fee = std::max(ctx.fee, YedNetworkFee(follow.scripts, std::nullopt));   // B L-1: PQ YED inputs priced by size
+        follow.share = ctx.sharePQ;
+        follow.fee = std::max(ctx.fee, YedNetworkFee(follow.scripts, std::nullopt, ctx.sharePQ));   // B L-1: PQ YED inputs priced by size (SS-5: shared)
         const CAmount fee0 = follow.fee;
         const CAmount yecNeeded = tokenOut + fee0 - tokenIn;
         CAmount selectedYec = ctx.SelectYec(yecNeeded, mtx, prevs, nullptr, "", &follow);
@@ -1864,16 +1981,13 @@ BuiltTx BuildTransfer(YellowbackWallet& yw, const std::vector<std::pair<CScript,
             if (!reservekey.GetReservedKey(changeKey)) throw std::runtime_error("keypool-empty: keypool ran out");
             mtx.vout.push_back(CTxOut(yecChange, GetScriptForDestination(changeKey.GetID())));
         }
-        allPrevs = yedPrevs;   // vin[0 .. firstYec) are the YED inputs, the YEC inputs follow
+        allPrevs = yedPrevs;   // vin[0 .. sel.size()) are the YED inputs, the YEC inputs follow
         allPrevs.insert(allPrevs.end(), prevs.begin(), prevs.end());
     } while (ctx.Reprice(ctx.FeeOf(mtx, allPrevs, 0)));
-    // Sign YED inputs (P2PKH, mine) then YEC inputs.
-    for (size_t i = 0; i < sel.size(); i++) {
-        if (!SignSignature(ctx.wallet, sel[i].token.scriptPubKey, mtx, V4TxData(CTransaction(mtx)), i, sel[i].token.nValue, SIGHASH_ALL, ctx.branchId, SIGN_FLAGS)) {
-            throw std::runtime_error(strprintf("failed to sign YED input %u", (unsigned)i));
-        }
-    }
-    ctx.SignInputs(mtx, prevs, firstYec);
+    // The YED inputs and the YEC inputs together (SS-5: the coins of one post-quantum address, tokens and YEC alike,
+    // share one signature with sharePQ; the module finds tokens by outpoint, so it reads none of the scriptSigs).
+    ctx.SignInputs(mtx, allPrevs, 0);
+    out.sharePQ = ctx.sharePQ;
 
     out.tx = mtx;
     const uint256 txid = CTransaction(mtx).GetHash();
@@ -1977,7 +2091,7 @@ BuiltTx BuildClaimNotice(YellowbackWallet& yw, const uint256& vaultTxid, CReserv
         mtx.vin.push_back(CTxIn(carrier.outpoint));
         out.carrierVin = (int)mtx.vin.size() - 1;
     } while (ctx.Reprice(ctx.FeeOf(mtx, prevs, 0, &carrier, out.carrierVin)));
-    ctx.SignInputs(mtx, prevs, 0);
+    ctx.SignInputs(mtx, prevs, 0, &carrier, out.carrierVin);
     SignCarrierInput(mtx, (unsigned int)out.carrierVin, carrier, ctx.wallet, ctx.branchId);
     out.tx = mtx;
     DryRunOrThrow(ctx, out);   // NOT-1 at the next height
@@ -2191,7 +2305,7 @@ BuiltTx BuildEquivocation(YellowbackWallet& yw, const Attestation& a, const Atte
         mtx.vin.push_back(CTxIn(carrier.outpoint));
         out.carrierVin = (int)mtx.vin.size() - 1;
     } while (ctx.Reprice(ctx.FeeOf(mtx, prevs, 0, &carrier, out.carrierVin)));
-    ctx.SignInputs(mtx, prevs, 0);
+    ctx.SignInputs(mtx, prevs, 0, &carrier, out.carrierVin);
     SignCarrierInput(mtx, (unsigned int)out.carrierVin, carrier, ctx.wallet, ctx.branchId);
     out.tx = mtx;
     DryRunOrThrow(ctx, out);   // EQV-1 at the next height

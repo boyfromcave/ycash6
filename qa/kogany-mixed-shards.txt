@@ -335,18 +335,19 @@ excluded pq_shared_relay               not-written: an empty script; the package
 excluded signrawtransaction_pq_shared  not-written: an empty script; the package that writes it settles its group
 excluded wallet_pq_shared              not-written: an empty script; the package that writes it settles its group
 excluded yellowback_pq_shared          not-written: an empty script; the package that writes it settles its group
-excluded pq_shared_cross_line          not-written: an empty script; the package that writes it settles its group
+excluded pq_shared_cross_line          no-shared-signatures: written (SS-12); its kogany leg is OtherLines, used when koganyd reports pqfeatures.sharedsignatures (SS-10)
 excluded pq_multisig_policy            not-written: an empty script; the package that writes it settles its group
 excluded pq_multisig_wallet            not-written: an empty script; the package that writes it settles its group
 excluded pq_multisig_sign              not-written: an empty script; the package that writes it settles its group
-excluded pq_multisig_mixed             not-written: an empty script; the package that writes it settles its group
-excluded pq_multisig_update            not-written: an empty script; the package that writes it settles its group
+excluded pq_multisig_mixed             no-multisig: written (MS-10); its kogany leg is OtherLines, used when koganyd reports pqfeatures.multisig (MS-9)
+excluded pq_multisig_update            no-multisig: written (MS-10); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
 excluded pq_bonsai_rule                no-bonsai: koganyd has no scheme 0x03 and no -pqbonsaiheight until package BZ-5, which settles the group
 excluded pq_bonsai_history             no-bonsai: as pq_bonsai_rule; node 0 is the released beta6 ycashd or its recording, which BZ-5 replays
 excluded wallet_pq_bonsai              not-written: an empty script; the package that writes it settles its group
-excluded pq_bonsai_cross_line          not-written: an empty script; the package that writes it settles its group
-excluded pq_bonsai_uses                not-written: an empty script; the package that writes it settles its group
-excluded pq_bonsai_update              not-written: an empty script; the package that writes it settles its group
+excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes Bonsai and post-quantum key records into a ycashd wallet file (db_dump/db_load), which BZ-5 settles
+excluded pq_bonsai_cross_line          no-bonsai: written (BZ-6); its kogany leg is OtherLines, used when koganyd reports pqfeatures.bonsai (BZ-5)
+excluded pq_bonsai_uses                no-bonsai: written (BZ-6); koganyd has no scheme 0x03 until BZ-5
+excluded pq_bonsai_update              no-bonsai: written (BZ-6); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with Bonsai (BZ-5)
 excluded pq_index_forms                not-written: an empty script; the package that writes it settles its group
-excluded pq_beta7_mixed                not-written: an empty script; the package that writes it settles its group
-excluded pq_beta7_split                not-written: an empty script; the package that writes it settles its group
+excluded pq_beta7_mixed                no-bonsai: written (TR-6); its kogany leg needs koganyd with all three features (SS-10, MS-9, BZ-5)
+excluded pq_beta7_split                no-bonsai: written (TR-6); a beta6 ycashd beside beta7, the koganyd leg waits for a beta7 koganyd with the features

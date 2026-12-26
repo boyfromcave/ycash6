@@ -96,8 +96,8 @@ BOOST_AUTO_TEST_CASE(pqpkh_solver_failure)
     txnouttype type;
     std::vector<std::vector<unsigned char>> sol;
 
-    // unregistered scheme bytes: OP_0, OP_3, OP_16
-    for (opcodetype op : {OP_0, OP_3, OP_16}) {
+    // unregistered scheme bytes: OP_0, OP_16 (OP_3 is Bonsai, switched on: BZ-3)
+    for (opcodetype op : {OP_0, OP_16}) {
         BOOST_CHECK(!Solver(RawPQPKH(h, op), type, sol));
         BOOST_CHECK_EQUAL(type, TX_NONSTANDARD);
     }
@@ -135,8 +135,8 @@ BOOST_AUTO_TEST_CASE(pqpkh_solver_failure)
         BOOST_CHECK(!Solver(CScript(raw.begin(), raw.end()), type, sol));
     }
     // GetScriptForDestination / GetScriptForPQKey of an unregistered scheme is empty (review A F6),
-    // including the OP_n-encodable 3..16
-    for (int scheme : {0, 3, 4, 16, 17, 255}) {
+    // including the OP_n-encodable 4..16 (3 is Bonsai, switched on: BZ-3)
+    for (int scheme : {0, 4, 16, 17, 255}) {
         BOOST_CHECK(GetScriptForDestination(CPQKeyID((uint8_t)scheme, h)).empty());
         BOOST_CHECK(GetScriptForPQKey(CPQKeyID((uint8_t)scheme, h)).empty());
     }

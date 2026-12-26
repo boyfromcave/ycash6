@@ -39,11 +39,23 @@ public:
  * A requested payment that has not yet been resolved to a
  * specific recipient address.
  */
+/**
+ * A post-quantum recipient: a TX_PQPKH key hash, or (beta7 MS-6a) a Falcon multisig policy hash (TX_PQMULTISIG).
+ * Both are transparent outputs outside the libzcash address model.
+ */
+typedef std::variant<CPQKeyID, CPQMultisigID> PQRecipient;
+
+/** The destination of a post-quantum recipient, for GetScriptForDestination and the dust check. */
+inline CTxDestination PQRecipientDestination(const PQRecipient& pq)
+{
+    return std::visit([](const auto& id) { return CTxDestination(id); }, pq);
+}
+
 class Payment {
 private:
-    // Ycash (beta2 D-2; reverses quantum spec A-15): a post-quantum (TX_PQPKH) address is a transparent
-    // output outside the libzcash address model, so a payment holds either kind.
-    std::variant<PaymentAddress, CPQKeyID> address;
+    // Ycash (beta2 D-2; reverses quantum spec A-15): a post-quantum (TX_PQPKH or TX_PQMULTISIG) address is a
+    // transparent output outside the libzcash address model, so a payment holds either kind.
+    std::variant<PaymentAddress, PQRecipient> address;
     CAmount amount;
     std::optional<Memo> memo;
 public:
@@ -55,7 +67,7 @@ public:
         assert(MoneyRange(amount));
     }
 
-    Payment(const CPQKeyID& pq, CAmount amount) :
+    Payment(const PQRecipient& pq, CAmount amount) :
         address(pq), amount(amount), memo(std::nullopt) {
         assert(MoneyRange(amount));
     }
@@ -66,8 +78,8 @@ public:
     }
 
     //! The post-quantum address of this payment, or nullptr.
-    const CPQKeyID* GetPQAddress() const {
-        return std::get_if<CPQKeyID>(&address);
+    const PQRecipient* GetPQAddress() const {
+        return std::get_if<PQRecipient>(&address);
     }
 
     CAmount GetAmount() const {
@@ -81,17 +93,17 @@ public:
 
 typedef std::pair<libzcash::PaymentAddress, std::optional<Memo>> NetAmountRecipient;
 
-/** z_mergetoaddress into a post-quantum address (beta2 D-6): the net amount as one TX_PQPKH output. */
-typedef CPQKeyID NetAmountPQRecipient;
+/** z_mergetoaddress into a post-quantum address (beta2 D-6): the net amount as one TX_PQPKH (or TX_PQMULTISIG) output. */
+typedef PQRecipient NetAmountPQRecipient;
 
 typedef std::variant<
     std::vector<Payment>,
     NetAmountRecipient,
     NetAmountPQRecipient> Recipients;
 
-/** A resolved post-quantum payment: a TX_PQPKH output (beta2 D-2, D-4; isInternal for change). */
+/** A resolved post-quantum payment: a TX_PQPKH or TX_PQMULTISIG output (beta2 D-2, D-4; isInternal for change). */
 struct PQPayment {
-    CPQKeyID address;
+    PQRecipient address;
     CAmount amount;
     bool isInternal;
 };

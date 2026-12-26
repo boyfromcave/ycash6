@@ -128,23 +128,23 @@ BOOST_AUTO_TEST_CASE(registry)
     BOOST_CHECK(!pq::IsKnownScheme(pq::SCHEME_BONSAI));   // no vault owner, tag or channel
 }
 
-BOOST_AUTO_TEST_CASE(not_switched_on)
+BOOST_AUTO_TEST_CASE(switched_on)
 {
-    BOOST_CHECK(!pq::BonsaiBuilt());
+    BOOST_CHECK(pq::BonsaiBuilt());   // BZ-3
     const CScript spk = CScript() << valtype(32, 1) << OP_3 << OP_CHECKPQSIG;
     CMutableTransaction m;
     m.vin.resize(1);
-    BOOST_CHECK(!HasPQBonsaiInput(CTransaction(m), {CTxOut(1, spk)}));
-    // With a height but without the switch the coinbase list stays as it is.
+    BOOST_CHECK(HasPQBonsaiInput(CTransaction(m), {CTxOut(1, spk)}));
+    // With the switch and a height an OP_3 output is a post-quantum coinbase script, usable from that height.
     Consensus::Params p = Params(CBaseChainParams::REGTEST).GetConsensus();
     p.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight = 10;
     p.pqBonsaiHeight = 10;
     BOOST_CHECK(IsPQBonsaiActive(p, 10));
-    BOOST_CHECK(!IsPQCoinbaseScript(p, 10, spk));
+    BOOST_CHECK(IsPQCoinbaseScript(p, 10, spk));
     BOOST_CHECK(!IsPQCoinbaseSchemeUnusable(p, 10, spk));
 }
 
-BOOST_AUTO_TEST_CASE(refused_with_and_without_the_flag)
+BOOST_AUTO_TEST_CASE(refused_without_the_flag)
 {
     const unsigned int pq = SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_VAULT;
     // A well-formed check of the scheme fails the script; it does not push false for the OP_NOT.
@@ -158,11 +158,17 @@ BOOST_AUTO_TEST_CASE(refused_with_and_without_the_flag)
     CScript good(sig.begin(), sig.end());
     good += CScript(spk.begin(), spk.end());
     for (const CScript& script : {s, good}) {
-        for (const unsigned int flags : {pq, pq | SCRIPT_VERIFY_PQ_BONSAI}) {
+        {
             std::vector<valtype> stack;
             ScriptError err = SCRIPT_ERR_OK;
-            BOOST_CHECK(!EvalScript(stack, script, flags, BaseSignatureChecker(), 1, &err));
+            BOOST_CHECK(!EvalScript(stack, script, pq, BaseSignatureChecker(), 1, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PQ_SCHEME);
+        }
+        {   // with the Bonsai flag (switched on, BZ-3) the scheme is known: no SCRIPT_ERR_PQ_SCHEME
+            std::vector<valtype> stack;
+            ScriptError err = SCRIPT_ERR_OK;
+            EvalScript(stack, script, pq | SCRIPT_VERIFY_PQ_BONSAI, BaseSignatureChecker(), 1, &err);
+            BOOST_CHECK(err != SCRIPT_ERR_PQ_SCHEME);
         }
     }
 }
