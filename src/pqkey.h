@@ -80,8 +80,8 @@ public:
     bool Sign(const uint256& hash, std::vector<unsigned char>& sigOut, std::string& error) const;
     bool Sign(const uint256& hash, std::vector<unsigned char>& sigOut) const;
     //! A shared signature: the one signature of a group of inputs, over the group's shared digest (the leader's,
-    //! script/pqsharedsign.h). Only for a scheme that PQKeyMaySignShared admits. A Bonsai key never makes one: refused
-    //! with "pqbonsai-no-shared-signature" before its counter is asked, so nothing is counted or signed.
+    //! script/pqsharedsign.h). Only for a scheme that PQKeyMaySignShared admits. A Bonsai key signs it as any other
+    //! signature (Sign): one count of its counter, stored before the signature is made, for the whole group.
     bool SignShared(const uint256& sharedDigest, std::vector<unsigned char>& sigOut, std::string& error) const;
 
     friend bool operator==(const CPQKey& a, const CPQKey& b)
@@ -92,10 +92,9 @@ public:
 
 /**
  * Whether a key of this scheme may take part in a shared signature (a group of inputs of one address signed once,
- * "ALL|PQSHARED"): SLH-DSA and Falcon, never Bonsai. A Bonsai key signs each of its inputs on its own, so each of its
- * signatures is one count of its counter and one scriptSig on the chain (doc/pq-bonsai.md). Signers that build groups
- * (SignPQSharedGroups, the wallet's sends) leave its inputs out of every group and sign them one by one. Wallet rule,
- * not consensus: the script rule still accepts a valid group of any plain scheme.
+ * "ALL|PQSHARED"): SLH-DSA, Falcon and Bonsai, the plain schemes. A Bonsai group is one signature, so one count of
+ * the key's counter (doc/pq-bonsai.md); SignPQSharedGroups makes a Bonsai group only where the signing flags carry
+ * SCRIPT_VERIFY_PQ_BONSAI.
  */
 bool PQKeyMaySignShared(uint8_t scheme);
 
