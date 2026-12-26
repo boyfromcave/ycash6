@@ -9819,8 +9819,8 @@ bool CWallet::InitLoadWallet(const CChainParams& params, bool clearWitnessCaches
                                           "Restart with -rescan and without -forcebirthday and -skipscanprefork (a pruned node needs -reindex)."), pindexFirst->nHeight));
                 }
             }
-            // After an unclean stop the wallet can be ahead of the tip. Its witnesses are at the tip now, and the notifier
-            // starts at the wallet's best block.
+            // A best block ahead of the tip (as after an unclean stop) is set to the tip, where the witnesses now are,
+            // so the notifier starts there.
             if (pindexRescan == chainActive.Tip() && !locator.IsNull() && locator.vHave[0] != pindexRescan->GetBlockHash())
                 walletInstance->SetBestChain(chainActive.GetLocator());
         }

@@ -114,6 +114,7 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.start(*extra)
 
     def test_new_wallet(self):
+        """A new wallet follows the replacement of blocks it has seen."""
         print('new wallet')
         self.new_wallet()
         n = self.nodes[0]
@@ -187,9 +188,9 @@ class WalletWitnessReorgTest(BitcoinTestFramework):
         self.spend(5)
 
     def test_ahead(self, count, replaced):
-        """As after an unclean stop: the node writes the chain state once a day, the wallet every ten minutes.
+        """The chain state on disk is older than the wallet's best block, as after an unclean stop.
 
-        Without a replaced block the case guards the witnesses that a start must not lose."""
+        Without a replaced block the case checks that a start keeps every witness."""
         print('chain data behind the wallet (%d, %d)' % (count, replaced))
         stop_node(self.nodes[0], 0)
         copy = os.path.join(self.options.tmpdir, 'chainstate')
