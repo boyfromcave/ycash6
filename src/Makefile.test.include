@@ -191,6 +191,7 @@ BITCOIN_TESTS += \
   test/yellowback_wallet_tests.cpp \
   test/pq_bonsai_wallet_tests.cpp \
   test/pq_wallet_tests.cpp \
+  test/pq_wallet_records_tests.cpp \
   test/legacy_tkey_lookahead_tests.cpp
 
 BITCOIN_TEST_SUITE += \

@@ -9,6 +9,7 @@
 
 #include "amount.h"
 #include "script/standard.h"
+#include "wallet/pqrecipient.h"
 
 #include <univalue.h>
 
@@ -28,13 +29,7 @@ bool YugenDepositsInit();
  *  nullopt when it is not routed (no bundler or bundler client configured, not a leaf transfer); throws a refusal. */
 std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex);
 
-/**
- * Refuse (RPC_INVALID_ADDRESS_OR_KEY) a payment to a post-quantum destination (sq…/tq…/rq…, D-Q-20) that the
- * next block could not accept as standard: a TX_PQPKH output before UPGRADE_PQREADY is active at the next block,
- * or a scheme-2 (FN-DSA-512) one before IsPQFalconActive (quantum spec A-1). No-op for any other destination.
- * Needs cs_main.
- */
-void EnsurePQRecipientPayable(const CTxDestination& dest);
+// EnsurePQRecipientPayable, EnsurePQAmountNotDust and PQRecipientRefusal: wallet/pqrecipient.h (beta7 IN-8).
 
 /** The name RPC results print beside a post-quantum scheme number: 1 "SLH-DSA-SHA2-128s", 2 "FN-DSA-512". */
 std::string PQSchemeName(uint8_t scheme);
@@ -52,11 +47,5 @@ std::set<CScript> YedHolderScripts();
  * destination. Needs cs_main and pwalletMain->cs_wallet.
  */
 void EnsurePQSourceSpendable(const CTxDestination& dest);
-
-/**
- * Refuse (RPC_INVALID_PARAMETER) an amount to a post-quantum destination below its dust threshold, priced on the
- * real spend size of its scheme (GetPQDustThreshold), before a transaction is built. No-op for any other destination.
- */
-void EnsurePQAmountNotDust(const CTxDestination& dest, CAmount amount);
 
 #endif //BITCOIN_WALLET_RPCWALLET_H

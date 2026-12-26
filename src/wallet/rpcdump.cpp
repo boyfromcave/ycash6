@@ -6,6 +6,7 @@
 
 #include "chain.h"
 #include "core_io.h"
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "crypto/pq/sign.h"
 #include "deprecation.h"
@@ -14,6 +15,7 @@
 #include "init.h"
 #include "main.h"
 #include "pqkey.h"
+#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "support/cleanse.h"
@@ -22,6 +24,8 @@
 #include "util/match.h"
 #include "util/time.h"
 #include "wallet.h"
+#include "wallet/pqbonsai.h"
+#include "wallet/pqmultisig.h"
 #include "wallet/yugenaccount.h"
 #include "yellowback/address.h"
 #include "yellowback/params.h"
@@ -429,6 +433,8 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
             "                addr= and yecaddr= may be in the form used before D-9 (2-byte version || scheme byte, e.g.\n"
             "                \"rq4…\"/\"yr…\"), so a dump made before the change still imports: the one place the node\n"
             "                accepts that form; everywhere else it is refused.\n"
+            "                A Bonsai (scheme 3) key is \"3:<mode>:<index>:<120 hex>\" (bonsai.md §4.3), refused while this\n"
+            "                node has no Bonsai.\n"
             "2. rescan       (boolean, optional, default=true) Rescan the chain for the key's transactions\n"
             "3. \"label\"      (string, optional, default=\"\") The address book label\n"
             "\nResult:\n"
@@ -460,6 +466,48 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
     std::string arg = words[0];
     if (boost::algorithm::starts_with(arg, "pqseed="))
         arg = arg.substr(7);
+
+    // beta7 (IN-8): a Bonsai key is a pqkey2 record of its own, read by Bonsai's import (wallet/pqbonsai.h).
+    if (boost::algorithm::starts_with(arg, "3:")) {
+        for (std::string& w : words) memory_cleanse(&w[0], w.size());
+        memory_cleanse(&arg[0], arg.size());
+        if (!pq::BonsaiBuilt())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "pqbonsai-not-active: this node has no Bonsai (scheme 3) keys");
+        const bool fRescan = params.size() > 1 && !params[1].isNull() ? params[1].get_bool() : true;
+        const std::string strLabel = params.size() > 2 && !params[2].isNull() ? params[2].get_str() : "";
+        int64_t nTimeBegin = chainActive.Tip()->GetBlockTime();
+        CPQKeyID id;
+        std::string text = params[0].get_str();
+        boost::algorithm::trim(text);
+        const std::set<CPQKeyID> before = pwalletMain->GetPQKey2s();
+        const std::optional<bool> r = ImportPQBonsai(*pwalletMain, text, nTimeBegin, &id);
+        memory_cleanse(&text[0], text.size());
+        if (!r.has_value() || !r.value())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid Bonsai key: \"3:<mode>:<index>:<120 hex>\"");
+        const bool added = !before.count(id);
+        pwalletMain->SetAddressBook(id, strLabel, "receive");
+        CPQKey2Meta meta;
+        pwalletMain->GetPQKey2Meta(id, meta);
+        if (added) {
+            if (meta.index == CPQKey::PQ_INDEX_NONE) pwalletMain->SetHasExternalImports();
+            MaybeAutoExportAfterImport("z_importpqkey");
+            if (fRescan) {
+                pwalletMain->MarkDirty();
+                pwalletMain->ScanForWalletTransactions(chainActive.Genesis(), true, false);
+                pwalletMain->ReacceptWalletTransactions();
+            }
+        }
+        std::vector<unsigned char> raw(1, id.scheme);
+        raw.insert(raw.end(), id.hash.begin(), id.hash.end());
+        UniValue o(UniValue::VOBJ);
+        o.pushKV("scheme", (int)id.scheme);
+        o.pushKV("keyhash", HexStr(id.hash.begin(), id.hash.end()));
+        o.pushKV("pqkeyid", HexStr(raw));
+        o.pushKV("address", KeyIO(Params()).EncodeDestination(id));
+        o.pushKV("index", meta.index == CPQKey::PQ_INDEX_NONE ? UniValue() : UniValue((int64_t)meta.index));
+        o.pushKV("added", added);
+        return o;
+    }
     std::map<std::string, std::string> expect;   // owner / addr / yecaddr
     for (size_t i = 1; i < words.size(); i++) {
         for (const char* k : {"owner=", "addr=", "yecaddr="}) {
@@ -635,6 +683,17 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
         // The vault set sign-once history and the wallet's remembered vault builds (07/F-5, 01/V-2): dumpwallet's
         // "vaultsetsigs=<n>", "vaultsetsig=<setid>:<txid>:<n>:<role>:<sighash>", "vaultbuild=<txid>:<n>:<hex>" and
         // "vaultrecipient=<hash>:<script hex>" lines. Older nodes skip them.
+        // beta7 (IN-8): the lines of Falcon multisig (policies, co-signer keys) and of Bonsai (keys, signature
+        // counters), each read by its feature (wallet/pqmultisig.h, wallet/pqbonsai.h). A feature that is not built
+        // reads none (the line is then skipped below, as an older node skips it).
+        if (const std::optional<bool> r = ImportPQMultisig(*pwalletMain, line, nTimeBegin)) {
+            if (!r.value()) fGood = false;
+            continue;
+        }
+        if (const std::optional<bool> r = ImportPQBonsai(*pwalletMain, line, nTimeBegin)) {
+            if (!r.value()) fGood = false;
+            continue;
+        }
         if (boost::algorithm::starts_with(vstr[0], "yugenseed=")) {
             // The Yugen account (N-A4): created from this seed if the wallet has none; the next call scans the chain.
             // A node without -yugenprover stores it in wallet.dat all the same (a later Yugen start uses it).
@@ -998,6 +1057,28 @@ static void WriteWalletDumpToFile(const fs::path& exportfilepath)
                               HexStr(seed.begin(), seed.end()), EncodeDumpTime(nTime),
                               HexStr(idBytes.begin(), idBytes.end()), yellowback::EncodeAddress(id, yp),
                               keyIO.EncodeDestination(id));   // the plain-YEC sq…/tq…/rq… form (D-Q-20)
+        }
+        file << "\n";
+    }
+
+    // beta7 (IN-8, 00-integration.md §2.6): the pqkey2 keys are not in the pqseed lines above (GetPQKeys() leaves
+    // them out); Falcon multisig writes its policies and co-signer keys, Bonsai its keys and signature counters. A
+    // feature this node has not built writes nothing; the dump then says what it leaves out, so that it is never
+    // silently incomplete.
+    {
+        ExportPQMultisig(*pwalletMain, file);
+        ExportPQBonsai(*pwalletMain, file);
+        const size_t nCosigner = pwalletMain->GetPQKey2s(PQKEY2_ROLE_COSIGNER).size();
+        const size_t nOwn = pwalletMain->GetPQKey2s(PQKEY2_ROLE_OWN).size();
+        const size_t nPolicies = pwalletMain->mapPQMultisig.size();
+        if (!PQMultisigBuilt() && (nCosigner || nPolicies)) {
+            file << strprintf("# WARNING: this wallet holds %u multisig policies and %u co-signer keys that this version does not\n"
+                              "#   export (it has no Falcon multisig). Keep the wallet file, or export it with a version that has.\n",
+                              (unsigned)nPolicies, (unsigned)nCosigner);
+        }
+        if (!pq::BonsaiBuilt() && nOwn) {
+            file << strprintf("# WARNING: this wallet holds %u Bonsai keys that this version does not export (it has no Bonsai).\n"
+                              "#   Keep the wallet file, or export it with a version that has.\n", (unsigned)nOwn);
         }
         file << "\n";
     }

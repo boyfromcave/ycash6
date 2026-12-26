@@ -385,6 +385,7 @@ BITCOIN_CORE_H = \
   wallet/pqbonsai.h \
   wallet/pqmultisig.h \
   wallet/pqmultisigspend.h \
+  wallet/pqrecipient.h \
   wallet/walletdb.h \
   wallet/yugenaccount.h \
   wallet/wallet_tx_builder.h \
@@ -507,6 +508,7 @@ libbitcoin_wallet_a_SOURCES = \
   wallet/pqbonsai.cpp \
   wallet/pqmultisig.cpp \
   wallet/pqmultisigspend.cpp \
+  wallet/pqrecipient.cpp \
   wallet/rpcpqmultisig.cpp \
   wallet/yugenaccount.cpp \
   wallet/wallet.cpp \
