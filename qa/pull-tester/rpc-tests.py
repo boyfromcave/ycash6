@@ -166,6 +166,7 @@ BASE_SCRIPTS= [
     'pq_bonsai_cross_line.py',
     'pq_bonsai_uses.py',
     'pq_bonsai_update.py',
+    'pq_datadir_roundtrip.py',
     'pq_index_forms.py',
     'pq_beta7_mixed.py',
     'pq_beta7_split.py',

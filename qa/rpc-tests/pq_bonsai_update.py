@@ -195,7 +195,8 @@ class UpdateInPlaceTest(BitcoinTestFramework):
                      lambda n: n.getaddressbalance({'addresses': [address]}),
                      lambda n: n.getaddressdeltas({'addresses': [address]})):
             assert_equal(call(node), call(fresh))
-        assert_equal(node.getaddressbalance({'addresses': [address]}), {'balance': 0, 'received': VALUE})
+        got = node.getaddressbalance({'addresses': [address]})
+        assert_equal((got['balance'], got['received']), (0, VALUE))   # txcount is compared with the fresh node above
         if kog.active:
             assert_equal(kog.tip(), fresh.getbestblockhash())
             if kog.pools() is not None:

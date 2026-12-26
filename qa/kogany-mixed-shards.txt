@@ -348,6 +348,7 @@ excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes B
 excluded pq_bonsai_cross_line          no-bonsai: written (BZ-6); its kogany leg is OtherLines, used when koganyd reports pqfeatures.bonsai (BZ-5)
 excluded pq_bonsai_uses                no-bonsai: written (BZ-6); koganyd has no scheme 0x03 until BZ-5
 excluded pq_bonsai_update              no-bonsai: written (BZ-6); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with Bonsai (BZ-5)
+excluded pq_datadir_roundtrip          no-bonsai: written (TR-9); beta6 and beta7 ycashd on one directory, the koganyd legs wait for a beta7 koganyd with Bonsai (BZ-5) and the multisig pool
 excluded pq_index_forms                not-written: an empty script; the package that writes it settles its group
 excluded pq_beta7_mixed                no-bonsai: written (TR-6); its kogany leg needs koganyd with all three features (SS-10, MS-9, BZ-5)
 excluded pq_beta7_split                no-bonsai: written (TR-6); a beta6 ycashd beside beta7, the koganyd leg waits for a beta7 koganyd with the features
