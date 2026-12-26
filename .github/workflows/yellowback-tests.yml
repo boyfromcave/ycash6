@@ -516,6 +516,20 @@ jobs:
           path: ${{ runner.temp }}/node-bin.tgz
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
           if-no-files-found: error
+      # A stripped ycashd alone, xz, for clients that need only the node (yecwallet's live multisig test)
+      - name: Pack ycashd-bin
+        run: |
+          mkdir -p "$RUNNER_TEMP/ycashd-bin"
+          strip -o "$RUNNER_TEMP/ycashd-bin/ycashd" src/ycashd
+          tar cJf "$RUNNER_TEMP/ycashd-bin.txz" -C "$RUNNER_TEMP/ycashd-bin" ycashd
+          ls -l "$RUNNER_TEMP/ycashd-bin.txz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ycashd-bin
+          path: ${{ runner.temp }}/ycashd-bin.txz
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
+          if-no-files-found: error
+          compression-level: 0
 
   unit:
     needs: build
