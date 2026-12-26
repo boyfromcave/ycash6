@@ -819,6 +819,13 @@ BOOST_AUTO_TEST_CASE(stateless_rpcs)
     Container main = Fixture({COutPoint(fundTx.GetHash(), 0)}, 0);
     BOOST_CHECK_EQUAL(RpcCode("pqmultisig_decode", Params1(main.Encode())), "pqmultisig-container-network");
 
+    // Falcon not admitted at the next block: the records are valid, only finalize's script check refuses.
+    mapArgs["-pqfalconheight"] = "500";
+    SelectParams(CBaseChainParams::REGTEST);
+    for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, 101);
+    BOOST_CHECK_EQUAL(RpcCode("pqmultisig_finalize", Params1(never.Encode()), &r), "pqmultisig-signature-invalid");
+    mapArgs.erase("-pqfalconheight");
+
     for (auto idx : upgrades) UpdateNetworkUpgradeParameters(idx, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
     mapArgs.erase("-pqfalcon");
     SelectParams(CBaseChainParams::REGTEST);
