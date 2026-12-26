@@ -217,7 +217,9 @@ BOOST_AUTO_TEST_CASE(pq_recipient_refusal)
     BOOST_CHECK(!PQRecipientRefusal(ecc, CAmount(1), 100).has_value());
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
-    UpdateRegtestPQFeatures(10, 0, 0);   // a Bonsai height; the feature is not built, so it is never usable
+    // A Bonsai height, and H_U = 1000 (nPQFeaturesUseHeight): below it neither form is usable. (Bonsai is not built
+    // either; Falcon multisig's consensus switch is, and it is not usable before Falcon's height, also never here.)
+    UpdateRegtestPQFeatures(10, 1000, 0);
     BOOST_CHECK(!PQRecipientRefusal(slh, std::nullopt, 100).has_value());
     r = PQRecipientRefusal(bonsai, CAmount(COIN), 100);
     BOOST_REQUIRE(r.has_value());

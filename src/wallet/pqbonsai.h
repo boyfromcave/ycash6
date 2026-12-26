@@ -39,8 +39,11 @@ void TopUpPQBonsaiKeys(CWallet& wallet);
 /** A Bonsai key of this wallet is paid or spent on the chain (CWallet::MarkPQKeyUsed calls it). cs_wallet held. */
 void NotePQBonsaiKeyUsed(CWallet& wallet, const CPQKeyID& id);
 
-/** z_exportwallet: write the wallet's Bonsai keys and signature counters. cs_main and cs_wallet held, wallet unlocked. */
-void ExportPQBonsai(const CWallet& wallet, std::ostream& file);
+/**
+ * z_exportwallet: write the wallet's Bonsai keys and signature counters. True when this build exports them (z_exportwallet
+ * then writes no warning about them); false when it has no Bonsai. cs_main and cs_wallet held, wallet unlocked.
+ */
+bool ExportPQBonsai(const CWallet& wallet, std::ostream& file);
 
 /**
  * z_importwallet (each line of the file) and z_importpqkey (its argument): nothing when `line` is not a Bonsai key;

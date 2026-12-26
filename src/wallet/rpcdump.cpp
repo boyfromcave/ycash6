@@ -15,7 +15,6 @@
 #include "init.h"
 #include "main.h"
 #include "pqkey.h"
-#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "support/cleanse.h"
@@ -1063,20 +1062,20 @@ static void WriteWalletDumpToFile(const fs::path& exportfilepath)
 
     // beta7 (IN-8, 00-integration.md §2.6): the pqkey2 keys are not in the pqseed lines above (GetPQKeys() leaves
     // them out); Falcon multisig writes its policies and co-signer keys, Bonsai its keys and signature counters. A
-    // feature this node has not built writes nothing; the dump then says what it leaves out, so that it is never
-    // silently incomplete.
+    // wallet without the feature writes nothing; the dump then says what it leaves out, so that it is never silently
+    // incomplete.
     {
-        ExportPQMultisig(*pwalletMain, file);
-        ExportPQBonsai(*pwalletMain, file);
+        const bool fMultisig = ExportPQMultisig(*pwalletMain, file);
+        const bool fBonsai = ExportPQBonsai(*pwalletMain, file);
         const size_t nCosigner = pwalletMain->GetPQKey2s(PQKEY2_ROLE_COSIGNER).size();
         const size_t nOwn = pwalletMain->GetPQKey2s(PQKEY2_ROLE_OWN).size();
         const size_t nPolicies = pwalletMain->mapPQMultisig.size();
-        if (!PQMultisigBuilt() && (nCosigner || nPolicies)) {
+        if (!fMultisig && (nCosigner || nPolicies)) {
             file << strprintf("# WARNING: this wallet holds %u multisig policies and %u co-signer keys that this version does not\n"
                               "#   export (it has no Falcon multisig). Keep the wallet file, or export it with a version that has.\n",
                               (unsigned)nPolicies, (unsigned)nCosigner);
         }
-        if (!pq::BonsaiBuilt() && nOwn) {
+        if (!fBonsai && (nOwn || !pwalletMain->mapPQSigCount.empty())) {
             file << strprintf("# WARNING: this wallet holds %u Bonsai keys that this version does not export (it has no Bonsai).\n"
                               "#   Keep the wallet file, or export it with a version that has.\n", (unsigned)nOwn);
         }

@@ -22,7 +22,10 @@ void TopUpPQBonsaiKeys(CWallet&) {}
 
 void NotePQBonsaiKeyUsed(CWallet&, const CPQKeyID&) {}
 
-void ExportPQBonsai(const CWallet&, std::ostream&) {}
+bool ExportPQBonsai(const CWallet&, std::ostream&)
+{
+    return false;
+}
 
 std::optional<bool> ImportPQBonsai(CWallet&, const std::string&, int64_t&, CPQKeyID*)
 {

@@ -2,12 +2,15 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-// The wallet's calls into Falcon multisig while this node does not have it (PQMultisigBuilt() is false): each does
-// nothing, as wallet/pqmultisig.h says. MS-6a replaces these bodies when it builds the feature.
+// The wallet's calls into Falcon multisig while the wallet has no multisig (before MS-6a): each does nothing, as
+// wallet/pqmultisig.h says. MS-6a replaces these bodies.
 
 #include "wallet/pqmultisig.h"
 
-void ExportPQMultisig(const CWallet&, std::ostream&) {}
+bool ExportPQMultisig(const CWallet&, std::ostream&)
+{
+    return false;
+}
 
 std::optional<bool> ImportPQMultisig(CWallet&, const std::string&, int64_t&)
 {

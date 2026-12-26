@@ -6,8 +6,9 @@
 """
 beta7 IN-8, the wallet hooks (docs/plans/beta7/sections/00-integration.md §2.6 and IN-8 in the workspace repository).
 
-1. Refusals in every send call. With the multisig address forms on (regtest -pqmultisigforms=1, the feature itself not
-   built), an rqk… address decodes and is refused with pq-multisig-not-yet by sendtoaddress, sendmany, z_sendmany,
+1. Refusals in every send call. With the multisig address forms on (regtest -pqmultisigforms=1) and the first-use
+   height H_U above the chain (-pqfeaturesuseheight), an rqk… address decodes and is refused with pq-multisig-not-yet
+   by sendtoaddress, sendmany, z_sendmany,
    z_mergetoaddress, claimswap and refundswap. An rqb… address (Bonsai) decodes nowhere on a node without Bonsai and
    is refused as invalid by the same calls; getnewaddress "pqbonsai" and z_importpqkey "3:…" are refused with
    pqbonsai-not-active.
@@ -139,7 +140,7 @@ def load_records(tmpdir, i, head, recs):
     text = '\n'.join(head) + '\n' + ''.join(' %s\n %s\n' % (k.hex(), v.hex()) for k, v in recs) + 'DATA=END\n'
     os.remove(path)
     shutil.rmtree(os.path.join(tmpdir, 'node%d' % i, 'regtest', 'database'), ignore_errors=True)
-    subprocess.run([db_tool('db_load'), path], input=text.encode(), check=True)
+    subprocess.run([db_tool('db_load'), '-c', 'database=main', path], input=text.encode(), check=True)   # the wallet's one named database
 
 
 class WalletPQRecordsTest(BitcoinTestFramework):
@@ -150,14 +151,14 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         self.setup_clean_chain = False
         self.beta6 = os.getenv('YCASHD_BETA6')
 
-    def args(self, i, beta6=False):
+    def node_args(self, i, beta6=False):
         a = [nuparams(VAULT_BRANCH_ID, ACTIVATION), '-pqfalcon', '-experimentalfeatures', '-developerencryptwallet']
         if i == 0 and not beta6:
-            a += ['-pqmultisigforms=1', '-atomicswaps', '-txindex']
+            a += ['-pqmultisigforms=1', '-atomicswaps', '-pqfeaturesuseheight=1000']   # H_U above the test's chain
         return a
 
     def setup_network(self, split=False):
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, extra_args=[self.args(i) for i in range(self.num_nodes)])
+        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, extra_args=[self.node_args(i) for i in range(self.num_nodes)])
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
         self.sync_all()
@@ -171,7 +172,7 @@ class WalletPQRecordsTest(BitcoinTestFramework):
 
     def view(self, i, binary=None, beta6=False):
         """(balances, next post-quantum receive address) of node i's wallet; stops the node again."""
-        n = start_node(i, self.options.tmpdir, self.args(i, beta6), binary=binary)
+        n = start_node(i, self.options.tmpdir, self.node_args(i, beta6), binary=binary)
         bal = (n.getbalance(), n.z_gettotalbalance()['transparent'], n.z_gettotalbalance()['total'])
         nxt = n.getnewaddress('pq')
         stop_node(n, i)
@@ -190,18 +191,23 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         assert v['isvalid'], v
         assert_equal(n1.validateaddress(rqk)['isvalid'], False)   # forms off: no decoder
         assert_equal(n0.validateaddress(rqb)['isvalid'], False)
-        t0 = n0.getnewaddress()
-        n0.sendtoaddress(t0, 3)
-        n0.generate(1)
-        swap = n0.initiateswap(t0, n1.getnewaddress(), 1, n0.getblockcount() + 2)
-        n0.generate(1)
+        # a P2PKH address of node 0 with a mature coin (the cached chain pays its coinbase to such addresses)
+        bal = {}
+        for u in n0.listunspent(101):
+            if u['spendable'] and not u['address'].startswith('rq') and not n0.validateaddress(u['address'])['isscript']:
+                bal[u['address']] = bal.get(u['address'], 0) + u['amount']
+        t0 = max(bal, key=lambda a: bal[a])
+        assert bal[t0] >= 2, bal
+        swap = n0.initiateswap(t0, n0.getnewaddress(), 1, n0.getblockcount() + 20)   # node 0 is both sides; the contract is in the mempool, where claimswap finds it
         for to, text in ((rqk, 'pq-multisig-not-yet'), (rqb, 'Invalid')):
             assert_raises_rpc(text, n0.sendtoaddress, to, 1)
             assert_raises_rpc(text, n0.sendmany, '', {to: 1})
             assert_raises_rpc(text if to == rqk else 'nvalid', n0.z_sendmany, t0, [{'address': to, 'amount': 1}], 1, None, 'AllowFullyTransparent')
             assert_raises_rpc(text if to == rqk else 'nvalid', n0.z_mergetoaddress, [t0], to, None, None, None, None, 'NoPrivacy')
             assert_raises_rpc(text if to == rqk else 'nvalid', n0.claimswap, swap['contract'], swap['contractTxid'], swap['contractVout'], swap['secret'], to)
-            assert_raises_rpc(text if to == rqk else 'nvalid', n0.refundswap, swap['contract'], swap['contractTxid'], swap['contractVout'], to)
+        n0.generate(20)   # the refund's locktime; the unspent contract output is still found
+        for to, text in ((rqk, 'pq-multisig-not-yet'), (rqb, 'nvalid')):
+            assert_raises_rpc(text, n0.refundswap, swap['contract'], swap['contractTxid'], swap['contractVout'], to)
         assert_raises_rpc('pqbonsai-not-active', n0.getnewaddress, 'pqbonsai')
         assert_raises_rpc('pqbonsai-not-active', n0.z_importpqkey, '3:0:0:' + '00' * 60)
         # a Falcon address is still paid as before
@@ -246,7 +252,7 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         ref = self.view(2)
         got = self.view(3)
         assert_equal(got, ref)   # same balances, same next receive address
-        n3 = start_node(3, self.options.tmpdir, self.args(3))
+        n3 = start_node(3, self.options.tmpdir, self.node_args(3))
         v = n3.validateaddress(cos)
         assert_equal((v['isvalid'], v['ismine']), (True, True))   # the co-signer key is the wallet's
         stop_node(n3, 3)
@@ -259,20 +265,20 @@ class WalletPQRecordsTest(BitcoinTestFramework):
             assert_equal(got6, ref)
             types = record_types(dump_records(self.options.tmpdir, 4)[1])
             assert_equal((types.get('pqkey2'), types.get('pqmultisig'), types.get('pqsigcount')), (1, 1, 1))
-            n4 = start_node(4, self.options.tmpdir, self.args(4))   # and beta7 again after it
+            n4 = start_node(4, self.options.tmpdir, self.node_args(4))   # and beta7 again after it
             assert_equal(n4.validateaddress(cos)['ismine'], True)
             stop_node(n4, 4)
         else:
             print('SKIPPED: the 6.25.0-beta6 legs (set YCASHD_BETA6 to a 6.25.0-beta6 ycashd)')
 
         print('beta7 encrypts the wallet: pqkey2 becomes cpqkey2')
-        n5 = start_node(5, self.options.tmpdir, self.args(5))
+        n5 = start_node(5, self.options.tmpdir, self.node_args(5))
         n5.encryptwallet('pass5')
         bitcoind_processes[5].wait()
         del bitcoind_processes[5]
         types = record_types(dump_records(self.options.tmpdir, 5)[1])
         assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (None, 1))
-        n5 = start_node(5, self.options.tmpdir, self.args(5))
+        n5 = start_node(5, self.options.tmpdir, self.node_args(5))
         assert_equal(n5.validateaddress(cos)['ismine'], True)
         n5.walletpassphrase('pass5', 60)
         assert_equal(n5.getnewaddress('pq'), got[1])   # the receive counter is still the ordinary one
@@ -280,25 +286,25 @@ class WalletPQRecordsTest(BitcoinTestFramework):
 
         if self.beta6:
             print('beta6 encrypts the wallet: the record stays plain; beta7 warns and encrypts it at the next unlock')
-            n6 = start_node(6, self.options.tmpdir, self.args(6, beta6=True), binary=self.beta6)
+            n6 = start_node(6, self.options.tmpdir, self.node_args(6, beta6=True), binary=self.beta6)
             n6.encryptwallet('pass6')
             bitcoind_processes[6].wait()
             del bitcoind_processes[6]
             types = record_types(dump_records(self.options.tmpdir, 6)[1])
             assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (1, None))
-            n6 = start_node(6, self.options.tmpdir, self.args(6))
+            n6 = start_node(6, self.options.tmpdir, self.node_args(6))
             log = open(os.path.join(self.options.tmpdir, 'node6', 'regtest', 'debug.log'), encoding='utf-8', errors='replace').read()
             assert 'holds 1 post-quantum keys in plain text' in log, 'no warning at load'
             n6.walletpassphrase('pass6', 60)
             stop_node(n6, 6)
             types = record_types(dump_records(self.options.tmpdir, 6)[1])
             assert_equal((types.get('pqkey2'), types.get('cpqkey2')), (None, 1))
-            n6 = start_node(6, self.options.tmpdir, self.args(6))
+            n6 = start_node(6, self.options.tmpdir, self.node_args(6))
             assert_equal(n6.validateaddress(cos)['ismine'], True)
             stop_node(n6, 6)
 
         # the test framework stops self.nodes at the end
-        self.nodes = [start_node(i, self.options.tmpdir, self.args(i)) for i in range(2)]
+        self.nodes = [start_node(i, self.options.tmpdir, self.node_args(i)) for i in range(2)]
 
 
 if __name__ == '__main__':
