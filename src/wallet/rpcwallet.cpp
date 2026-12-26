@@ -51,6 +51,8 @@
 #include "wallet/wallet_tx_builder.h"
 #include "yugen/state.h"
 #include "wallet/yugenaccount.h"
+#include "script/pqshared.h"
+#include "script/pqsharedsign.h"
 #include "script/sign.h"
 #include <fcntl.h>
 #include <functional>
@@ -6796,11 +6798,20 @@ private:
             const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(nextHeight, consensus);
             // Sign every transparent input with its own key (ECC, SLH-DSA, FN-DSA), ZIP-243 + hashYugen under the
             // Yugen branch id and the vault script flags of the next block: the leaf (no bundler, or the fallback).
+            // Beta7 (SS-4): the coins of an address with two or more inputs first, with one shared signature, when
+            // usable at the next block; the leaf may share (shared-signatures.md §2.8), a bundled deposit never does.
             auto signLeaf = [&]() {
                 for (auto& in : mtx.vin) in.scriptSig = CScript();
+                std::vector<bool> done(mtx.vin.size(), false);
+                if (PQShareSigs(nextHeight)) {
+                    std::string error;
+                    if (!SignPQSharedGroups(*pwalletMain, mtx, spent, branchId, flags, done, error))
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: failed to sign transparent inputs with a shared signature: " + error);
+                }
                 const CTransaction txConst(mtx);
                 const PrecomputedTransactionData txdata(txConst, spent);
                 for (size_t i = 0; i < ins.size(); i++) {
+                    if (done[i]) continue;
                     SignatureData sigdata;
                     if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, txdata, i, ins[i].out.nValue, SIGHASH_ALL),
                                           ins[i].out.scriptPubKey, sigdata, branchId, flags))
@@ -6811,7 +6822,8 @@ private:
             auto sendLeaf = [&]() {
                 const CTransaction tx(mtx);
                 LOCK2(cs_main, pwalletMain->cs_wallet);
-                if (CurrentEpochBranchId(chainActive.Height() + 1, consensus) != branchId)
+                if (CurrentEpochBranchId(chainActive.Height() + 1, consensus) != branchId ||
+                    (ComputePQShared(tx, spent) && !IsPQFeatureUsable(consensus, PQFeature::SHARED, chainActive.Height() + 1)))
                     throw JSONRPCError(RPC_WALLET_ERROR, "The next block's rules changed while this transaction was built; send it again");
                 SendTransaction(tx, std::vector<ResolvedPayment>(), std::nullopt, false);
                 return tx.GetHash();
@@ -8168,8 +8180,10 @@ static UniValue ShieldPQCoinbase(
     CAmount shieldingValue = 0;
     CAmount remainingValue = 0;
     unsigned int sigops = 1;   // one left for the output's script, as z_mergetoaddress counts
+    // Beta7 (SS-4): with shared signatures only the first coin counts its sigops; PQFeeShape prices the others empty.
+    const bool sharePQ = PQShareSigs(chainActive.Height() + 1);
     for (const COutput& o : coins) {
-        const unsigned int n = GetPQSigOpCount(script);
+        const unsigned int n = sharePQ && !selected.utxos.empty() ? 0 : GetPQSigOpCount(script);
         if (selected.utxos.size() < maxInputs && sigops + n <= MAX_STANDARD_TX_SIGOPS) {
             selected.utxos.push_back(o);
             shapeIns.emplace_back(script, o.Value());
@@ -8744,6 +8758,26 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
             return (IsPQKeyDestination(a) || taddrs.size() > 0) && !taddrs.count(a);
         }), vecOutputs.end());
         yedRefusal = DropYellowbackCoins(vecOutputs, namesPQ);
+        // Beta7 (SS-4): with shared signatures the first coin of a post-quantum address merged is a full input and
+        // every further one 41 bytes with no sigop. The post-quantum coins are taken largest first (in the places
+        // they hold among the others), so that the first of each address, the one priced in full, is its largest:
+        // it must beat the full price, each further one only the 41-byte price, and an address whose largest coin
+        // does not is not merged at all.
+        const bool sharePQ = PQShareSigs(nextBlockHeight);
+        std::set<CScript> pqLed;        // the addresses with a coin merged
+        std::set<CScript> pqUnled;      // the addresses whose largest coin is below the full price
+        if (sharePQ) {
+            std::vector<size_t> pqAt;
+            std::vector<COutput> pqCoins;
+            for (size_t k = 0; k < vecOutputs.size(); k++) {
+                if (IsPQKeyScript(vecOutputs[k].tx->vout[vecOutputs[k].i].scriptPubKey)) {
+                    pqAt.push_back(k);
+                    pqCoins.push_back(vecOutputs[k]);
+                }
+            }
+            std::stable_sort(pqCoins.begin(), pqCoins.end(), [](const COutput& a, const COutput& b) { return a.Value() > b.Value(); });
+            for (size_t k = 0; k < pqAt.size(); k++) vecOutputs[pqAt[k]] = pqCoins[k];
+        }
 
         // Find unspent utxos and update estimated size
         for (const COutput& out : vecOutputs) {
@@ -8764,7 +8798,12 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
                 continue;
             }
             // Audit A-M2: a post-quantum coin worth no more than the fee its own input adds is not merged.
-            if (isPQ && out.tx->vout[out.i].nValue <= PQInputMarginalFee(std::get<CPQKeyID>(address).scheme)) {
+            const bool pqFurther = isPQ && sharePQ && pqLed.count(scriptPubKey);
+            if (isPQ && pqUnled.count(scriptPubKey)) {
+                continue;
+            }
+            if (isPQ && out.tx->vout[out.i].nValue <= PQInputMarginalFee(std::get<CPQKeyID>(address).scheme, pqFurther)) {
+                if (sharePQ && !pqFurther) pqUnled.insert(scriptPubKey);
                 continue;
             }
             // If taddr is not wildcard "*", filter utxos
@@ -8776,11 +8815,12 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
             CAmount nValue = out.tx->vout[out.i].nValue;
 
             if (!maxedOutUTXOsFlag) {
-                size_t increase = isPQ ? PQSpendInputSize(std::get<CPQKeyID>(address).scheme) :
+                size_t increase = pqFurther ? PQ_SHARED_MEMBER_INPUT_SIZE :
+                                  isPQ ? PQSpendInputSize(std::get<CPQKeyID>(address).scheme) :
                                   (std::get_if<CScriptID>(&address) != nullptr) ? CTXIN_SPEND_P2SH_SIZE : CTXIN_SPEND_P2PKH_SIZE;
                 unsigned int sigops = 0;
                 if (isPQ) {
-                    sigops = GetPQSigOpCount(scriptPubKey);
+                    sigops = pqFurther ? 0 : GetPQSigOpCount(scriptPubKey);
                 } else if (const CScriptID* sid = std::get_if<CScriptID>(&address)) {
                     CScript redeem;
                     sigops = pwalletMain->GetCScript(*sid, redeem) ? redeem.GetSigOpCount(true) : MAX_P2SH_SIGOPS;
@@ -8797,6 +8837,7 @@ UniValue z_mergetoaddress(const UniValue& params, bool fHelp)
                     mergedUTXOValue += nValue;
                     selectedSigOps += sigops;
                     if (isPQ) numPQUtxos++;
+                    if (isPQ) pqLed.insert(scriptPubKey);
                 }
             }
 

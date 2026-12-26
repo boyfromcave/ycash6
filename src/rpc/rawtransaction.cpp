@@ -24,6 +24,8 @@
 #include "rpc/server.h"
 #include "script/script.h"
 #include "script/script_error.h"
+#include "script/pqshared.h"
+#include "script/pqsharedsign.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "uint256.h"
@@ -1064,6 +1066,10 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
             "       \"ALL|ANYONECANPAY\"\n"
             "       \"NONE|ANYONECANPAY\"\n"
             "       \"SINGLE|ANYONECANPAY\"\n"
+            "       \"ALL|PQSHARED\"   as ALL, but the post-quantum inputs of each address with two or more of them share\n"
+            "                       one signature: the first carries it, the others get an empty scriptSig. Needs every\n"
+            "                       spent coin with its amount (\"amount\" in prevtxs for a coin the node does not know).\n"
+            "                       The other types never make a shared signature, and keep one that verifies.\n"
             "5.  \"branchid\"       (string, optional) The hex representation of the consensus branch id to sign with."
             " This can be used to force signing with consensus rules that are ahead of the node's current height.\n"
 
@@ -1154,6 +1160,8 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
         EnsureWalletIsUnlocked();
 #endif
 
+    // The coins given in prevtxs without an amount: their value is read as 0.
+    std::set<COutPoint> givenWithoutAmount;
     // Add previous txouts given in the RPC call:
     if (params.size() > 1 && !params[1].isNull()) {
         UniValue prevTxs = params[1].get_array();
@@ -1189,6 +1197,9 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
                 coins->vout[nOut].nValue = 0;
                 if (prevOut.exists("amount")) {
                     coins->vout[nOut].nValue = AmountFromValue(find_value(prevOut, "amount"));
+                    givenWithoutAmount.erase(COutPoint(txid, nOut));
+                } else {
+                    givenWithoutAmount.insert(COutPoint(txid, nOut));
                 }
             }
 
@@ -1213,6 +1224,7 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
 #endif
 
     int nHashType = SIGHASH_ALL;
+    bool fShare = false;      // "ALL|PQSHARED" (shared-signatures.md SS-3): the groups shared, the rest ALL
     if (params.size() > 3 && !params[3].isNull()) {
         static map<string, int> mapSigHashValues =
             boost::assign::map_list_of
@@ -1224,7 +1236,9 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
             (string("SINGLE|ANYONECANPAY"), int(SIGHASH_SINGLE|SIGHASH_ANYONECANPAY))
             ;
         string strHashType = params[3].get_str();
-        if (mapSigHashValues.count(strHashType))
+        if (strHashType == "ALL|PQSHARED")
+            fShare = true;
+        else if (mapSigHashValues.count(strHashType))
             nHashType = mapSigHashValues[strHashType];
         else
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid sighash param");
@@ -1249,12 +1263,25 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
     }
 
     std::vector<CTxOut> allPrevOutputs;
-    // We do not need to know the inputs for pre-v5 transactions.
-    // We can't sign v5+ transactions without knowing all inputs.
+    // A v5+ transaction cannot be signed without knowing all inputs. A v4 one can, but its shared signatures
+    // (script/pqshared.h) read every spent coin: they are gathered whenever all are known.
     if (mergedTx.nVersion >= ZIP225_TX_VERSION) {
         if (!view.HaveInputs(mergedTx)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot sign v5 transactions without knowing all inputs");
         }
+    }
+    if (fShare) {
+        if (!view.HaveInputs(mergedTx)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "ALL|PQSHARED needs every spent coin: give the unknown ones in prevtxs");
+        }
+        for (const auto& input : mergedTx.vin) {
+            if (givenWithoutAmount.count(input.prevout)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "ALL|PQSHARED needs the amount of every spent coin: prevtxs gives " +
+                                   input.prevout.hash.GetHex() + ":" + std::to_string(input.prevout.n) + " without one");
+            }
+        }
+    }
+    if (view.HaveInputs(mergedTx)) {
         for (const auto& input : mergedTx.vin) {
             allPrevOutputs.push_back(view.GetOutputFor(input));
         }
@@ -1263,10 +1290,48 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
     // Script verification errors
     UniValue vErrors(UniValue::VARR);
 
-    // Use CTransaction for the constant parts of the
-    // transaction to avoid rehashing.
-    const CTransaction txConst(mergedTx);
+    // UPGRADE_VAULT adds CSV and the set opcodes at the next block (plan §15.5 finding 17);
+    // OP_CHECKSETSIG then verifies against the set state at the tip.
+    const unsigned int vaultFlags = GetVaultScriptFlags(chainActive.Height() + 1, Params().GetConsensus());
+    const unsigned int verifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS | vaultFlags;
+
+    // Inputs that are not signed again: the groups of the given transaction (all inputs of their address).
+    // Any type keeps a group whose leader verifies. The other types also leave a group whose leader fails as it is, so
+    // that its error is reported and the transaction never changes form unasked; ALL|PQSHARED signs it again.
+    std::vector<bool> done(mergedTx.vin.size(), false);
+    {
+        const CTransaction txGiven(mergedTx);
+        const PrecomputedTransactionData txdataGiven(txGiven, allPrevOutputs);
+        if (txdataGiven.pqShared) {
+            const std::vector<PQShareRole>& roles = txdataGiven.pqShared->roles;
+            for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+                if (roles[i] != PQShareRole::LEADER) continue;
+                const bool valid = VerifyScript(mergedTx.vin[i].scriptSig, allPrevOutputs[i].scriptPubKey, verifyFlags,
+                                                TransactionSignatureChecker(&txGiven, txdataGiven, i, allPrevOutputs[i].nValue),
+                                                consensusBranchId);
+                if (!valid && fShare) continue;
+                for (unsigned int j = 0; j < mergedTx.vin.size(); j++) {
+                    if (allPrevOutputs[j].scriptPubKey == allPrevOutputs[i].scriptPubKey) done[j] = true;
+                }
+            }
+        }
+    }
+    if (fShare) {
+        std::string shareError;
+        if (!SignPQSharedGroups(keystore, mergedTx, allPrevOutputs, consensusBranchId, verifyFlags, done, shareError)) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Cannot make the shared signatures: " + shareError);
+        }
+    }
+
+    // Use CTransaction for the constant parts of the transaction to avoid rehashing. The inputs that are signed one
+    // by one have no scriptSig in it, so no half-filled group gives them a role (shared-signatures.md §4.1).
+    CMutableTransaction mtxSigning(mergedTx);
+    for (unsigned int i = 0; i < mtxSigning.vin.size(); i++) {
+        if (!done[i]) mtxSigning.vin[i].scriptSig.clear();
+    }
+    const CTransaction txConst(mtxSigning);
     const PrecomputedTransactionData txdata(txConst, allPrevOutputs);
+    std::vector<bool> found(mergedTx.vin.size(), false);
     // Sign what we can:
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
         CTxIn& txin = mergedTx.vin[i];
@@ -1275,6 +1340,10 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
             TxInErrorToJSON(txin, vErrors, "Input not found or already spent");
             continue;
         }
+        found[i] = true;
+        // A group is not combined with other copies either: CombineSignatures takes the bigger side, which would turn a
+        // member into a signed input.
+        if (done[i]) continue;
         const CScript& prevPubKey = coins->vout[txin.prevout.n].scriptPubKey;
         const CAmount& amount = coins->vout[txin.prevout.n].nValue;
 
@@ -1289,19 +1358,26 @@ UniValue signrawtransaction(const UniValue& params, bool fHelp)
         }
 
         UpdateTransaction(mergedTx, i, sigdata);
+    }
 
+    // Complete: every input of the finished transaction verifies, with all spent coins when they are known (a shared
+    // signature is checked against the final form, never against the first copy).
+    const CTransaction txFinal(mergedTx);
+    PrecomputedTransactionData txdataFinal(txFinal, allPrevOutputs);
+    for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
+        if (!found[i]) continue;
+        const CTxIn& txin = mergedTx.vin[i];
+        const CCoins* coins = view.AccessCoins(txin.prevout.hash);
+        const CScript& prevPubKey = coins->vout[txin.prevout.n].scriptPubKey;
+        const CAmount& amount = coins->vout[txin.prevout.n].nValue;
         ScriptError serror = SCRIPT_ERR_OK;
-        // UPGRADE_VAULT adds CSV and the set opcodes at the next block (plan §15.5 finding 17);
-        // OP_CHECKSETSIG then verifies against the set state at the tip.
-        const unsigned int vaultFlags = GetVaultScriptFlags(chainActive.Height() + 1, Params().GetConsensus());
         bool fVerified;
         if (vaultFlags) {
-            PrecomputedTransactionData vaultTxdata(txConst, allPrevOutputs);
-            fVerified = VerifyScript(txin.scriptSig, prevPubKey, STANDARD_SCRIPT_VERIFY_FLAGS | vaultFlags,
-                                     vault::SetSigChecker(&txConst, i, amount, false, vaultTxdata, vault::TipSnapshot(), chainActive.Height() + 1),
+            fVerified = VerifyScript(txin.scriptSig, prevPubKey, verifyFlags,
+                                     vault::SetSigChecker(&txFinal, i, amount, false, txdataFinal, vault::TipSnapshot(), chainActive.Height() + 1),
                                      consensusBranchId, &serror);
         } else {
-            fVerified = VerifyScript(txin.scriptSig, prevPubKey, STANDARD_SCRIPT_VERIFY_FLAGS, TransactionSignatureChecker(&txConst, txdata, i, amount), consensusBranchId, &serror);
+            fVerified = VerifyScript(txin.scriptSig, prevPubKey, verifyFlags, TransactionSignatureChecker(&txFinal, txdataFinal, i, amount), consensusBranchId, &serror);
         }
         if (!fVerified) {
             TxInErrorToJSON(txin, vErrors, ScriptErrorString(serror));

@@ -35,6 +35,7 @@
 #include "rpc/protocol.h"
 #include "rpc/server.h"
 #include "script/script.h"
+#include "script/pqsharedsign.h"
 #include "script/sign.h"
 #include "timedata.h"
 #include "util/moneystr.h"
@@ -45,6 +46,7 @@
 #include "zcash/Note.hpp"
 #include "zip317.h"
 #include "crypter.h"
+#include "wallet/asyncrpcoperation_common.h"
 #include "wallet/asyncrpcoperation_saplingconsolidation.h"
 #include "wallet/asyncrpcoperation_saplingmigration.h"
 #include "wallet/yugenaccount.h"
@@ -8127,6 +8129,20 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                 for (const std::pair<const CWalletTx*, unsigned int>& coin : setCoins) {
                     allPrevOutputs.push_back(coin.first->vout[coin.second]);
                 }
+                // Beta7 (shared-signatures.md SS-4): when usable at the next block, the coins of each post-quantum
+                // address with two or more inputs share one signature, made first; the fee below is priced on the
+                // signed size. The dummy form (fundrawtransaction, the only caller with sign false) prices every
+                // input in full: its caller signs with signrawtransaction, whose default type signs one by one.
+                std::vector<bool> done(txNew.vin.size(), false);
+                if (sign && PQShareSigs(chainActive.Height() + 1)) {
+                    std::string shareError;
+                    if (!SignPQSharedGroups(*this, txNew, allPrevOutputs, consensusBranchId, signFlags, done, shareError)) {
+                        LogPrintf("CreateTransaction: shared signature: %s\n", shareError);
+                        strFailReason = _("Signing transaction failed");
+                        return false;
+                    }
+                    txNewConst = CTransaction(txNew);
+                }
                 const PrecomputedTransactionData txdata(txNewConst, allPrevOutputs);
                 for (const std::pair<const CWalletTx*, unsigned int>& coin : setCoins)
                 {
@@ -8134,6 +8150,10 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     const CScript& scriptPubKey = coin.first->vout[coin.second].scriptPubKey;
                     if (IsPQInputScript(scriptPubKey))
                         fPQInput = true;
+                    if (done[nIn]) {
+                        nIn++;
+                        continue;
+                    }
                     SignatureData sigdata;
                     if (sign)
                         signSuccess = ProduceSignature(TransactionSignatureCreator(this, &txNewConst, txdata, nIn, coin.first->vout[coin.second].nValue, SIGHASH_ALL), scriptPubKey, sigdata, consensusBranchId, signFlags);

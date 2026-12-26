@@ -14,10 +14,14 @@
 #include "policy/policy.h"
 #include "rpc/protocol.h"
 #include "rpc/server.h"
+#include "script/pqshared.h"
+#include "script/pqsharedsign.h"
 #include "script/sign.h"
 #include "script/standard.h"
 #include "util/moneystr.h"
 #include "zip317.h"
+
+#include <set>
 
 extern UniValue signrawtransaction(const UniValue& params, bool fHelp);
 
@@ -263,6 +267,22 @@ bool IsPQKeyScript(const CScript& scriptPubKey)
     return Solver(scriptPubKey, type, vSolutions) && type == TX_PQPKH;
 }
 
+bool PQShareSigs(int nHeight)
+{
+    return GetBoolArg("-pqsharesigs", DEFAULT_PQ_SHARE_SIGS) &&
+           IsPQFeatureUsable(Params().GetConsensus(), PQFeature::SHARED, nHeight);
+}
+
+std::vector<bool> PQSharedMembers(const std::vector<CScript>& prevScripts)
+{
+    std::vector<bool> member(prevScripts.size(), false);
+    std::set<CScript> seen;
+    for (size_t i = 0; i < prevScripts.size(); i++) {
+        if (IsPQKeyScript(prevScripts[i]) && !seen.insert(prevScripts[i]).second) member[i] = true;
+    }
+    return member;
+}
+
 CTransaction PQFeeShape(int nHeight, const std::vector<std::pair<CScript, CAmount>>& tIns,
                         const std::vector<CTxOut>& tOuts, size_t saplingSpends, size_t saplingOutputs)
 {
@@ -274,7 +294,12 @@ CTransaction PQFeeShape(int nHeight, const std::vector<std::pair<CScript, CAmoun
     const uint32_t branchId = CurrentEpochBranchId(nHeight, consensus);
     const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(nHeight, consensus);
     mtx.vin.resize(tIns.size());
+    // SS-4: with shared signatures a further coin of an address is an empty input (41 bytes).
+    std::vector<CScript> prevScripts;
+    for (const auto& in : tIns) prevScripts.push_back(in.first);
+    const std::vector<bool> member = PQShareSigs(nHeight) ? PQSharedMembers(prevScripts) : std::vector<bool>(tIns.size(), false);
     for (size_t i = 0; i < tIns.size(); i++) {
+        if (member[i]) continue;
         SignatureData sigdata;
         if (!ProduceSignature(DummySignatureCreator(pwalletMain), tIns[i].first, sigdata, branchId, flags))
             throw JSONRPCError(RPC_WALLET_ERROR, "Cannot size a transparent input of this transaction");
@@ -297,10 +322,15 @@ CAmount PQBuilderFee(CAmount base, const CTransaction& tx)
 unsigned int PolicySigOps(const CTransaction& shape, const std::vector<CScript>& prevScripts)
 {
     assert(prevScripts.size() == shape.vin.size());
+    // SS-4: a member of a shared signature group counts nothing (GetPQSigOpCount(tx, view), shared-signatures.md §2.6).
+    std::vector<CTxOut> spent;
+    for (const CScript& script : prevScripts) spent.emplace_back(0, script);
+    const std::optional<PQSharedData> shared = ComputePQShared(shape, spent);
     unsigned int n = GetLegacySigOpCount(shape);
     for (size_t i = 0; i < shape.vin.size(); i++) {
         if (prevScripts[i].IsPayToScriptHash())
             n += prevScripts[i].GetSigOpCount(shape.vin[i].scriptSig);
+        if (shared && shared->roles[i] == PQShareRole::MEMBER) continue;
         n += GetPQSigOpCount(prevScripts[i]);
     }
     return n;
@@ -321,13 +351,14 @@ void EnsurePQShapeStandard(const CTransaction& shape, const std::vector<CScript>
     }
 }
 
-static void CheckPQInputsStillValid(const std::vector<PQBuilderInput>& ins, uint32_t branchId, unsigned int vaultFlags)
+static void CheckPQInputsStillValid(const std::vector<PQBuilderInput>& ins, uint32_t branchId, unsigned int vaultFlags, bool shared)
 {
     LOCK2(cs_main, pwalletMain->cs_wallet);
     EnsureWalletIsUnlocked();
     const Consensus::Params& consensus = Params().GetConsensus();
     const int next = chainActive.Height() + 1;
-    if (CurrentEpochBranchId(next, consensus) != branchId || GetVaultScriptFlags(next, consensus) != vaultFlags) {
+    if (CurrentEpochBranchId(next, consensus) != branchId || GetVaultScriptFlags(next, consensus) != vaultFlags ||
+        (shared && !IsPQFeatureUsable(consensus, PQFeature::SHARED, next))) {
         throw JSONRPCError(RPC_WALLET_ERROR,
             "The next block's rules changed while this transaction was built (a reorg or a network upgrade); send it again");
     }
@@ -351,22 +382,36 @@ void SignPQBuilderInputs(CMutableTransaction& mtx, const std::vector<PQBuilderIn
     if (spentOutputs.size() != mtx.vin.size())
         throw JSONRPCError(RPC_WALLET_ERROR, "Post-quantum input does not match the built transaction");
 
-    CheckPQInputsStillValid(ins, branchId, vaultFlags);
-    // No global lock from here: the key comes from the keystore under cs_KeyStore, the signature is made and
-    // verified (ProduceSignature) with nothing else held.
-    const CTransaction txConst(mtx);
-    const PrecomputedTransactionData txdata(txConst, spentOutputs);
     for (const PQBuilderInput& in : ins) {
         if (in.nIn >= mtx.vin.size() || mtx.vin[in.nIn].prevout != in.outpoint || !IsPQKeyScript(in.scriptPubKey) ||
             spentOutputs[in.nIn].scriptPubKey != in.scriptPubKey || spentOutputs[in.nIn].nValue != in.value)
             throw JSONRPCError(RPC_WALLET_ERROR, "Post-quantum input does not match the built transaction");
+    }
+    const bool share = PQShareSigs(nHeight);
+    CheckPQInputsStillValid(ins, branchId, vaultFlags, share);
+    // No global lock from here: the key comes from the keystore under cs_KeyStore, the signature is made and
+    // verified (SignPQSharedGroups, ProduceSignature) with nothing else held.
+    // SS-4: the coins of an address with two or more inputs first, one shared signature each (only inputs of `ins`:
+    // every other input is marked done, so an address with an input the builder signed is not shared).
+    std::vector<bool> done(mtx.vin.size(), true);
+    for (const PQBuilderInput& in : ins) done[in.nIn] = false;
+    if (share) {
+        std::string error;
+        if (!SignPQSharedGroups(*pwalletMain, mtx, spentOutputs, branchId, flags, done, error))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign post-quantum inputs with a shared signature: " + error);
+    }
+    // The others one by one, from data in which every group is complete (shared-signatures.md §4.1).
+    const CTransaction txConst(mtx);
+    const PrecomputedTransactionData txdata(txConst, spentOutputs);
+    for (const PQBuilderInput& in : ins) {
+        if (done[in.nIn]) continue;
         SignatureData sigdata;
         if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, txdata, in.nIn, in.value, SIGHASH_ALL),
                               in.scriptPubKey, sigdata, branchId, flags))
             throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign a post-quantum input");
         UpdateTransaction(mtx, in.nIn, sigdata);
     }
-    CheckPQInputsStillValid(ins, branchId, vaultFlags);
+    CheckPQInputsStillValid(ins, branchId, vaultFlags, share);
 }
 
 bool SpendsPQCoin(const SpendableInputs& spendable)
@@ -554,8 +599,8 @@ std::string DropYellowbackCoins(std::vector<COutput>& coins, bool strict)
     return refusal;
 }
 
-CAmount PQInputMarginalFee(uint8_t scheme)
+CAmount PQInputMarginalFee(uint8_t scheme, bool further)
 {
-    const size_t n = PQSpendInputSize(scheme);
+    const size_t n = further ? PQ_SHARED_MEMBER_INPUT_SIZE : PQSpendInputSize(scheme);
     return std::max(PlainPQFeeRate().GetFee(n), MARGINAL_FEE * (CAmount)((n + P2PKH_STANDARD_INPUT_SIZE - 1) / P2PKH_STANDARD_INPUT_SIZE));
 }

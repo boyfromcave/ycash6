@@ -55,7 +55,8 @@ CalcZIP317Fee(
         const std::vector<ResolvedPayment>& payments,
         const std::optional<ChangeAddress>& changeAddr,
         uint32_t consensusBranchId,
-        const std::vector<PQPayment>& pqPayments = {})
+        const std::vector<PQPayment>& pqPayments = {},
+        bool sharePQ = false)
 {
     std::vector<CTxOut> vout{};
     size_t sproutOutputCount{}, saplingOutputCount{}, orchardOutputCount{};
@@ -102,7 +103,16 @@ CalcZIP317Fee(
     size_t saplingInputCount = 0;
     size_t orchardInputCount = 0;
     if (inputs.has_value()) {
+        // Beta7 (SS-4): with shared signatures a further coin of a post-quantum address is an empty input.
+        std::vector<CScript> prevScripts;
+        for (const auto& utxo : inputs.value().utxos) prevScripts.push_back(utxo.tx->vout[utxo.i].scriptPubKey);
+        const std::vector<bool> member = sharePQ ? PQSharedMembers(prevScripts) : std::vector<bool>(prevScripts.size(), false);
+        size_t n = 0;
         for (const auto& utxo : inputs.value().utxos) {
+            if (member[n++]) {
+                vin.emplace_back(COutPoint(utxo.tx->GetHash(), utxo.i), CScript());
+                continue;
+            }
             SignatureData sigdata;
             ProduceSignature(
                     DummySignatureCreator(&wallet),
@@ -690,8 +700,17 @@ WalletTxBuilder::PreparePQTransaction(
     const std::string yedRefusal = DropYellowbackCoins(coins, true);
     // Audit A-M2: a coin worth no more than the fee its own input adds is never selected (PQInputMarginalFee). After
     // the Yellowback drop: at an attested price a Falcon token is such a coin, and its refusal must name it.
+    // Beta7 (SS-4): with shared signatures every coin after the first is a 41-byte input, so a coin need only beat that
+    // price; the largest coin, the one selection takes first, must beat the full price (checkLeader below).
+    const bool sharePQ = PQShareSigs(nHeight);
     const CAmount marginal = PQInputMarginalFee(source.scheme);
-    coins.erase(std::remove_if(coins.begin(), coins.end(), [&](const COutput& o) { return o.Value() <= marginal; }), coins.end());
+    const CAmount further = sharePQ ? PQInputMarginalFee(source.scheme, true) : marginal;
+    coins.erase(std::remove_if(coins.begin(), coins.end(), [&](const COutput& o) { return o.Value() <= further; }), coins.end());
+    // A coin below the full price is never selected alone: without a larger coin to lead, such coins are not spendable.
+    const auto checkLeader = [&](std::vector<COutput>& candidates) {
+        if (std::none_of(candidates.begin(), candidates.end(), [&](const COutput& o) { return o.Value() > marginal; }))
+            candidates.clear();
+    };
     // The PQREADY coinbase rule: from step 1 this address's mature coinbase is under no shielding rule
     // (IsCoinbaseShieldingWaived at the next height), so it stays among the candidates as any other coin.
     const bool coinbaseFree = IsCoinbaseShieldingWaived(consensus, nHeight, GetScriptForDestination(source));
@@ -704,6 +723,7 @@ WalletTxBuilder::PreparePQTransaction(
         }
     }
     coins.erase(std::remove_if(coins.begin(), coins.end(), [&](const COutput& o) { return o.fIsCoinbase && !coinbaseFree; }), coins.end());
+    checkLeader(coins);
     // Largest first: each post-quantum input costs its full signature in size and fee.
     const auto largestFirst = [](const COutput& i, const COutput& j) -> bool {
         return i.Value() > j.Value();
@@ -714,6 +734,7 @@ WalletTxBuilder::PreparePQTransaction(
         coins.insert(coins.end(), coinbaseCoins.begin(), coinbaseCoins.end());
         coinbaseCoins.clear();
         std::sort(coins.begin(), coins.end(), largestFirst);
+        checkLeader(coins);
         return true;
     };
     // Beta4 (REPORT item 7): what the refusal names. For mature coinbase left out (a recipient is transparent): the one
@@ -752,7 +773,7 @@ WalletTxBuilder::PreparePQTransaction(
                 continue;
             }
             const CAmount base = fee.has_value() ? fee.value() :
-                CalcZIP317Fee(wallet, cbInputs, toSapling, std::nullopt, consensusBranchId, {});
+                CalcZIP317Fee(wallet, cbInputs, toSapling, std::nullopt, consensusBranchId, {}, sharePQ);
             const CAmount needed = PQBuilderFee(base, shape);
             const CAmount cbFee = fee.has_value() ? std::max(fee.value(), needed) : needed;
             if (sum > cbFee) {
@@ -849,7 +870,7 @@ WalletTxBuilder::PreparePQTransaction(
         EnsurePQShapeStandard(shape, prevScripts, selected.size());
         // The fee this shape pays without a PQ input (the -feepolicy default) is the base of the PQ rule.
         const CAmount base = fee.has_value() ? fee.value() :
-            CalcZIP317Fee(wallet, selectedInputs, resolvedPayments, std::nullopt, consensusBranchId, pqOuts);
+            CalcZIP317Fee(wallet, selectedInputs, resolvedPayments, std::nullopt, consensusBranchId, pqOuts, sharePQ);
         const CAmount needed = PQBuilderFee(base, shape);
         if (needed <= curFee) {
             if (spendsCoinbase && change > 0) {
