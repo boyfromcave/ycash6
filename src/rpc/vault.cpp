@@ -40,9 +40,11 @@
 #ifdef ENABLE_WALLET
 #include "script/ismine.h"
 #include "script/sign.h"
+#include "wallet/asyncrpcoperation_common.h"
 #include "wallet/wallet.h"
 #endif
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -1071,20 +1073,36 @@ std::vector<COutPoint> Refee(CMutableTransaction& mtx, size_t idx, const CTxOut&
 
 /** Sign every input whose coin the wallet can sign (P2PKH and the like); template inputs and
  *  foreign inputs are left as they are. One-shot builders (vault_lock, set_create, vault_release, ...)
- *  use this: the hex never leaves the node. */
+ *  use this: the hex never leaves the node. Beta7 (shared-signatures.md SS-5): when every input's coin is known and
+ *  ShareSigsAt the next block, the wallet's coins of one post-quantum address share one signature
+ *  (yellowback::SignWalletOwnedInputs), made here, after the inputs are final: a set-signed spend's set signatures
+ *  (ANYONECANPAY, on the template input) come first and a re-funded spend (Refee) is grouped again by this call. */
 void SignWalletInputs(CMutableTransaction& mtx)
 {
     const uint32_t branch = NextBranchId();
+    std::vector<CTxOut> spent(mtx.vin.size());
+    std::vector<size_t> own;
+    bool allKnown = true;
     for (unsigned int i = 0; i < mtx.vin.size(); i++) {
         CTxOut prev;
         int h;
-        if (!GetCoin(mtx.vin[i].prevout, prev, h)) continue;
+        if (!GetCoin(mtx.vin[i].prevout, prev, h)) { allKnown = false; continue; }
+        spent[i] = prev;
         VaultParams vp;
         IntentParams ip;
         if (MatchVault(prev.scriptPubKey, vp) != Shape::NONE || MatchIntent(prev.scriptPubKey, ip) != Shape::NONE) continue;
         if (IsMine(*pwalletMain, prev.scriptPubKey) != ISMINE_SPENDABLE) continue;
-        if (!SignSignature(*pwalletMain, prev.scriptPubKey, mtx, TxData(CTransaction(mtx)), i, prev.nValue, SIGHASH_ALL, branch, SignFlags()))
-            throw JSONRPCError(RPC_WALLET_ERROR, strprintf("cannot sign input %d", i));
+        own.push_back(i);
+    }
+    if (own.empty()) return;
+    if (mtx.nVersionGroupId != SAPLING_VERSION_GROUP_ID)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "non-v4 transaction (R-A3): the vault opcodes are defined over the ZIP-243 sighash of v4 transactions only");
+    // An unknown coin is an empty placeholder (TxData): the ZIP-243 signatures do not read it, a shared one would.
+    const bool share = allKnown && yellowback::ShareSigsAt(NextHeight());
+    try {
+        yellowback::SignWalletOwnedInputs(*pwalletMain, mtx, spent, own, branch, SignFlags(), share);
+    } catch (const std::runtime_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, std::string("cannot sign the wallet's inputs: ") + e.what());
     }
 }
 
@@ -1896,7 +1914,7 @@ void CheckLockFrom(const yellowback::AddressChoice& from)
     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "from: not an address of this wallet");
 }
 
-CMutableTransaction DummySignedLockFrom(const CMutableTransaction& mtx, size_t inputBytes);
+CMutableTransaction DummySignedLockFrom(const CMutableTransaction& mtx, size_t inputBytes, bool share = false);
 
 /** Fund `mtx` (its outputs set, no inputs) from the coins of one transparent or post-quantum address of this wallet:
  *  confirmed, unlocked, unspent in the node's view (as EligibleCoins), largest first, never a coinbase output where
@@ -1946,6 +1964,10 @@ void FundFromAddress(CMutableTransaction& mtx, const yellowback::AddressChoice& 
     }
     std::sort(eligible.begin(), eligible.end(), [](const std::pair<COutPoint, CAmount>& a, const std::pair<COutPoint, CAmount>& b) { return a.second > b.second; });
     const size_t inputBytes = yellowback::YecInputBytes(only);
+    // Beta7 (SS-5): a post-quantum "from" whose coins share one signature at the next block: the first input full, each
+    // further one 41 bytes and no sigops (SignLockFromInputs signs it so, at the same height).
+    const bool share = pq && yellowback::ShareSigsAt(NextHeight());
+    const size_t furtherBytes = share ? PQ_SHARED_MEMBER_INPUT_SIZE : inputBytes;
     const size_t nOut = mtx.vout.size();
     CAmount out = 0;
     for (const CTxOut& o : mtx.vout) out += o.nValue;
@@ -1958,7 +1980,7 @@ void FundFromAddress(CMutableTransaction& mtx, const yellowback::AddressChoice& 
         CAmount got = 0;
         for (const auto& e : eligible) {
             if (got >= needed) break;
-            if (mtx.vin.size() + 1 > yellowback::MAX_YEC_INPUTS || (mtx.vin.size() + 1) * inputBytes > yellowback::MAX_YEC_INPUT_BYTES)
+            if (mtx.vin.size() + 1 > yellowback::MAX_YEC_INPUTS || inputBytes + mtx.vin.size() * furtherBytes > yellowback::MAX_YEC_INPUT_BYTES)
                 throw JSONRPCError(RPC_WALLET_ERROR, strprintf("from: too-many-coins: covering %s at %s would take more than %u coins or %u bytes of inputs; "
                                                                "consolidate the address's coins first, then retry",
                                                                FormatMoney(needed), from.text, (unsigned)yellowback::MAX_YEC_INPUTS, (unsigned)yellowback::MAX_YEC_INPUT_BYTES));
@@ -1974,13 +1996,14 @@ void FundFromAddress(CMutableTransaction& mtx, const yellowback::AddressChoice& 
         const CTxOut changeOut(change, only);
         if (pq ? (change > 0 && change >= GetPQDustThreshold(changeOut, ::minRelayTxFee)) : change >= VAULT_RPC_MIN_CHANGE)
             mtx.vout.push_back(changeOut);
-        const CTransaction signedTx(DummySignedLockFrom(mtx, inputBytes));   // sized as signed, not signed
+        const CTransaction signedTx(DummySignedLockFrom(mtx, inputBytes, share));   // sized as signed, not signed
         const size_t size = ::GetSerializeSize(signedTx, SER_NETWORK, PROTOCOL_VERSION);
         unsigned int sigops = GetLegacySigOpCount(signedTx);
-        for (const CTxIn& in : signedTx.vin) {
+        for (size_t i = 0; i < signedTx.vin.size(); i++) {
+            if (share && i > 0) continue;   // a member of the shared group counts nothing (shared-signatures.md §2.6)
             CTxOut prev;
             int ph;
-            if (GetCoin(in.prevout, prev, ph)) sigops += GetPQSigOpCount(prev.scriptPubKey);
+            if (GetCoin(signedTx.vin[i].prevout, prev, ph)) sigops += GetPQSigOpCount(prev.scriptPubKey);
         }
         if (size > MAX_TX_SIZE_BEFORE_SAPLING || sigops > MAX_STANDARD_TX_SIGOPS)
             throw JSONRPCError(RPC_WALLET_ERROR, strprintf("from: the lock would be %u bytes with %u sigops (limits %u, %u); consolidate the address's coins first",
@@ -2003,14 +2026,16 @@ void FundFromAddress(CMutableTransaction& mtx, const yellowback::AddressChoice& 
 }
 
 /** `mtx` with each input's scriptSig a dummy of the size its signed scriptSig takes at most (YecInputBytes: the
- *  input's full serialized size): what FundFromAddress prices the fee and checks the limits on. */
-CMutableTransaction DummySignedLockFrom(const CMutableTransaction& mtx, size_t inputBytes)
+ *  input's full serialized size): what FundFromAddress prices the fee and checks the limits on. With `share` (SS-5:
+ *  every input spends the one post-quantum address of the "from"), the first input only: the others stay empty
+ *  (41 bytes each), as the shared group is signed. */
+CMutableTransaction DummySignedLockFrom(const CMutableTransaction& mtx, size_t inputBytes, bool share)
 {
     CMutableTransaction d(mtx);
     // an input is outpoint 36 + compact size + scriptSig + sequence 4
     const size_t body = inputBytes > 43 + 253 ? inputBytes - 43 : (inputBytes > 41 ? inputBytes - 41 : 0);
     const std::vector<unsigned char> dummy(body, 0x00);
-    for (CTxIn& in : d.vin) in.scriptSig = CScript(dummy.begin(), dummy.end());
+    for (size_t i = 0; i < d.vin.size(); i++) d.vin[i].scriptSig = (share && i > 0) ? CScript() : CScript(dummy.begin(), dummy.end());
     return d;
 }
 
@@ -2018,7 +2043,9 @@ CMutableTransaction DummySignedLockFrom(const CMutableTransaction& mtx, size_t i
  *  nor cs_wallet held (an SLH-DSA signature takes ~0.3 s), under the branch ID and script flags of `nextHeight`, the
  *  height it was built for. The keys come from the keystore under its own lock. The caller re-checks, under the locks,
  *  that the wallet is still unlocked, the inputs still unspent and the next block's rules unchanged (CheckLockFromSigned).
- *  6.x: the sighash data takes every spent output (`prevOuts`), as SignPQBuilderInputs does. */
+ *  6.x: the sighash data takes every spent output (`prevOuts`), as SignPQBuilderInputs does. Beta7 (SS-5): a
+ *  post-quantum "from" with two or more coins signs them with one shared signature when ShareSigsAt(nextHeight), as
+ *  FundFromAddress priced it (yellowback::SignWalletOwnedInputs). */
 void SignLockFromInputs(CMutableTransaction& mtx, const std::vector<CTxOut>& prevOuts, int nextHeight)
 {
     AssertLockNotHeld(cs_main);
@@ -2028,14 +2055,12 @@ void SignLockFromInputs(CMutableTransaction& mtx, const std::vector<CTxOut>& pre
     const uint32_t branch = CurrentEpochBranchId(nextHeight, consensus);
     const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | GetVaultScriptFlags(nextHeight, consensus);
     for (CTxIn& in : mtx.vin) in.scriptSig = CScript();
-    const CTransaction txConst(mtx);
-    const PrecomputedTransactionData txdata(txConst, prevOuts);
-    for (unsigned int i = 0; i < mtx.vin.size(); i++) {
-        SignatureData sigdata;
-        if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, txdata, i, prevOuts[i].nValue, SIGHASH_ALL),
-                              prevOuts[i].scriptPubKey, sigdata, branch, flags))
-            throw JSONRPCError(RPC_WALLET_ERROR, strprintf("cannot sign input %d", i));
-        UpdateTransaction(mtx, i, sigdata);
+    std::vector<size_t> own;
+    for (size_t i = 0; i < mtx.vin.size(); i++) own.push_back(i);
+    try {
+        yellowback::SignWalletOwnedInputs(*pwalletMain, mtx, prevOuts, own, branch, flags, yellowback::ShareSigsAt(nextHeight));
+    } catch (const std::runtime_error& e) {
+        throw JSONRPCError(RPC_WALLET_ERROR, std::string("from: cannot sign the inputs: ") + e.what());
     }
 }
 
@@ -2047,8 +2072,11 @@ void CheckLockFromSigned(const CMutableTransaction& mtx, const std::vector<CTxOu
     AssertLockHeld(cs_main);
     if (pwalletMain->IsLocked()) throw JSONRPCError(RPC_WALLET_UNLOCK_NEEDED, "Error: Please enter the wallet passphrase with walletpassphrase first.");
     const Consensus::Params& consensus = Params().GetConsensus();
+    // SS-5: a lock signed with a shared signature also needs the shared form usable at the next block.
+    const bool shared = std::any_of(mtx.vin.begin(), mtx.vin.end(), [](const CTxIn& in) { return in.scriptSig.empty(); });
     if (CurrentEpochBranchId(NextHeight(), consensus) != CurrentEpochBranchId(nextHeight, consensus) ||
-        GetVaultScriptFlags(NextHeight(), consensus) != GetVaultScriptFlags(nextHeight, consensus))
+        GetVaultScriptFlags(NextHeight(), consensus) != GetVaultScriptFlags(nextHeight, consensus) ||
+        (shared && !IsPQFeatureUsable(consensus, PQFeature::SHARED, NextHeight())))
         throw JSONRPCError(RPC_WALLET_ERROR, "from: the next block's rules changed while the lock was signed (a reorg or a network upgrade); nothing was sent, lock again");
     CAmount in = 0;
     for (unsigned int i = 0; i < mtx.vin.size(); i++) {
