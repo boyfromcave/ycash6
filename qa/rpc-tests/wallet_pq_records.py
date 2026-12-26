@@ -209,7 +209,8 @@ class WalletPQRecordsTest(BitcoinTestFramework):
         for to, text in ((rqk, 'pq-multisig-not-yet'), (rqb, 'nvalid')):
             assert_raises_rpc(text, n0.refundswap, swap['contract'], swap['contractTxid'], swap['contractVout'], to)
         assert_raises_rpc('pqbonsai-not-active', n0.getnewaddress, 'pqbonsai')
-        assert_raises_rpc('unknown post-quantum scheme', n0.z_importpqkey, '3:0:0:' + '00' * 60)   # as before beta7
+        assert_raises_rpc('unknown post-quantum scheme', n0.z_importpqkey, '3:' + '00' * 60)   # as before beta7
+        assert_raises_rpc('pqseed must be', n0.z_importpqkey, '3:0:0:' + '00' * 60)            # Bonsai's text form: not read here
         # a Falcon address is still paid as before
         falcon = n1.getnewaddress('pq')
         assert_equal(decode_pq_address(falcon)[2], FN_DSA)
