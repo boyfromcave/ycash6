@@ -6,6 +6,7 @@
 
 #include "chain.h"
 #include "chainparams.h"
+#include "coins.h"
 #include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "dbwrapper.h"
@@ -15,6 +16,8 @@
 #include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/standard.h"
+#include "addressindex.h"
+#include "txdb.h"
 #include "ui_interface.h"
 #include "undo.h"
 #include "util/strencodings.h"
@@ -24,16 +27,24 @@
 #include "yellowback/script.h"
 #include "yugen/state.h"
 
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 
 namespace valuepools {
 
 namespace {
 
-//! Keys: 'r' + block hash -> Record (the totals after that block); 'B' -> the hash of the last block written.
+//! Keys: 'r' + block hash -> Record (the totals after that block); 'B' -> the hash of the last block written;
+//! 'F' -> (the hash of the last block written by a build that has the forms of FormsMask(), that mask). 6.25.0-beta6
+//! writes 'B' only, so 'F' != 'B' says another build wrote last (CatchUpForms).
 const char KEY_RECORD = 'r';
 const char KEY_BEST = 'B';
+const char KEY_FORMS = 'F';
+
+//! The new output forms this build classifies: 1 Bonsai, 2 Falcon multisig.
+uint8_t FormsMask() { return (pq::BonsaiBuilt() ? 1 : 0) | (PQMultisigFormsBuilt() ? 2 : 0); }
 
 //! Progress is logged every this many blocks of the fill.
 const int FILL_LOG_INTERVAL = 10000;
@@ -53,6 +64,7 @@ std::optional<Seed> testSeed;      //!< replaces CompiledSeed when fTestSeed
 bool fTestSeed = false;
 std::function<bool(const CBlockIndex*, CBlock&, CBlockUndo&)> testBlockReader; //!< replaces the disk reads of the fill
 bool fTestFailWrites = false;      //!< every write throws dbwrapper_error
+int nTestFormWalks = 0;            //!< coin walks of CatchUpForms
 
 std::pair<char, uint256> RecordKey(const uint256& hash) { return std::make_pair(KEY_RECORD, hash); }
 
@@ -160,6 +172,7 @@ void WriteLocked(CDBBatch& batch, const uint256& hash, const Record& r)
 {
     batch.Write(RecordKey(hash), r);
     batch.Write(KEY_BEST, hash);
+    batch.Write(KEY_FORMS, std::make_pair(hash, FormsMask()));
 }
 
 UniValue Entry(UniValue obj, const std::optional<CAmount>& chainValue, const std::optional<CAmount>& valueDelta)
@@ -599,6 +612,170 @@ bool Fill(const CChainParams& chainparams, const std::function<bool()>& interrup
     return true;
 }
 
+namespace {
+//! A coin of a new form whose class this build knows (CatchUpForms).
+struct FormCoin {
+    COutPoint outpoint;
+    CTxOut out;
+    int height;
+};
+
+//! `0x20 <32> OP_3 OP_CHECKPQSIG` or `0x20 <32> OP_2 OP_CHECKPQMULTISIG`, and this build classifies it so.
+bool IsKnownNewForm(const CScript& s)
+{
+    if (s.size() != 35 || s[0] != 0x20) return false;
+    if (!((s[33] == OP_3 && s[34] == OP_CHECKPQSIG) || (s[33] == OP_2 && s[34] == OP_CHECKPQMULTISIG))) return false;
+    const ScriptClass c = ClassifyTransparentScript(s);
+    return (c.cls == PoolClass::TRANSPARENT_PQ && c.pqScheme == 3) || c.cls == PoolClass::PQ_MULTISIG;
+}
+
+bool ReadBlockAndUndo(const CBlockIndex* pindex, const CChainParams& chainparams, CBlock& block, CBlockUndo& blockundo)
+{
+    if (!(pindex->nStatus & BLOCK_HAVE_DATA) || !(pindex->nStatus & BLOCK_HAVE_UNDO)) return false;
+    return testBlockReader ? testBlockReader(pindex, block, blockundo)
+                           : ReadBlockFromDisk(block, pindex, chainparams.GetConsensus()) && ReadBlockUndo(blockundo, pindex);
+}
+
+//! The address index rows ConnectBlock writes for the outputs in `coins` (all of one block), as it writes them.
+//! caller holds cs_main and cs. False: the block cannot be read, or a write failed.
+bool AddAddressRows(const CChainParams& chainparams, const CBlockIndex* pindex, const std::set<COutPoint>& coins)
+{
+    CBlock block;
+    CBlockUndo blockundo;
+    if (!ReadBlockAndUndo(pindex, chainparams, block, blockundo)) return false;
+    std::vector<CAddressIndexDbEntry> addressIndex;
+    std::vector<CAddressUnspentDbEntry> addressUnspentIndex;
+    const auto add = [&](const CTxOut& out, unsigned int i, const uint256& hash, unsigned int k) {
+        if (!coins.count(COutPoint(hash, k)) || !IsKnownNewForm(out.scriptPubKey)) return;
+        auto [scriptType, addrHash] = out.scriptPubKey.AddressIndexKey();
+        if (scriptType == CScript::UNKNOWN) return;
+        addressIndex.push_back(std::make_pair(CAddressIndexKey(scriptType, addrHash, pindex->nHeight, i, hash, k, false), out.nValue));
+        addressUnspentIndex.push_back(std::make_pair(CAddressUnspentKey(scriptType, addrHash, hash, k),
+                                                     CAddressUnspentValue(out.nValue, out.scriptPubKey, pindex->nHeight)));
+    };
+    for (unsigned int i = 0; i < block.vtx.size(); i++) {
+        const CTransaction& tx = block.vtx[i];
+        const uint256 hash = tx.GetHash();
+        for (unsigned int k = 0; k < tx.vout.size(); k++) add(tx.vout[k], i, hash, k);
+        // A Yugen bundle's applied records are its outputs (main.cpp ConnectBlock, the insightexplorer part).
+        if (i > 0 && tx.IsYugenBundle() && i - 1 < blockundo.vtxundo.size()) {
+            const std::vector<CTxOut> youts = yugen::RecordOutputs(tx, yugen::UndoMask(blockundo.vtxundo[i - 1]));
+            for (unsigned int k = 0; k < youts.size(); k++) if (!youts[k].IsNull()) add(youts[k], i, hash, k);
+        }
+    }
+    if (addressIndex.empty()) return true;
+    return pinsightExplorerDB->WriteAddressIndex(addressIndex) && pinsightExplorerDB->UpdateAddressUnspentIndex(addressUnspentIndex);
+}
+} // namespace
+
+void CatchUpForms(const CChainParams& chainparams, const CoinWalk& walk, const std::function<bool()>& interrupted)
+{
+    AssertLockHeld(cs_main);
+    std::lock_guard<std::mutex> lock(cs);
+    try {
+        if (!db) return;
+        uint256 best;
+        if (!db->Read(KEY_BEST, best)) return; // a new store: Fill counts every block with this build's classes
+        std::pair<uint256, uint8_t> forms;
+        if (db->Read(KEY_FORMS, forms) && forms.first == best && forms.second == FormsMask()) return;
+        const CBlockIndex* tip = chainActive.Tip();
+        if (!tip) return;
+
+        nTestFormWalks++;
+        const int64_t nStart = GetTimeMillis();
+        uiInterface.InitMessage(_("Checking the coins of the new post-quantum forms..."));
+        std::vector<FormCoin> found;
+        size_t nRead = 0;
+        bool fInterrupted = false;
+        const bool fWalked = walk([&](const uint256& txid, const CCoins& coins) {
+            for (size_t n = 0; n < coins.vout.size(); ++n) {
+                if (!coins.vout[n].IsNull() && IsKnownNewForm(coins.vout[n].scriptPubKey))
+                    found.push_back({COutPoint(txid, n), coins.vout[n], coins.nHeight});
+            }
+            if (++nRead % 1000 == 0 && interrupted()) { fInterrupted = true; return false; }
+            return true;
+        });
+        if (fInterrupted) {
+            LogPrintf("valuepools: the check of the new forms was interrupted; the next start repeats it\n");
+            return;
+        }
+        if (!fWalked) {
+            LogPrintf("valuepools: the coin database could not be read; the new forms are not checked (the next start repeats it)\n");
+            return;
+        }
+        if (found.empty()) {
+            CDBBatch batch(*db);
+            batch.Write(KEY_FORMS, std::make_pair(best, FormsMask()));
+            CommitLocked(batch, true);
+            LogPrintf("valuepools: no coin of the new forms (%u transactions read in %dms)\n", nRead, GetTimeMillis() - nStart);
+            return;
+        }
+
+        int lowest = tip->nHeight;
+        for (const FormCoin& c : found) lowest = std::min(lowest, c.height);
+        LogPrintf("valuepools: %u coins of the new forms made by a release without them, the lowest at height %d (%dms)\n",
+                  found.size(), lowest, GetTimeMillis() - nStart);
+
+        // The address index rows, before the pools: a stop in between repeats both.
+        if (fAddressIndex && pinsightExplorerDB) {
+            std::map<int, std::set<COutPoint>> byHeight;
+            for (const FormCoin& c : found) byHeight[c.height].insert(c.outpoint);
+            for (const auto& [h, outpoints] : byHeight) {
+                if (h < 0 || h > tip->nHeight || !AddAddressRows(chainparams, chainActive[h], outpoints)) {
+                    LogPrintf("valuepools: the address index rows of the new forms at height %d could not be written; "
+                              "the next start repeats it\n", h);
+                    return;
+                }
+            }
+            LogPrintf("valuepools: address index rows written for %u blocks\n", byHeight.size());
+        }
+
+        // The pools: count the blocks from the parent of the lowest again, where they are all on disk and the parent
+        // has a record; else (pruned) set the two amounts in the tip's record, which are the sums of their coins.
+        bool fRecount = lowest >= 1 && (bool)ReadRecordLocked(chainActive[lowest - 1]);
+        for (int h = lowest; fRecount && h <= tip->nHeight; h++) {
+            const uint32_t st = chainActive[h]->nStatus;
+            fRecount = (st & BLOCK_HAVE_DATA) && (st & BLOCK_HAVE_UNDO);
+        }
+        CDBBatch batch(*db);
+        if (fRecount) {
+            batch.Write(KEY_BEST, chainActive[lowest - 1]->GetBlockHash());
+            CommitLocked(batch, true);
+            lastWritten.reset();
+            LogPrintf("valuepools: the pools are counted again from height %d\n", lowest);
+            return;
+        }
+        std::optional<Record> r = ReadRecordLocked(tip);
+        if (!r) {
+            LogPrintf("valuepools: the tip has no record; the pools of the new forms are not set\n");
+            return;
+        }
+        Record moved = *r;
+        moved.pq3 = 0;
+        moved.multisig = 0;
+        for (const FormCoin& c : found) {
+            Record one;
+            AddOutput(one, c.out, +1);
+            moved.pq3 += one.pq3;
+            moved.multisig += one.multisig;
+        }
+        if (!moved.IsSane()) {
+            LogPrintf("valuepools: the pools of the new forms leave their range at the tip; not set\n");
+            return;
+        }
+        WriteLocked(batch, tip->GetBlockHash(), moved);
+        CommitLocked(batch, true);
+        lastWritten = std::make_pair(tip->GetBlockHash(), moved);
+        LogPrintf("valuepools: blocks from height %d are not on disk (pruned): the record of the tip (height %d) moves "
+                  "%d to transparent_pq scheme 3 and %d to pq_multisig from transparent_ecc; the records below it are unchanged\n",
+                  lowest, tip->nHeight, moved.pq3 - r->pq3, moved.multisig - r->multisig);
+    } catch (const std::exception& e) {
+        DisableLocked(strprintf("the check of the new forms failed: %s", e.what()));
+    } catch (...) {
+        DisableLocked("the check of the new forms failed: unknown failure");
+    }
+}
+
 std::optional<Record> GetRecord(const CBlockIndex* pindex)
 {
     try {
@@ -729,6 +906,22 @@ void Reset()
     fTestSeed = false;
     testBlockReader = nullptr;
     fTestFailWrites = false;
+    nTestFormWalks = 0;
+}
+
+void EraseFormsKey()
+{
+    std::lock_guard<std::mutex> lock(cs);
+    if (!db) return;
+    CDBBatch batch(*db);
+    batch.Erase(KEY_FORMS);
+    db->WriteBatch(batch, true);
+}
+
+int FormWalks()
+{
+    std::lock_guard<std::mutex> lock(cs);
+    return nTestFormWalks;
 }
 
 void SetBlockReader(std::function<bool(const CBlockIndex*, CBlock&, CBlockUndo&)> reader)
