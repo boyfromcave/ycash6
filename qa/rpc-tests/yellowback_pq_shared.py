@@ -31,6 +31,7 @@ restarted with -pqsharesigs=0 for the one-by-one case.
 from decimal import Decimal
 from io import BytesIO
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.mininode import CTransaction
 from test_framework.pq_address import decode_pq_address, encode_pq_address
 from test_framework.util import (
@@ -114,7 +115,13 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         return node.decoderawtransaction(node.gettransaction(txid)['hex'])
 
     def prevout(self, node, vin):
-        return node.decoderawtransaction(node.gettransaction(vin['txid'])['hex'])['vout'][vin['vout']]
+        """The output `vin` spends, from `node`'s wallet or else the user's (a vault the user minted)."""
+        for n in (node, self.nodes[0]):
+            try:
+                return n.decoderawtransaction(n.gettransaction(vin['txid'])['hex'])['vout'][vin['vout']]
+            except JSONRPCException:
+                continue
+        raise AssertionError('no wallet knows %s' % vin['txid'])
 
     def fee_of(self, node, tx):
         return sum(zat(self.prevout(node, v)['value']) for v in tx['vin']) - sum(zat(o['value']) for o in tx['vout'])
@@ -205,7 +212,8 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         self.mine_round_robin(POOLS, REF_LAG + 1)
         entry = holder.getblockchaininfo()['pqfeatures']['sharedsignatures']
         assert_equal(entry['nextblock'], True)
-        mints = [self.mint(user, 10000, 48) for _ in range(2)]
+        for _ in range(2):
+            self.mint(user, 10000, 48)                                       # the YED the cases move
         self.sync_all()
         self.mine(POOLS[1])
         self.sweep(holder)
@@ -215,7 +223,8 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         A = holder.yed_getnewaddress()
         assert_equal(holder.yed_validateaddress(A)['pqscheme'], 2)
         plain_a = self.plain(A)
-        assert_equal(holder.validateaddress(plain_a)['scriptPubKey'], holder.yed_validateaddress(A)['scriptPubKey'])
+        va = holder.validateaddress(plain_a)              # the same key: the holder's own plain YEC address
+        assert_equal((va['isvalid'], va['ismine'], va['pqscheme']), (True, True, 2))
         self.give_tokens(A)
         self.give_yec(plain_a, [Decimal('0.5'), Decimal('0.5')])
         tokens = self.tokens_at(holder, A)
@@ -229,8 +238,8 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         self.mine(POOLS[0])
         assert_equal(self.tokens_at(holder, A), tokens)
         assert_equal(holder.yed_getbalance()['confirmedCents'], 100 * TOKENS)
-        # The address now holds two plain YEC coins: the 0.5 the send left alone (kept to the end: the largest coin, so
-        # smallest-first never takes it) and the send's change, which pays the next fee.
+        # The address now holds two plain YEC coins: the 0.5 the send left alone and the send's change, the smaller one,
+        # which pays the next fee (the wallet selects smallest first). Each later case gives the coin its fee needs.
         assert_equal(len(holder.listunspent(1, 9999999, [plain_a])), 2)
 
         print('a YED transfer of ten tokens, the fee coin at the same address: one signature')
@@ -241,17 +250,26 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         # A fresh shared spend (ten tokens of A, a fee coin of A); its modified copy is offered in a block first.
         self.sweep(holder)
         self.give_tokens(A)
-        self.give_yec(plain_a, [Decimal('0.02')])
+        self.give_yec(plain_a, [Decimal('0.2')])
         sent = self.send_all(holder)
         good = holder.gettransaction(sent['txid'])['hex']
         assert_equal(len([v for v in self.decoded(holder, sent['txid'])['vin'] if v['scriptSig']['hex'] != '']), 1)
-        bad = CTransaction()
-        bad.deserialize(BytesIO(hex_str_to_bytes(good)))
-        token_vout = [i for i, o in enumerate(bad.vout) if o.nValue == TOKEN_VALUE][0]
-        bad.vout[token_vout].nValue -= 1
-        result, _ = mine_block_raw(nodes[POOLS[0]], [bytes_to_hex_str(bad.serialize())])
-        print('  block refused: %s' % result)
-        assert result is not None and result != 'duplicate', result
+
+        def mutated(pick):
+            bad = CTransaction()
+            bad.deserialize(BytesIO(hex_str_to_bytes(good)))
+            vout = pick(bad)
+            bad.vout[vout].nValue -= 1
+            return bytes_to_hex_str(bad.serialize())
+        tip = nodes[POOLS[0]].getbestblockhash()
+        # a token output one zatoshi lower; and the YEC change one zatoshi lower, which no Yellowback rule reads, so
+        # only the one shared signature can refuse it
+        for what, pick in (('a token output', lambda t: [i for i, o in enumerate(t.vout) if o.nValue == TOKEN_VALUE][0]),
+                           ('the YEC change', lambda t: [i for i, o in enumerate(t.vout) if o.nValue > TOKEN_VALUE][0])):
+            result, _ = mine_block_raw(nodes[POOLS[0]], [mutated(pick)])
+            print('  %s changed: block %s' % (what, result))
+            assert result is not None and result != 'duplicate', result
+            assert_equal(nodes[POOLS[0]].getbestblockhash(), tip)
         self.sync_all()
         self.mine(POOLS[1])                                                  # the signed original confirms
         assert_equal(self.nodes[3].yed_gettxinfo(sent['txid'])['type'], 'transfer')
@@ -261,7 +279,7 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         self.sweep(holder)
         self.give_tokens(A)
         other = holder.getnewaddress('', 'pq')
-        self.give_yec(other, [Decimal('0.02')])
+        self.give_yec(other, [Decimal('0.2')])
         tx, fee_two, _ = self.transfer(holder, True, [other])
         assert_equal(len([v for v in tx['vin'] if v['scriptSig']['hex'] != '']), 2)
 
@@ -269,7 +287,7 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         self.sweep(holder)
         holder = self.restart_holder(True)
         self.give_tokens(A)
-        self.give_yec(plain_a, [Decimal('0.02')])
+        self.give_yec(plain_a, [Decimal('1')])           # the 0.5 of A (smaller) pays: eleven full inputs cost more
         tx, fee_each, _ = self.transfer(holder, False, [plain_a])
         assert_equal(len([v for v in tx['vin'] if v['scriptSig']['hex'] != '']), TOKENS + 1)
         assert_greater_than(fee_each, fee_shared)
@@ -278,6 +296,9 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
 
         print('an in-term claim whose fees two or more PQ coins of one address pay: one signature beside the template input')
         self.sweep(holder)
+        claimed_vault = self.mint(user, 10000, 48)['txid']              # minted now: still in term after the price drop
+        self.sync_all()
+        self.mine(POOLS[1])
         C = holder.getnewaddress('', 'pq')
         # the carrier takes the smallest coin (smallest first); the claim then needs more than the carrier's change
         # and one of the others, so at least two coins of C pay its fees
@@ -288,7 +309,7 @@ class YellowbackPQSharedTest(ArmedModeMixin, YellowbackTestFramework):
         self.sync_all()
         self.mine(POOLS[2])
         self.settle(DROP)
-        x = mints[1]['txid']
+        x = claimed_vault
         vx = user.yed_getvault(x)
         assert_equal(vx['claimable'], True)
         assert_greater_than(vx['lockHeight'], user.getblockcount())        # in term
