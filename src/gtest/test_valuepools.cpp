@@ -851,6 +851,18 @@ TEST(ValuePools, CoinsOfTheNewFormsMadeBeforeTheUpdate)
         valuepools::Close();
     }
     {
+        // 'B' moved past 'F' under the same forms: a build with the forms wrote to block 2, an older build went on to 5.
+        FormsChain fc(dir);
+        SetPQMultisigFormsBuiltForTest(true);
+        valuepools::test::WriteFormsKey(fc.chain.at(2)->GetBlockHash());
+        const int walks = valuepools::test::FormWalks();
+        fc.CatchUp(fc.Walk());
+        EXPECT_EQ(valuepools::test::FormWalks(), walks + 1);
+        ASSERT_TRUE(FillNow(err)) << err;
+        EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(5)) == fc.expectedOn[5]);
+        valuepools::Close();
+    }
+    {
         // Pruned: block 4 is gone. Only the tip's record moves the amount; the records below it stay.
         FormsChain fc(dir);
         SetPQMultisigFormsBuiltForTest(true);

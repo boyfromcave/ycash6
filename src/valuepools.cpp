@@ -918,6 +918,15 @@ void EraseFormsKey()
     db->WriteBatch(batch, true);
 }
 
+void WriteFormsKey(const uint256& hash)
+{
+    std::lock_guard<std::mutex> lock(cs);
+    if (!db) return;
+    CDBBatch batch(*db);
+    batch.Write(KEY_FORMS, std::make_pair(hash, FormsMask()));
+    db->WriteBatch(batch, true);
+}
+
 int FormWalks()
 {
     std::lock_guard<std::mutex> lock(cs);

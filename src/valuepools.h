@@ -185,6 +185,8 @@ void SetBlockReader(std::function<bool(const CBlockIndex*, CBlock&, CBlockUndo&)
 void SetFailWrites(bool fail);
 /** Erases key 'F', as a store written last by 6.25.0-beta6 lacks it. */
 void EraseFormsKey();
+/** Writes key 'F' as (hash, this build's forms), as a build with the forms leaves it before an older build moves 'B'. */
+void WriteFormsKey(const uint256& hash);
 /** Runs of the coin walk in CatchUpForms since the last Reset. */
 int FormWalks();
 } // namespace test
