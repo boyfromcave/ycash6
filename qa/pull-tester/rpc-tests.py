@@ -162,6 +162,7 @@ BASE_SCRIPTS= [
     'pq_bonsai_rule.py',
     'pq_bonsai_history.py',
     'wallet_pq_bonsai.py',
+    'wallet_pq_records.py',
     'pq_bonsai_cross_line.py',
     'pq_bonsai_uses.py',
     'pq_bonsai_update.py',
