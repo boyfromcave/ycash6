@@ -59,6 +59,7 @@ JSON_TEST_FILES = \
   test/data/pq_wallet_vectors.json \
   test/data/pq_address_vectors.json \
   test/data/pq_shared_vectors.json \
+  test/data/pq_combined_vectors.json \
   test/data/pq_multisig_spends.json \
   test/data/pq_multisig_static.json \
   test/data/sapling_no_deposit_vectors.json \
@@ -134,6 +135,7 @@ BITCOIN_TESTS =\
   test/pq_multisig_container_tests.cpp \
   test/pq_multisig_policy_tests.cpp \
   test/pq_multisig_tests.cpp \
+  test/pq_tx_fuzz_tests.cpp \
   test/pq_shared_policy_tests.cpp \
   test/pq_shared_sign_tests.cpp \
   test/pq_shared_tests.cpp \
