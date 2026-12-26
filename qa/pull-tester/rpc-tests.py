@@ -312,6 +312,7 @@ BASE_SCRIPTS= [
     'spentindex.py',
     'timestampindex.py',
     'index_robust.py',
+    'index_kill.py',
     'decodescript.py',
     'blockchain.py',
     'disablewallet.py',

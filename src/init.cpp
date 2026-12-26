@@ -2513,6 +2513,21 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                     break;
                 }
 
+                // Index rows of blocks connected or disconnected after the last chainstate flush (a kill) are
+                // undone to match the loaded chainstate, before any block connects.
+                if (pinsightExplorerDB) {
+                    LOCK(cs_main);
+                    size_t nUndone = 0;
+                    if (!pinsightExplorerDB->ReconcileIndexJournal([](const uint256& hash) {
+                            auto mi = mapBlockIndex.find(hash);
+                            return mi != mapBlockIndex.end() && mi->second && chainActive.Contains(mi->second);
+                        }, nUndone)) {
+                        strLoadError = _("Error loading block database");
+                        break;
+                    }
+                    if (nUndone > 0) LogPrintf("Undid %u index journal entries the chainstate does not match\n", nUndone);
+                }
+
                 // Initialize the block index (no-op if non-empty database was already loaded)
                 if (!InitBlockIndex(chainparams)) {
                     strLoadError = _("Error initializing block database");

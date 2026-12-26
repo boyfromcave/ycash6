@@ -198,6 +198,7 @@ class YugenBundleVbTest(YugenBundleTest):
         self.fund_pool(n0, n1, 5)
 
         coin = self.coin(n0, 3)
+        coin_height = n0.getblockcount()
         change_addr, payee_addr = n0.getnewaddress(), n0.getnewaddress()
         change = bytes.fromhex(n0.validateaddress(change_addr)['scriptPubKey'])
         payee = bytes.fromhex(n0.validateaddress(payee_addr)['scriptPubKey'])
@@ -317,6 +318,9 @@ class YugenBundleVbTest(YugenBundleTest):
         got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr), self.balance(n1, payee_addr))
         self.check('address index after a disconnect: the deposit back, the record outputs gone',
                    got == ((3 * COIN, 3 * COIN), (0, 0), (0, 0)), str(got))
+        utx = n1.getaddressutxos({'addresses': [self.coin_addr]})
+        self.check('address index after a disconnect: the deposited coin unspent at its block height',
+                   [(u['txid'], u['outputIndex'], u['height']) for u in utx] == [(coin[0], coin[1], coin_height)], str(utx))
         n1.reconsiderblock(tip)
         sync_blocks([n0, n1])
         got = (self.balance(n1, self.coin_addr), self.balance(n1, change_addr))

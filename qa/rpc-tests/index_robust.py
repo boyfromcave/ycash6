@@ -14,6 +14,8 @@ Index reads and starts after rewinds, kills and rebuilds. One node per case, so 
    answers with the active blocks after the restart.
 4. Disconnecting a spend restores the spent output's unspent row with the height of its block.
 5. After invalidateblock, a restart with -reindex-chainstate and new blocks, the chain is fully notified (regtest).
+6. getblockhashes with noOrphans after invalidateblock, no restart: rows of blocks the block tree knows off the
+   active chain are left out.
 Run one case with --case=N.
 """
 
@@ -38,12 +40,12 @@ class IndexRobustTest(BitcoinTestFramework):
 
     def __init__(self):
         super().__init__()
-        self.num_nodes = 5
+        self.num_nodes = 6
         self.cache_behavior = 'clean'
         self.setup_clean_chain = True
 
     def add_options(self, parser):
-        parser.add_option('--case', dest='case', type='int', default=0, help='run one case (1-5)')
+        parser.add_option('--case', dest='case', type='int', default=0, help='run one case (1-6)')
 
     def setup_chain(self):
         initialize_chain_clean(self.options.tmpdir, self.num_nodes)
@@ -169,8 +171,18 @@ class IndexRobustTest(BitcoinTestFramework):
         assert self.wait_notified(node), 'the chain is not fully notified'
         self.stop(4)
 
+    def case6(self):
+        print('case 6: getblockhashes noOrphans after invalidateblock, no restart')
+        node = self.start(5, INSIGHT)
+        hashes = node.generate(6)
+        node.invalidateblock(hashes[3])
+        node.generate(4)
+        assert_equal(node.getblockcount(), 7)
+        self.active_only(node)
+        self.stop(5)
+
     def run_test(self):
-        cases = [self.options.case] if self.options.case else [1, 2, 3, 4, 5]
+        cases = [self.options.case] if self.options.case else [1, 2, 3, 4, 5, 6]
         try:
             for c in cases:
                 getattr(self, 'case%d' % c)()

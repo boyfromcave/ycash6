@@ -3713,21 +3713,10 @@ static DisconnectResult DisconnectBlock(const CBlock& block, CValidationState& s
     // move best block pointer to prevout block
     view.SetBestBlock(pindex->pprev->GetBlockHash());
 
-    // insightexplorer
-    if (fAddressIndex && updateIndices) {
-        if (!pinsightExplorerDB->EraseAddressIndex(addressIndex)) {
-            AbortNode(state, "Failed to delete address index");
-            return DISCONNECT_FAILED;
-        }
-        if (!pinsightExplorerDB->UpdateAddressUnspentIndex(addressUnspentIndex)) {
-            AbortNode(state, "Failed to write address unspent index");
-            return DISCONNECT_FAILED;
-        }
-    }
-    // insightexplorer
-    if (fSpentIndex && updateIndices) {
-        if (!pinsightExplorerDB->UpdateSpentIndex(spentIndex)) {
-            AbortNode(state, "Failed to write transaction index");
+    // insightexplorer: one batch with its journal entry (txdb.cpp)
+    if ((fAddressIndex || fSpentIndex) && updateIndices) {
+        if (!pinsightExplorerDB->WriteBlockIndexRows(pindex->GetBlockHash(), false, addressIndex, addressUnspentIndex, spentIndex)) {
+            AbortNode(state, "Failed to write the address and spent indexes");
             return DISCONNECT_FAILED;
         }
     }
@@ -4817,18 +4806,10 @@ bool ConnectBlock(const CBlock& block, CValidationState& state, CBlockIndex* pin
         if (!pblocktree->WriteTxIndex(vPos))
             return AbortNode(state, "Failed to write transaction index");
 
-    // START insightexplorer
-    if (fAddressIndex) {
-        if (!pinsightExplorerDB->WriteAddressIndex(addressIndex)) {
-            return AbortNode(state, "Failed to write address index");
-        }
-        if (!pinsightExplorerDB->UpdateAddressUnspentIndex(addressUnspentIndex)) {
-            return AbortNode(state, "Failed to write address unspent index");
-        }
-    }
-    if (fSpentIndex) {
-        if (!pinsightExplorerDB->UpdateSpentIndex(spentIndex)) {
-            return AbortNode(state, "Failed to write spent index");
+    // START insightexplorer: one batch with its journal entry (txdb.cpp)
+    if (fAddressIndex || fSpentIndex) {
+        if (!pinsightExplorerDB->WriteBlockIndexRows(pindex->GetBlockHash(), true, addressIndex, addressUnspentIndex, spentIndex)) {
+            return AbortNode(state, "Failed to write the address and spent indexes");
         }
     }
     if (fTimestampIndex) {
@@ -4978,6 +4959,9 @@ bool static FlushStateToDisk(
         // Flush the chainstate (which may refer to block index entries).
         if (!pcoinsTip->Flush())
             return AbortNode(state, "Failed to write to coin database");
+        // The index rows written before this flush now match the chainstate.
+        if (pinsightExplorerDB && !pinsightExplorerDB->ClearIndexJournal())
+            return AbortNode(state, "Failed to write the index journal");
         // The vault database commits each block as it connects; sync it with the chainstate.
         if (vault::g_vaultdb && !vault::g_vaultdb->Flush())
             return AbortNode(state, "Failed to write to the vault database");
