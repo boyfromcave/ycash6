@@ -7,7 +7,8 @@
 The missed node: a 6.25.0-beta6 ycashd beside beta7 nodes (beta7 TR-6 step 4; test-and-release.md).
 
   YCASHD_BETA6   the 6.25.0-beta6 ycashd (required; PQ_UPDATE_ALLOW_SKIP=1 makes its absence a skip)
-  the koganyd leg (a v1.9.0-ycash.beta6 koganyd and its update) is SKIPPED: no beta7 koganyd with the features exists
+  KOGANY_BETA6_BIN + KOGANY_BETA7_BIN   the koganyd leg: a beta6 koganyd follows node 0 through every case and is
+                    updated on its directory where the beta6 ycashd is; skipped when not both set
 
 PQREADY and Falcon (multisig) at 5, step 1 at 8, step 2 at 20, Bonsai at 140, first use H_U = 200 with the peer minimum
 -pqfeaturesprotocolversion of this build. Nodes 0 and 1 run this build, node 2 beta6.
@@ -37,6 +38,7 @@ from test_framework.util import (
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS, mine_block_raw, template_coinbase
 from test_framework.pq_address import encode_pq_address
 from pq_bonsai_rule import bonsai_key, bonsai_spend
+from pq_bonsai_update import KoganyLeg
 from pq_multisig_policy import Policy
 from pq_shared_cross_line import Y6_ONLY, skip_leg, strip_args
 
@@ -85,8 +87,7 @@ class Beta7SplitTest(BitcoinTestFramework):
                 skip_leg('beta6 ycashd', reason)
                 return
             raise AssertionError(reason)
-        skip_leg('koganyd beta6', 'no beta7 koganyd with shared signatures, multisig and Bonsai switched on exists yet; '
-                 'the v1.9.0-ycash.beta6 koganyd leg needs one to update to')
+        self.kog = KoganyLeg(self.options.tmpdir, 0, 'sharedsignatures, multisig and bonsai')
         pq.falcon_set_build_dir(self.options.tmpdir)
         assert pq.falcon_signer_available(), 'the Falcon signer does not build: this test needs a C compiler'
         tmp = self.options.tmpdir
@@ -104,6 +105,9 @@ class Beta7SplitTest(BitcoinTestFramework):
         for a, b in ((0, 1), (1, 2), (0, 2)):
             connect_nodes(self.nodes[a], b)
         self.prepare()
+        if self.kog.active:
+            self.kog.start(self.node_args(new=False), new=False)
+            self.kog.wait_tip(self.nodes[0].getbestblockhash(), 'the beta6 koganyd syncs')
         self.case_a()
         self.case_b()
         self.cut_at_use_height()
@@ -206,6 +210,9 @@ class Beta7SplitTest(BitcoinTestFramework):
         self.tip_all()
         print('    every node on %s at %d without help; the forms block %s is stale' % (old.getbestblockhash(), old.getblockcount(), bh[:16]))
         print('    beta6 ban list: %r' % old.listbanned())
+        if self.kog.active:
+            self.kog.wait_tip(old.getbestblockhash(), '(a): the beta6 koganyd ends on the beta6 side\'s chain')
+            print('    koganyd beta6 on the same chain without help')
 
     def case_b(self):
         print('(b) most work on the beta7 side')
@@ -218,6 +225,9 @@ class Beta7SplitTest(BitcoinTestFramework):
         assert_equal(old.getbestblockhash(), parent)
         bans = old.listbanned()
         print('    beta6 stops at the parent %d %s; its ban list %r' % (old.getblockcount(), parent, [b['address'] for b in bans]))
+        if self.kog.active:
+            assert_equal(self.kog.tip(), parent)
+            self.kog_update('case (b)')
         self.update_and_recover(bh, 'case (b)')
 
     def update_and_recover(self, failed_hash, label):
@@ -248,6 +258,16 @@ class Beta7SplitTest(BitcoinTestFramework):
             connect_nodes(self.nodes[2], i)
         self.tip_all()
 
+    def kog_update(self, label, back_to_beta6=True):
+        """The beta6 koganyd stopped; the beta7 binary on its directory must reach node 0's tip."""
+        self.kog.stop()
+        self.kog.start(self.node_args(True), new=True)
+        self.kog.wait_tip(self.nodes[0].getbestblockhash(), '%s: the updated koganyd reaches the tip' % label)
+        print('    RECOVERY %s, koganyd beta6 -> beta7: the new binary on the same directory, nothing else' % label)
+        self.kog.stop()
+        if back_to_beta6:
+            self.kog.start(self.node_args(new=False), new=False)
+
     def cut_at_use_height(self):
         print('at H_U = %d: the beta6 node is cut' % H_U)
         n0, n1, old = self.nodes
@@ -269,6 +289,9 @@ class Beta7SplitTest(BitcoinTestFramework):
         connect_nodes(node, 0)
         wait_for(lambda: node.getbestblockhash() == n0.getbestblockhash(), 'the updated node at the tip', 60)
         print('    RECOVERY at H_U, node 2 (ycashd beta6 -> this build): clearbanned; addnode <peer> onetry')
+        if self.kog.active:
+            assert self.kog.node.rpc.getblockcount() < n0.getblockcount(), 'the beta6 koganyd took the blocks from H_U'
+            self.kog_update('at H_U', back_to_beta6=False)
 
 
 if __name__ == '__main__':
