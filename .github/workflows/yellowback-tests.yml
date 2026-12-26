@@ -694,8 +694,8 @@ jobs:
                 export PREV_YCASHD="$RUNNER_TEMP/$pkg/ycashd"
                 "$PREV_YCASHD" --version | head -1
                 ;;
-              pq_bonsai_history|wallet_pq_records|wallet_pq_bonsai)
-                # pq_bonsai_history: node 0 is the released beta6 ycashd; the two wallet scripts open their files in it (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
+              pq_bonsai_history|wallet_pq_records|wallet_pq_bonsai|pq_shared_cross_line|pq_multisig_update|pq_bonsai_update|pq_beta7_split)
+                # pq_bonsai_history: node 0 is the released beta6 ycashd; the two wallet scripts open their files in it; the update and split scripts start it beside or before this build (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
                 # fails the shard: the live run must not turn into the replay without anyone seeing it.
                 pkg="ycashd_${BETA6_YCASHD_TAG}_linux_x86_64"
                 curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/$BETA6_YCASHD_TAG/$pkg.tar.gz"
