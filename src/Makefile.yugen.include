@@ -36,7 +36,7 @@ yugen-deps:
 yugen-cargo-build: yugen-deps
 	$(rust_verbose)cd $(YUGEN_CONTRIB)/yugen-leafverify && $(YUGEN_ENV) $(YUGEN_CARGO) $(YUGEN_CARGO_OPTS) $(cargo_verbose)
 	$(rust_verbose)cd $(YUGEN_CONTRIB)/yugen-sendbuild && $(YUGEN_ENV) $(YUGEN_CARGO) $(YUGEN_CARGO_OPTS) $(cargo_verbose)
-	$(rust_verbose)cd $(YUGEN_SENDBUILD_WALLET) && $(YUGEN_ENV) $(YUGEN_CARGO) $(YUGEN_CARGO_OPTS) --bin yewd-yugen $(cargo_verbose)
+	$(rust_verbose)cd $(YUGEN_SENDBUILD_WALLET) && $(YUGEN_ENV) $(YUGEN_CARGO) $(YUGEN_CARGO_OPTS) --bin yewd-yugen --features node-seed $(cargo_verbose)
 
 $(YUGEN_HELPER_BINS): yugen-cargo-build
 	$(AM_V_at)cp $(YUGEN_TARGET_DIR)/release/$@ $@
