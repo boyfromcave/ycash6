@@ -17,6 +17,7 @@
 #include "script/standard.h"
 #include "sync.h"
 #include "util/system.h"
+#include "ui_interface.h"
 #include "util/time.h"
 #include "wallet/wallet.h"
 #include "zcash/Proof.hpp"
@@ -262,6 +263,39 @@ bool CWalletDB::WritePQIssued(uint8_t scheme, uint32_t next)
 {
     nWalletDBUpdateCounter++;
     return Write(std::make_pair(std::string("pqissued"), scheme), next);
+}
+
+bool CWalletDB::WritePQKey2(const CPQKeyID& id, const CPQKey2Record& rec)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqkey2"), id), rec, false);
+}
+
+bool CWalletDB::WriteCryptedPQKey2(const CPQKeyID& id, const CPQKey2Record& rec)
+{
+    nWalletDBUpdateCounter++;
+    if (!Write(std::make_pair(std::string("cpqkey2"), id), rec, false))
+        return false;
+    Erase(std::make_pair(std::string("pqkey2"), id));
+    return true;
+}
+
+bool CWalletDB::WritePQMultisig(const uint256& policyHash, const CPQMultisigRecord& rec)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqmultisig"), policyHash), rec);
+}
+
+bool CWalletDB::ErasePQMultisig(const uint256& policyHash)
+{
+    nWalletDBUpdateCounter++;
+    return Erase(std::make_pair(std::string("pqmultisig"), policyHash));
+}
+
+bool CWalletDB::WritePQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec)
+{
+    nWalletDBUpdateCounter++;
+    return Write(std::make_pair(std::string("pqsigcount"), id), rec);
 }
 
 bool CWalletDB::WriteCryptedPQKey(const CPQKeyID& id, const CPQKeyRecord& rec)
@@ -1089,6 +1123,61 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 wss.fIsEncrypted = true;
             }
         }
+        else if (strType == "pqkey2" || strType == "cpqkey2")
+        {
+            // beta7 (00-integration.md §2.6): Bonsai keys and co-signer keys. Never counted with the ordinary keys.
+            CPQKeyID id;
+            ssKey >> id;
+            CPQKey2Record rec;
+            ssValue >> rec;
+            const CPQKey2Meta meta = rec.Meta();
+            if (rec.nVersion > CPQKey2Record::CURRENT_VERSION || !IsKnownPQKey2(id.scheme, meta)) {
+                // a later version's key: kept in the file, not loaded (as 6.25.0-beta6 skips the record type)
+                LogPrintf("LoadWallet: keeping a %s record this version does not use (version %d, scheme %d, role %d, mode %d)\n",
+                          strType, rec.nVersion, (int)id.scheme, (int)rec.role, (int)rec.mode);
+                return true;
+            }
+            if (strType == "pqkey2") {
+                if (!pwallet->LoadPQKey2(id, meta, rec.secret, rec.nCreateTime)) {
+                    strErr = "Error reading wallet database: post-quantum key (pqkey2) corrupt";
+                    return false;
+                }
+            } else {
+                const std::vector<unsigned char> crypted(rec.secret.begin(), rec.secret.end());
+                if (!pwallet->LoadCryptedPQKey2(id, meta, crypted, rec.nCreateTime)) {
+                    strErr = "Error reading wallet database: LoadCryptedPQKey2 failed";
+                    return false;
+                }
+                wss.fIsEncrypted = true;
+            }
+        }
+        else if (strType == "pqmultisig")
+        {
+            uint256 policyHash;
+            ssKey >> policyHash;
+            CPQMultisigRecord rec;
+            ssValue >> rec;
+            if (rec.nVersion > CPQMultisigRecord::CURRENT_VERSION) {
+                LogPrintf("LoadWallet: keeping a pqmultisig record of version %d, which this version does not use\n", rec.nVersion);
+                return true;
+            }
+            if (!pwallet->LoadPQMultisigPolicy(policyHash, rec)) {
+                strErr = "Error reading wallet database: pqmultisig policy does not match its hash";
+                return false;
+            }
+        }
+        else if (strType == "pqsigcount")
+        {
+            CPQKeyID id;
+            ssKey >> id;
+            CPQSigCountRecord rec;
+            ssValue >> rec;
+            if (rec.nVersion > CPQSigCountRecord::CURRENT_VERSION) {
+                LogPrintf("LoadWallet: keeping a pqsigcount record of version %d, which this version does not use\n", rec.nVersion);
+                return true;
+            }
+            pwallet->LoadPQSigCount(id, rec);
+        }
         else if (strType == "mnemonicphrase")
         {
             uint256 seedFp;
@@ -1268,7 +1357,8 @@ static bool IsKeyType(string strType)
             strType == "sapzkey" || strType == "csapzkey" ||
             strType == "vkey" || strType == "sapextfvk" ||
             strType == "mkey" || strType == "ckey" ||
-            strType == "pqkey" || strType == "cpqkey");
+            strType == "pqkey" || strType == "cpqkey" ||
+            strType == "pqkey2" || strType == "cpqkey2");
 }
 
 // 07/NEW-1: records whose loss is unsafe are kept by a keys-only salvage, but their read errors stay non-critical on load.
@@ -1279,6 +1369,8 @@ static bool IsSalvagedType(const std::string& strType)
            strType == "vaultsignrestored" || strType == "vaultbuild" ||
            strType == "vaultpendingkey" || strType == "vaultrecipient" ||
            strType == "restorescan" ||   // review M-c: losing it makes an unfinished restore skip the history
+           strType == "pqmultisig" ||    // beta7: without the policy its coins cannot be spent (falcon-multisig.md §4.2)
+           strType == "pqsigcount" ||    // beta7: a lost counter could make a Bonsai key sign past its limit
            strType == "yedheld";
 }
 
@@ -1391,6 +1483,19 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 
     for (uint256 hash : wss.vWalletUpgrade)
         WriteTx(pwallet->mapWallet[hash]);
+
+    // beta7 (00-integration.md IN-8 step 5): 6.25.0-beta6 does not know the pqkey2 records, so a wallet it encrypted
+    // holds them in plain text. Warn; CWallet::Unlock encrypts them at the next unlock.
+    {
+        const std::set<CPQKeyID> plain = pwallet->PlainPQKey2sInCryptedStore();
+        if (!plain.empty()) {
+            const std::string msg = strprintf(_("This encrypted wallet holds %u post-quantum keys in plain text "
+                                                "(it was encrypted by a version that does not know them). They are "
+                                                "encrypted at the next walletpassphrase."), (unsigned)plain.size());
+            LogPrintf("LoadWallet: %s\n", msg);
+            uiInterface.ThreadSafeMessageBox(msg, "", CClientUIInterface::MSG_WARNING);
+        }
+    }
 
     // D-9 (quantum spec §4.1): rewrite each pre-D-9 post-quantum address-book record under the current string, in one
     // transaction (all or none), so a later DelAddressBook (which erases the current key) is final. Idempotent: once

@@ -16,6 +16,7 @@
 class uint256;
 
 #include <atomic>
+#include <optional>
 
 const unsigned int WALLET_CRYPTO_KEY_SIZE = 32;
 const unsigned int WALLET_CRYPTO_SALT_SIZE = 8;
@@ -127,6 +128,49 @@ public:
     }
 };
 
+/** The role of a post-quantum key held in a "pqkey2" / "cpqkey2" record (beta7 00-integration.md §2.6). */
+static const uint8_t PQKEY2_ROLE_OWN = 0;        //!< a key of this wallet's own: a Bonsai key
+static const uint8_t PQKEY2_ROLE_COSIGNER = 1;   //!< a co-signer key of a Falcon multisig policy (falcon-multisig.md §4.1)
+/** The mode of such a key (bonsai.md §4.3). Part of the key: one seed gives a different key in each mode. */
+static const uint8_t PQKEY2_MODE_REGULAR = 0;
+static const uint8_t PQKEY2_MODE_CUSTODY = 1;
+
+/**
+ * What a "pqkey2" / "cpqkey2" record says about its key, besides the secret (00-integration.md §2.6). These keys are
+ * the ones a 6.25.0-beta6 wallet must not read as ordinary "pqkey" records: Bonsai keys (scheme 3, role 0) and the
+ * co-signer keys of multisig policies (scheme 2, role 1). They are kept apart from the ordinary post-quantum keys:
+ * GetPQKeys() and the receive counters of the wallet (NotePQIndex, SeedPQIssued, PQIssued, the look-ahead,
+ * MarkPQKeyUsed) never see them. HavePQKey() and GetPQKey() do, so their coins are the wallet's and can be signed.
+ */
+struct CPQKey2Meta
+{
+    uint8_t role = PQKEY2_ROLE_OWN;
+    uint8_t mode = PQKEY2_MODE_REGULAR;
+    uint32_t index = CPQKey::PQ_INDEX_NONE;   //!< the derivation index of its own chain, or PQ_INDEX_NONE (imported)
+    std::vector<unsigned char> pk;
+
+    friend bool operator==(const CPQKey2Meta& a, const CPQKey2Meta& b)
+    {
+        return a.role == b.role && a.mode == b.mode && a.index == b.index && a.pk == b.pk;
+    }
+};
+
+/**
+ * True when this node understands a key of this scheme, role and mode: a co-signer key is FN-DSA-512 in mode 0; an own
+ * key is Bonsai (scheme 3) in mode 0 or 1. Any other record is kept in the file and not loaded (a later version's).
+ */
+bool IsKnownPQKey2(uint8_t scheme, const CPQKey2Meta& meta);
+
+/**
+ * Rebuild the signing key of a pqkey2 entry from its seed, and check it against the id and the stored public key.
+ * Falcon co-signer keys with CPQKey::Set; Bonsai keys through SetPQBonsaiKey (wallet/pqbonsai.h), which is false
+ * while this node has no Bonsai signer.
+ */
+bool MakePQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, CPQKey& keyOut);
+
+/** The seed makes the key of `id` and `meta`: its public key is the stored one, whose hash is the id (no signer needed). */
+bool CheckPQKey2Seed(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed);
+
 /** Keystore which keeps the private keys encrypted.
  * It derives from the basic key store, which is used if no encryption is active.
  */
@@ -150,6 +194,16 @@ private:
     mutable uint64_t nPQKeyDecrypts = 0;
     CryptedSproutSpendingKeyMap mapCryptedSproutSpendingKeys;
     CryptedSaplingSpendingKeyMap mapCryptedSaplingSpendingKeys;
+    //! The pqkey2 / cpqkey2 keys (CPQKey2Meta). An entry is plain (seed) or encrypted (cryptedSeed, IV = the key
+    //! id's hash, as a cpqkey secret). Both may be in an encrypted store: a 6.25.0-beta6 node that encrypts the
+    //! wallet leaves the pqkey2 records it does not know in plain text; EncryptPlainPQKey2s encrypts them.
+    struct PQKey2Entry {
+        CPQKey2Meta meta;
+        bool fCrypted = false;
+        CPQKey::Secret seed;
+        std::vector<unsigned char> cryptedSeed;
+    };
+    std::map<CPQKeyID, PQKey2Entry> mapPQKey2;
 
     CKeyingMaterial vMasterKey;
 
@@ -251,6 +305,8 @@ public:
     bool HavePQKey(const CPQKeyID& id) const
     {
         LOCK(cs_KeyStore);
+        if (mapPQKey2.count(id))   // a pqkey2 key (Bonsai, co-signer): its coins are the wallet's
+            return true;
         if (!fUseCrypto)
             return CBasicKeyStore::HavePQKey(id);
         return mapCryptedPQKeys.count(id) > 0;
@@ -279,10 +335,40 @@ public:
     bool GetPQPubKey(const CPQKeyID& id, std::vector<unsigned char>& pkOut) const
     {
         uint32_t index;
-        return GetPQKeyInfo(id, pkOut, index);
+        if (GetPQKeyInfo(id, pkOut, index))
+            return true;
+        CPQKey2Meta meta;
+        if (!GetPQKey2Meta(id, meta))
+            return false;
+        pkOut = meta.pk;
+        return true;
     }
-    //! The stored public key and HD index of a PQ key, readable while the wallet is locked.
+    //! The stored public key and HD index of an ordinary PQ key ("pqkey" / "cpqkey"), readable while the wallet is
+    //! locked. False for a pqkey2 key: its index belongs to another chain and never moves the receive counters.
     bool GetPQKeyInfo(const CPQKeyID& id, std::vector<unsigned char>& pkOut, uint32_t& indexOut) const;
+
+    //! pqkey2 / cpqkey2 keys (00-integration.md §2.6). AddPQKey2 stores a key given by its seed: plain in a plain
+    //! store, encrypted (through AddCryptedPQKey2, which CWallet writes) in an unlocked encrypted one; false while
+    //! locked or for a key IsKnownPQKey2 refuses. Never added to the ordinary maps of GetPQKeys().
+    bool AddPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed);
+    virtual bool AddCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed);
+    //! Load paths: a record as it is in the file. A plain one is kept plain also in an encrypted store.
+    bool LoadPlainPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed);
+    bool LoadCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed);
+    bool HavePQKey2(const CPQKeyID& id) const
+    {
+        LOCK(cs_KeyStore);
+        return mapPQKey2.count(id) > 0;
+    }
+    bool GetPQKey2Meta(const CPQKeyID& id, CPQKey2Meta& metaOut) const;
+    //! The seed of a pqkey2 key: false while it is encrypted and the store is locked.
+    bool GetPQKey2Seed(const CPQKeyID& id, CPQKey::Secret& seedOut) const;
+    //! The ids of the pqkey2 keys, all of them or those of one role.
+    std::set<CPQKeyID> GetPQKey2s(std::optional<uint8_t> role = std::nullopt) const;
+    //! The pqkey2 keys held in plain text in an encrypted store (see mapPQKey2).
+    std::set<CPQKeyID> PlainPQKey2sInCryptedStore() const;
+    //! Encrypt those (unlocked store only), each through AddCryptedPQKey2. False if one could not be encrypted.
+    bool EncryptPlainPQKey2s();
 
     virtual bool AddCryptedSproutSpendingKey(
         const libzcash::SproutPaymentAddress &address,
