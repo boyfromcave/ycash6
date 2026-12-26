@@ -16,6 +16,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <cstdio>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -82,14 +84,17 @@ std::string AddressOf(const CPQKeyID& id)
     return KeyIO(Params()).EncodeDestination(id);
 }
 
-// The dump's time, "%Y-%m-%dT%H:%M:%SZ" (rpcdump.cpp's form); 0 for anything else.
-int64_t ParseDumpTime(const std::string& s)
+// The dump's time, "%Y-%m-%dT%H:%M:%SZ" (rpcdump.cpp's form); nothing for anything else.
+std::optional<int64_t> ParseDumpTime(const std::string& s)
 {
     int y, mo, d, h, mi, se;
     char z = 0;
-    if (s.size() != 20 || sscanf(s.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d%c", &y, &mo, &d, &h, &mi, &se, &z) != 7 || z != 'Z')
-        return 0;
-    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) return 0;
+    if (s.size() != 20 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' ||
+        sscanf(s.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d%c", &y, &mo, &d, &h, &mi, &se, &z) != 7 || z != 'Z')
+        return std::nullopt;
+    for (size_t i : {0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18})
+        if (s[i] < '0' || s[i] > '9') return std::nullopt;
+    if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 60) return std::nullopt;
     // days from the civil date (Howard Hinnant's algorithm)
     const int yy = y - (mo <= 2);
     const int era = yy / 400;
@@ -574,9 +579,10 @@ std::optional<bool> ImportPQBonsai(CWallet& wallet, const std::string& lineIn, i
             } else {
                 fWordsOk = false;
             }
-        } else if (nTime == 0 && i == 1) {
-            nTime = ParseDumpTime(w);
-            fWordsOk = nTime != 0;
+        } else if (i == 1) {
+            const std::optional<int64_t> t = ParseDumpTime(w);
+            fWordsOk = t.has_value();
+            nTime = t.value_or(0);
         } else {
             fWordsOk = false;
         }
