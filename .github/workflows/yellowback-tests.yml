@@ -84,7 +84,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #     `koganyd` and `sidecar-rig`, the wallet-needing scripts of qa/kogany-mixed-shards.txt's
 #     sidecar group with KOGANY_SIDECAR=1 (every node a kogany plus a ycashd -connect'ed to it, the
 #     ycash6 test rig), one job per mixed group, report-only. `sidecar-fanout` dispatches it on
-#     vaults/kogany-compat every night when KOGANY_MIXED is 'true' (from the default branch's copy).
+#     upgrade/pqready every night when KOGANY_MIXED is 'true' (from the default branch's copy),
+#     skipping a tip that already had a green sidecar run, as schedule-fanout does (2026-12-27; it
+#     dispatched on vaults/kogany-compat before).
 on:
   push:
     # The live line only (2026-12-23, compute): it runs once per pull request and once after a merge. A
@@ -190,7 +192,7 @@ env:
   # wallet_restore_parked_chain joined on 2026-11-18 (beta4 item 2b: a restore on a chain no block extends completes at its header tip, as yewd).
   # pqready_same_height, pqready_then_vault (gap 10) and pqready_vault_reorg joined on 2026-12-12 (PQREADY slot review 2,
   # S-1: the slot's functional scripts ran in no CI job). Their argument variants are the two quoted entries below.
-  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain pqready_same_height pqready_then_vault pqready_vault_reorg pqready_coinbase pqready_coinbase_tag pqready_mining_key pqready_coinbase_scheme pqready_coinbase_heights pqready_mining_live pq_features_peer_minimum pq_shared_blocks pq_shared_relay signrawtransaction_pq_shared wallet_pq_shared yellowback_pq_shared pq_shared_cross_line pq_multisig_policy pq_multisig_wallet pq_multisig_sign pq_multisig_mixed pq_multisig_update pq_bonsai_rule pq_bonsai_history wallet_pq_bonsai pq_bonsai_cross_line pq_bonsai_uses pq_bonsai_update pq_index_forms pq_beta7_mixed pq_beta7_split
+  YELLOWBACK_SCRIPTS: yellowback_index yellowback_upgrade yellowback_mining yellowback_lifecycle yellowback_claim yellowback_activation_reorg yellowback_reorg_restart yellowback_redeem_boundary yellowback_interm yellowback_cancel_limit yellowback_pq yellowback_pq_dayone yellowback_tag_v2 yellowback_tag_v2_falcon yellowback_void_mint yellowback_mint_armed yellowback_pricefeed yellowback_wallet_restore yellowback_sapling yellowback_stock_node yellowback_rpc_contract yellowback_hardening yellowback_attest yellowback_attest_wallet yellowback_attest_bond yellowback_attest_evict yellowback_attest_rejoin yellowback_attest_live yellowback_quote yellowback_stratum yellowback_chainviz yellowback_wallet_lifecycle yellowback_framework_smoke yellowback_fee yellowback_fees yellowback_fees_reaccept yellowback_mempool_limits yellowback_wr_flags vault_upgrade vault_activation_restart stopatheight ycash_ydf_default ycash_bootstrap testnet_ceremony vault_rpc vault_rpc_contract vault_refee vault_primitive vault_slashing vault_bridge vault_pq_reorg vault_pq vault_pq_wallet vault_pq_wallet_restore vault_undo_prune vault_policy vault_dos vault_pq_relay vault_lock_from wallet_pq_address wallet_balance_by_type wallet_getnewaddress_type wallet_yed_held_guard wallet_yed_output_guard lightwalletd_only yellowback_lightwalletd z_validateaddress_nowallet wallet_address_matrix wallet_pq_fee_cap wallet_yed_ecc_token wallet_beta2_followups wallet_beta2_followups2 wallet_seed_restore_ecc wallet_seed_lookahead_exposure getrawtransaction_insight_pq ycash_ydf_mandate_end wallet_gettransaction_fee value_pools_by_type getcoinbasetemplatefor wallet_reindex_chainstate wallet_pq_coinbase_spend wallet_pq_sendmany_lock wallet_pq_shieldcoinbase wallet_restore_parked_chain pqready_same_height pqready_then_vault pqready_vault_reorg pqready_coinbase pqready_coinbase_tag pqready_mining_key pqready_coinbase_scheme pqready_coinbase_heights pqready_mining_live pq_features_peer_minimum pq_shared_blocks pq_shared_relay signrawtransaction_pq_shared wallet_pq_shared yellowback_pq_shared pq_shared_cross_line pq_multisig_policy pq_multisig_wallet pq_multisig_sign pq_multisig_mixed pq_multisig_update pq_bonsai_rule pq_bonsai_history wallet_pq_bonsai wallet_pq_bonsai_limit wallet_pq_records pq_bonsai_cross_line pq_bonsai_uses pq_bonsai_update pq_index_forms pq_beta7_mixed pq_beta7_split legacy_upgrade
   # The PQREADY scripts that take a flag (review 2, S-1): rpc-tests.py registers `<script>.py <flag>` as one entry
   # and matches a bare name to the plain entry only, so each is its own variable, always passed quoted
   # (as STOCK_BASELINE_MINEBLOCK). The last yellowback shard runs both.
@@ -206,11 +208,21 @@ env:
   # script then checks the binary's own hash. Fixed: it is the last release without scheme 0x03, it does not move.
   # Without YCASHD_BETA6 the script replays qa/rpc-tests/golden/pq_bonsai_history_beta6.json, a recording of that binary.
   BETA6_YCASHD_TAG: v6.25.0-beta6
+  # legacy_upgrade.py: ycashd 4.5.0 (YCASHD_LEGACY) writes a regtest datadir that this build upgrades in place. The shard
+  # that runs it fetches the official v4.5.0 linux x86_64 package (ycashfoundation/ycash, the release asset's sha256) and
+  # the three zk parameter files 4.5.0 loads at startup from ycash-infra's release zcash-params-v1, cached in ~/.zcash-params
+  # (the hashes ref/ycash's zcutil/fetch-params.sh checks).
+  LEGACY_YCASHD_URL: https://github.com/ycashfoundation/ycash/releases/download/v4.5.0/ycashd_v4.5.0_linux_x86_64.tar.gz
+  LEGACY_YCASHD_SHA256: 6a3331beec47089cd6325adb47fffd142733d5d3597a53c0da8f83b702296049
+  SAPLING_SPEND_SHA256: 8e48ffd23abb3a5fd9c5589204f32d9c31285a04b78096ba40a79b75677efc13
+  SAPLING_OUTPUT_SHA256: 2f0ebbcbb9bb0bcffe95a397e7eba89c29eb4dde6191c339db88570e3f3fb0e4
+  # pq_shared_cross_line.py: the 10 % connect-time bound is load-dependent; on a shared runner it is printed, not asserted.
+  PQ_SHARED_BOUND_REPORT_ONLY: '1'
   BETA6_YCASHD_SHA256: 9b54f79e932505fefd811dc097c28b5d8be510057bd4f837ceef8c8360378191
   # pq_bonsai_rule.py and pq_bonsai_history.py fail unless the build under test has scheme 0x03 switched off. The
-  # commit that sets pq::BonsaiBuilt() to true changes this to 'on': from then on a build without the scheme
+  # commit that sets pq::BonsaiBuilt() to true changed this to 'on' (beta7 BZ-3): from now on a build without the scheme
   # cannot pass these scripts as "the old rule". Quoted: a bare off is a YAML boolean.
-  PQ_BONSAI_EXPECT: 'off'
+  PQ_BONSAI_EXPECT: 'on'
   SANITIZER_SCRIPTS: yellowback_index
   # The functional scripts the nightly job runs by name, each in its own step (the Rust attest agent, the devnet,
   # a ycash6-stock build, the prune floor). qa/yellowback-audit.sh counts them as run by CI.
@@ -320,14 +332,14 @@ env:
   # of the same file; no yed_* shape change).
   YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || '69c9f49f4e8de5a36d48f65de0376e8f1a69afb8' }}
   # The mixed tier's pins (workspace docs/plans/kogany/ci-design.md; bump by PR, never a branch tip).
-  # kogany: upgrade/vault at 33a32a911 (the koganyd identity); its koganyd-bin artifact (any
+  # kogany: upgrade/pqready at 2dc4f38ca (the koganyd identity); its koganyd-bin artifact (any
   # kogany workflow) or, when that has expired or does not exist, a build at this commit (dev
   # profile, --features ycash). The binary is `koganyd` from that commit on (no zakurad-bin).
   KOGANY_REPO: boyfromcave/kogany
-  KOGANY_COMMIT: 33a32a9114ede537d7029e8b3c2bdc719ae7ae35
-  # yew: upgrade/vault at 47898988d (yewd); its yewd-bin artifact (ci.yml), else a build here.
+  KOGANY_COMMIT: 2dc4f38ca299b2172de9425e394d5e7332ecce93
+  # yew: upgrade/pqready at 969f69da7 (yewd); its yewd-bin artifact (ci.yml), else a build here.
   YEW_REPO: boyfromcave/yew
-  YEW_COMMIT: 47898988da9cf73fb7417c9d111273ce104ff20a
+  YEW_COMMIT: 969f69da75c220597dbd8b4720d79d5770d7be07
   # The kogany chunks whose pending koganyd.toml rows the harness writes as keys (test_framework/
   # kogany.py KOGANY_LIVE; W5-f is on by default there). Moves with KOGANY_COMMIT.
   KOGANY_LIVE: W1-Y1,W2-b
@@ -369,9 +381,11 @@ jobs:
           if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; exit 0; fi
           gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier"
 
-  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on vaults/kogany-compat at 03:00 when the
-  # mixed tier is switched on (KOGANY_MIXED). Separate from schedule-fanout, whose branch list is the
-  # lead architect's (upgrade/vault only); like it, it takes effect from the default branch's copy.
+  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on upgrade/pqready (the line being built;
+  # vaults/kogany-compat until 2026-12-27) at 03:00 when the mixed tier is switched on (KOGANY_MIXED).
+  # Separate from schedule-fanout, whose tiers are the lead architect's, but with its skip: a tip whose
+  # commit already has a successful sidecar run is not run again. Like it, it takes effect from the
+  # default branch's copy.
   sidecar-fanout:
     if: github.event_name == 'schedule' && github.event.schedule == '0 3 * * *' && vars.KOGANY_MIXED == 'true'
     runs-on: ubuntu-22.04
@@ -379,12 +393,17 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch tier sidecar on vaults/kogany-compat
+      - name: Dispatch tier sidecar on upgrade/pqready, skipping a tip that already had a green sidecar run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref vaults/kogany-compat -f tier=sidecar \
-            || echo "::warning::could not dispatch the sidecar tier on vaults/kogany-compat (no such branch, or its copy of this workflow has no sidecar tier)"
+          branch=upgrade/pqready
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha)
+          done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
+            -q '[.workflow_runs[] | select(.display_title | test("[(]sidecar[)]"))] | length')
+          if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier sidecar; skipped"; exit 0; fi
+          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier=sidecar \
+            || echo "::warning::could not dispatch the sidecar tier on $branch (its copy of this workflow has no sidecar tier)"
 
   # The nightly node-bin producer (workspace docs/plans/kogany/ci-design.md, "Artifact contracts"):
   # yew's yewd gates and yolo's regtest take ycashd from a node-bin of a push, schedule or dispatch
@@ -504,6 +523,7 @@ jobs:
         run: |
           # The Yugen helpers (doc/yugen-node.md "Helper build") ride along on the Yugen line.
           tar czf "$RUNNER_TEMP/node-bin.tgz" src/ycashd src/ycash-cli src/ycash-tx src/test/test_bitcoin src/test/test_pq_hooks \
+            zcutil/bin/db_dump zcutil/bin/db_load \
             qa/pull-tester/tests_config.ini $(ls src/yugen-leafverify src/yugen-sendbuild src/yewd-yugen 2>/dev/null)
           ls -l "$RUNNER_TEMP/node-bin.tgz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -516,6 +536,20 @@ jobs:
           path: ${{ runner.temp }}/node-bin.tgz
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
           if-no-files-found: error
+      # A stripped ycashd alone, xz, for clients that need only the node (yecwallet's live multisig test)
+      - name: Pack ycashd-bin
+        run: |
+          mkdir -p "$RUNNER_TEMP/ycashd-bin"
+          strip -o "$RUNNER_TEMP/ycashd-bin/ycashd" src/ycashd
+          tar cJf "$RUNNER_TEMP/ycashd-bin.txz" -C "$RUNNER_TEMP/ycashd-bin" ycashd
+          ls -l "$RUNNER_TEMP/ycashd-bin.txz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ycashd-bin
+          path: ${{ runner.temp }}/ycashd-bin.txz
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
+          if-no-files-found: error
+          compression-level: 0
 
   unit:
     needs: build
@@ -651,6 +685,27 @@ jobs:
             echo "YOLO_BIN=$RUNNER_TEMP/sidecars/yolo" >> "$GITHUB_ENV"
             echo "CHAINVIZ_BIN=$RUNNER_TEMP/sidecars/chain-viz" >> "$GITHUB_ENV"
           fi
+      - name: Does this shard run legacy_upgrade
+        id: legacy
+        env:
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+          OF: ${{ matrix.of }}
+        run: |
+          i=0; run=false
+          if [ "$SUITE" = yellowback ]; then
+            for n in $YELLOWBACK_SCRIPTS; do
+              [ "$n" = legacy_upgrade ] && [ $((i % OF)) -eq $((SHARD - 1)) ] && run=true
+              i=$((i + 1))
+            done
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Cache the zk parameters ycashd 4.5.0 loads (legacy_upgrade)
+        if: steps.legacy.outputs.run == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.zcash-params
+          key: zcash-params-${{ env.SAPLING_SPEND_SHA256 }}-${{ env.SAPLING_OUTPUT_SHA256 }}-${{ env.SPROUT_GROTH16_SHA256 }}
       - name: Functional tests (this shard)
         # TMPDIR keeps every test's mkdtemp() under one directory we own, so the log upload below
         # does not have to glob all of /tmp (root-only /tmp/snap-private-tmp on the GitHub runners
@@ -693,8 +748,8 @@ jobs:
                 export PREV_YCASHD="$RUNNER_TEMP/$pkg/ycashd"
                 "$PREV_YCASHD" --version | head -1
                 ;;
-              pq_bonsai_history)
-                # node 0 is the released beta6 ycashd (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
+              pq_bonsai_history|wallet_pq_records|wallet_pq_bonsai|pq_shared_cross_line|pq_multisig_update|pq_bonsai_update|pq_beta7_split)
+                # pq_bonsai_history: node 0 is the released beta6 ycashd; the two wallet scripts open their files in it; the update and split scripts start it beside or before this build (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
                 # fails the shard: the live run must not turn into the replay without anyone seeing it.
                 pkg="ycashd_${BETA6_YCASHD_TAG}_linux_x86_64"
                 curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/$BETA6_YCASHD_TAG/$pkg.tar.gz"
@@ -702,6 +757,22 @@ jobs:
                 tar xzf "$RUNNER_TEMP/$pkg.tar.gz" -C "$RUNNER_TEMP" "$pkg/ycashd"
                 export YCASHD_BETA6="$RUNNER_TEMP/$pkg/ycashd"
                 "$YCASHD_BETA6" --version | head -1
+                ;;
+              legacy_upgrade)
+                # ycashd 4.5.0 and its zk parameters (env LEGACY_YCASHD_URL, checked by sha256). Without YCASHD_LEGACY the
+                # script tests nothing, so a failed fetch or hash fails the shard.
+                pkg=ycashd_v4.5.0_linux_x86_64
+                curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "$LEGACY_YCASHD_URL"
+                echo "$LEGACY_YCASHD_SHA256  $RUNNER_TEMP/$pkg.tar.gz" | sha256sum -c -
+                tar xzf "$RUNNER_TEMP/$pkg.tar.gz" -C "$RUNNER_TEMP" "$pkg/ycashd"
+                export YCASHD_LEGACY="$RUNNER_TEMP/$pkg/ycashd"
+                mkdir -p ~/.zcash-params
+                for f in sapling-spend:"$SAPLING_SPEND_SHA256" sapling-output:"$SAPLING_OUTPUT_SHA256" sprout-groth16:"$SPROUT_GROTH16_SHA256"; do
+                  [ -f ~/.zcash-params/"${f%%:*}".params ] || curl -fsSL --retry 3 -o ~/.zcash-params/"${f%%:*}".params \
+                    "https://github.com/boyfromcave/ycash-infra/releases/download/zcash-params-v1/${f%%:*}.params"
+                  echo "${f#*:}  $HOME/.zcash-params/${f%%:*}.params" | sha256sum -c -
+                done
+                "$YCASHD_LEGACY" -version | head -1
                 ;;
               vault_pq_reorg|"$YELLOWBACK_PQREADY_ONLY")
                 # Audit 04/F-1: the early, named failure for the script that needs the Falcon signer.

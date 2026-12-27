@@ -208,7 +208,8 @@ def main(argv):
                 errors.append("shim now identical: %s; move it to the tree" % path)
                 continue
             if dd_hash != want_dd or y6_hash != want_y6:
-                errors.append("shim drifted: %s (ycash-dd now %s, pinned %s)" % (path, dd_hash, want_dd))
+                errors.append("shim drifted: %s (ycash-dd now %s, pinned %s; ycash6 now %s, pinned %s)"
+                              % (path, dd_hash, want_dd, y6_hash, want_y6))
                 continue
             print("  shim %s" % path)
 

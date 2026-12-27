@@ -109,6 +109,7 @@ struct BuiltTx
     // v3 (plan §3.5, §4.5): the carrier and what the bundle decided
     std::optional<CarrierRecord> carrier;   //!< the carrier this transaction spends (MINT / CLAIM / NOTICE / EQUIVOCATION); CARRIER: the record to persist
     int carrierVin;                         //!< index of the carrier input, -1 if none
+    bool sharePQ;                           //!< SS-5: priced and signed with shared post-quantum signatures (ShareSigsAt the next block)
     bool armed;                             //!< ArmedAt(R): the bundle was read
     std::vector<uint16_t> bundleSeqs;       //!< the verified attestations' seqs (A)
     std::optional<MicroUsd> xMint, aMint, pMint, xClaim, aClaim, pClaim, pEmerg;
@@ -137,7 +138,7 @@ struct BuiltTx
 
     BuiltTx() : kind(BuiltKind::TRANSFER), refHeight(0), feeZat(0), earlyRedeemFeeZat(0), feeVout(-1), termClass(0), lockHeight(0), claimHeight(0),
                 collateralZat(0), collateralOut(0), burnCents(0), changeCents(0), extraBurnCents(0), changeVout(-1), vaultValue(0),
-                carrierVin(-1), armed(false), attestFeeZat(0), attestFeeVout(-1), residualZat(0), residualVout(-1), emergencyOpenAt(0),
+                carrierVin(-1), sharePQ(false), armed(false), attestFeeZat(0), attestFeeVout(-1), residualZat(0), residualVout(-1), emergencyOpenAt(0),
                 seq(0), bondVin(-1), bondZat(0), bondLocktime(0), flags(0), sweptCarriers(0) {}
     bool NeedsProving() const { return builder != nullptr; }
     bool IsVaultSpend() const { return kind == BuiltKind::REDEEM || kind == BuiltKind::RELEASE || kind == BuiltKind::CLAIM || kind == BuiltKind::SWEEP; }
@@ -179,10 +180,12 @@ std::vector<CTxOut> MintOutputs(const MintShape& shape, int& feeVout, int* attes
  *  size). The caller still refuses vault-value-too-small when even that leaves nothing. */
 CAmount ClampOwnerNetworkFee(CAmount networkFee, CAmount spendable, CAmount dust, CAmount floorFee);
 /** The estimated size of a YED transaction with these input scripts and (for a vault spend) owner scheme (txbuilder.cpp). */
-size_t YedEstimatedSize(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme);
+/** Beta7 (shared-signatures.md SS-5): with `share` the coins of each post-quantum address count as one full input and
+ *  41 bytes for each further one (PQGroupInputBytes), as SignWalletOwnedInputs then signs them. */
+size_t YedEstimatedSize(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme, bool share = false);
 /** The network fee of a YED transaction with these input scripts and (for a vault spend) owner scheme: the
  *  Yellowback size-priced fee, never below g_yellowbackFee, capped at YedMaxTxFee() (txbuilder.cpp). */
-CAmount YedNetworkFee(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme);
+CAmount YedNetworkFee(const std::vector<CScript>& prevScripts, std::optional<uint8_t> ownerScheme, bool share = false);
 
 /**
  * SelectYec's fee follower (review B L-1): the fee grows when the selection takes a PQ coin. `scripts` and
@@ -195,6 +198,7 @@ struct PQFeeFollower
     std::vector<CScript> scripts;           //!< the transaction's other inputs' scripts
     std::optional<uint8_t> ownerScheme;     //!< the V's owner scheme when the owner path spends it
     CAmount fee = 0;                        //!< the fee the caller's `needed` includes; raised by Follow()
+    bool share = false;                     //!< SS-5: the coins of one post-quantum address share one signature (YedNetworkFee)
     CAmount Follow(const std::vector<std::pair<CScript, CAmount>>& selected);
 };
 
@@ -210,6 +214,29 @@ static const size_t MAX_YEC_INPUT_BYTES = 75000;
 
 /** The estimated bytes of spending one plain YEC coin: PQSpendInputSize for a TX_PQPKH, 150 otherwise. */
 size_t YecInputBytes(const CScript& scriptPubKey);
+
+/**
+ * Beta7 (shared-signatures.md SS-5, §2.1): for each of `scripts` (the spent script of each of the wallet's inputs, in
+ * input order), whether it is a further coin of a post-quantum address (TX_PQPKH with a plain scheme) that already has
+ * an input earlier in the list: the inputs that are left empty when the address's coins share one signature.
+ */
+std::vector<bool> SharedMemberInputs(const std::vector<CScript>& scripts);
+
+/**
+ * Beta7 (SS-5): sign the inputs `own` of `mtx` (their indices) with `keystore`, SIGHASH_ALL under `branchId` and
+ * `flags`. `spent` holds the coin of every input of `mtx`, in input order (the vault, a template, a carrier and a bond
+ * included), since a shared signature commits to all of them. With `share`, every post-quantum address whose inputs are
+ * all in `own` and number two or more gets one shared signature (SignPQSharedGroups: its lowest input carries it, the
+ * others are left empty); the other inputs of `own` are then signed one by one, from precomputed data in which every
+ * group is complete (shared-signatures.md §4.1). Inputs outside `own` keep their scriptSigs. Call it only when every
+ * input and output is in place (§2.8 rule 1). Throws std::runtime_error.
+ */
+void SignWalletOwnedInputs(const CKeyStore& keystore, CMutableTransaction& mtx, const std::vector<CTxOut>& spent,
+                           const std::vector<size_t>& own, uint32_t branchId, unsigned int flags, bool share);
+
+/** Beta7 (SS-5): whether the wallet shares post-quantum signatures in a transaction for block `nHeight`:
+ *  -pqsharesigs (default 1) and the shared form usable at that height (IsPQFeatureUsable, PQFeature::SHARED). */
+bool ShareSigsAt(int nHeight);
 
 /** What PickYecCoins chose. */
 struct YecPick
@@ -227,11 +254,12 @@ struct YecPick
  * `maxInputs` coins or `maxBytes` of estimated input bytes (YecInputBytes) before covering `needed`, largest-first,
  * which takes the fewest coins; `tooMany` when that crosses a cap too. `follow` (may be null) raises `needed` as PQ
  * coins are taken (B L-1; priced with `prior`, the transaction's YEC inputs already selected, plus the picks) and is
- * updated only on success. Pure.
+ * updated only on success. With `share` (SS-5) a further coin of a post-quantum address already among `prior` or
+ * the picks counts 41 bytes against `maxBytes`. Pure.
  */
 YecPick PickYecCoins(const std::vector<std::pair<CScript, CAmount>>& candidates, CAmount needed,
                      const std::vector<std::pair<CScript, CAmount>>& prior, PQFeeFollower* follow,
-                     size_t maxInputs = MAX_YEC_INPUTS, size_t maxBytes = MAX_YEC_INPUT_BYTES);
+                     size_t maxInputs = MAX_YEC_INPUTS, size_t maxBytes = MAX_YEC_INPUT_BYTES, bool share = false);
 
 /** A vault spend's fixed inputs (REDEEM, CLAIM, the VOID release and the SWEEP). */
 struct VaultSpendShape
@@ -310,6 +338,8 @@ VaultSpendPlan PlanVaultSpend(const VaultSpendShape& shape);
  * selector, U-23); claim path: set `OP_4` (the APP selector). Then the claim's fee inputs (out.fundPrevs). Then SignSignature every YED input (out.yedPrevs) with the same branch id. The
  * keystore must hold the owner key (owner path) and the YED keys. Sapling shape: FinishSapling()
  * first. Fills out.ownYedOutputs with the change output. A CWallet is a CKeyStore.
+ * Beta7 (SS-5): with out.sharePQ the YED and fee inputs go through SignWalletOwnedInputs with the coin of every input
+ * (the vault and the carrier included): the coins of one post-quantum address share one signature.
  */
 void SignVaultSpend(BuiltTx& out, const CKeyStore& keystore, uint32_t branchId, bool ownerPath);
 
@@ -336,10 +366,11 @@ CScript PendingCarrierSig(const CarrierRecord& c);
  * P-2: PlanVaultSpend at the shape's own network fee — shape.networkFee is raised to the
  * NetworkFee() of the transaction the plan describes (vault, YED inputs, then `carrier` when given;
  * one padded Sapling output when shape.collateralScript is nullopt) and the plan rebuilt. `fundPrevs`
- * (U-23 claim): the scripts of shape.funding, so their pending signatures count too.
+ * (U-23 claim): the scripts of shape.funding, so their pending signatures count too. `share` (SS-5): the further
+ * coins of each post-quantum address among the YED and funding inputs are priced empty, as SignVaultSpend signs them.
  */
 VaultSpendPlan PlanPricedVaultSpend(VaultSpendShape& shape, const CKeyStore& keystore, const std::optional<CarrierRecord>& carrier,
-                                    const std::vector<std::pair<CScript, CAmount>>& fundPrevs = {});
+                                    const std::vector<std::pair<CScript, CAmount>>& fundPrevs = {}, bool share = false);
 
 // ---------------------------------------------------------------- v3 pure pieces (§3.4, §3.5)
 
