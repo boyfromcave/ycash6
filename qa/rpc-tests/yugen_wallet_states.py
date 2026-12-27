@@ -606,7 +606,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.fails(-4, 'everything else was', n1.z_importwallet, dump)
         assert n1.validateaddress(t)['ismine']
         assert_equal(n1.getbalance(), n0.getbalance())   # scanned for, not only imported
-        assert_equal(self.seed_lines('own2'), own)
+        assert_equal(self.seed_lines('merged2'), own)
 
         print('   a dump whose account was never used')
         n1 = self.fresh()
