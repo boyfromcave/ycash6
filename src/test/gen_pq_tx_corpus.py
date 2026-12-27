@@ -6,6 +6,8 @@
 
   src/test/gen_pq_tx_corpus.py [--out src/fuzzing/PQTransaction/input]
 
+src/test/test_gen_pq_tx_corpus.py checks that the committed seeds equal its output (CI, the Python unit tests).
+
 Every transaction of pq_shared_vectors.json, pq_combined_vectors.json, pq_multisig_spends.json and
 pq_bonsai_vectors.json becomes one input: byte 0 (the rules, STRICTENC, PQ_BONSAI, the branch ID), the spent coins,
 the transaction. A flag the harness has no bit for (VAULT, CHECKSEQUENCEVERIFY, MINIMALDATA, CLEANSTACK, LOW_S, ...)
