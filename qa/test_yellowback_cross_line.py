@@ -119,6 +119,12 @@ class CrossLine(unittest.TestCase):
         code, out = run(dd, y6, "dd")
         self.assertEqual(code, 1, out)
         self.assertIn("shim drifted: src/vault/checker.cpp", out)
+        drifted = subprocess.check_output(["sha256sum", os.path.join(y6, "src/vault/checker.cpp")], text=True).split()[0]
+        # Both lines' hashes and both pins, whichever line the check runs on.
+        self.assertIn("(ycash-dd now %s, pinned %s; ycash6 now %s, pinned %s)" % (dd_hash, dd_hash, drifted, y6_hash), out)
+        code, out = run(y6, dd, "y6")
+        self.assertEqual(code, 1, out)
+        self.assertIn("(ycash-dd now %s, pinned %s; ycash6 now %s, pinned %s)" % (dd_hash, dd_hash, drifted, y6_hash), out)
 
     def test_shim_that_became_equal_fails(self):
         dd, y6 = init_pair(self.tmp)
