@@ -236,7 +236,7 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
             + SupportedOnYcash(fEnableGetNewAddress,
                                "getnewaddress",
                                "This is the way to get a new transparent (\"p2pkh\") or\n"
-                               "post-quantum (\"pq\", \"pqslh\") address. Unified-address accounts (z_getnewaccount,\n"
+                               "post-quantum (\"pq\", \"pqslh\", \"pqbonsai\") address. Unified-address accounts (z_getnewaccount,\n"
                                "z_getaddressforaccount) need NU5, which has no activation height on Ycash.") +
             "\nReturns a new transparent Ycash address.\n"
             "Payments received by this API are visible on-chain and do not otherwise\n"
@@ -244,10 +244,10 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
             "where it is necessary to interoperate with legacy Bitcoin infrastructure.\n"
 
             "\nArguments (the type may come first, getnewaddress pq, or second after the empty string, getnewaddress \"\" pq):\n"
-            "1. \"type\"|(dummy) (string, optional) \"p2pkh\", \"pq\" or \"pqslh\": the address type (see 2.), and then no second\n"
-            "                  argument. Or the DEPRECATED placeholder: the empty string \"\", which may be followed by the type.\n"
+            "1. \"type\"|(dummy) (string, optional) \"p2pkh\", \"pq\", \"pqslh\" or \"pqbonsai\": the address type (see 2.), and then\n"
+            "                  no second argument. Or the DEPRECATED placeholder: the empty string \"\", which may be followed by the type.\n"
             "                  Any other string is refused (\"Accounts are unsupported\"); the type names are lower case.\n"
-            "2. \"type\"        (string, optional, default \"p2pkh\") \"p2pkh\", or \"pq\": a post-quantum address\n"
+            "2. \"type\"        (string, optional, default \"p2pkh\") \"p2pkh\", \"pq\", \"pqslh\" or \"pqbonsai\". \"pq\": a post-quantum address\n"
             "                  (sqf…/sqs… mainnet, tqf…/tqs… testnet, rqf…/rqs… regtest: f = FN-DSA-512, s = SLH-DSA; 53 characters) from the wallet's seed, FN-DSA-512 once\n"
             "                  Falcon is active at the next block, SLH-DSA-SHA2-128s before (the YED holder policy, as\n"
             "                  yed_getnewaddress \"pq\"); \"pqslh\": always SLH-DSA-SHA2-128s (larger spends, hash-based only).\n"
@@ -265,6 +265,7 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
             + HelpExampleCli("getnewaddress", "")
             + HelpExampleCli("getnewaddress", "pq")
             + HelpExampleCli("getnewaddress", "\"\" \"pq\"")
+            + HelpExampleCli("getnewaddress", "pqbonsai")
             + HelpExampleRpc("getnewaddress", "\"pq\"")
         );
 
@@ -283,7 +284,7 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
         // A first string that is neither "" nor a type name, a type name in another case ("PQ") too.
         const UniValue& dummy_value = params[0];
         if (!dummy_value.isNull() && dummy_value.get_str() != "")
-            throw JSONRPCError(RPC_WALLET_ACCOUNTS_UNSUPPORTED, "Accounts are unsupported; the first argument is the address type, \"p2pkh\", \"pq\" or \"pqslh\" (lower case), or \"\" followed by the type");
+            throw JSONRPCError(RPC_WALLET_ACCOUNTS_UNSUPPORTED, "Accounts are unsupported; the first argument is the address type, \"p2pkh\", \"pq\", \"pqslh\" or \"pqbonsai\" (lower case), or \"\" followed by the type");
         if (params.size() > 1 && !params[1].isNull())
             type = params[1].get_str();
     }

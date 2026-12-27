@@ -135,6 +135,7 @@ BITCOIN_TESTS =\
   test/pq_multisig_container_tests.cpp \
   test/pq_multisig_policy_tests.cpp \
   test/pq_multisig_tests.cpp \
+  test/pq_tx_fuzz_tests.cpp \
   test/pq_shared_policy_tests.cpp \
   test/pq_shared_sign_tests.cpp \
   test/pq_shared_tests.cpp \
