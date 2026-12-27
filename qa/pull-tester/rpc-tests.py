@@ -401,6 +401,8 @@ EXTENDED_SCRIPTS = [
     'yugen_wallet_encrypted.py',
     'yugen_wallet_rescan.py',
     'yugen_wallet.py',
+    'pq_bonsai_yugen.py',             # Bonsai coins and Yugen (BZ-6 steps 3, 3b): two leaf proofs, as yugen_wallet.py
+    'pq_mempool_admit.py',            # admission time of the largest standard post-quantum transactions (TR-10), a measurement
     'spend_matrix.py',
     # Needs a release build of contrib/yellowback/attest (Rust); SKIPs without one.
     'yellowback_attest_agent.py',

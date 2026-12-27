@@ -23,6 +23,7 @@ bench_bench_bitcoin_SOURCES = \
   bench/perf.cpp \
   bench/perf.h \
   bench/pq_bonsai.cpp \
+  bench/pq_compare.cpp \
   bench/pq_forms.cpp \
   bench/pq_shared.cpp \
   bench/prevector_destructor.cpp
