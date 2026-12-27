@@ -659,6 +659,80 @@ Bonsai coins and Yugen (BZ-6 steps 3 and 3b, `qa/rpc-tests/pq_bonsai_yugen.py`, 
 | Leaf deposit of a matured coinbase coin of scheme 1 or 2 from the wallet | refused by the wallet, "Insufficient funds: have 0.00": its Yugen deposit counts no coinbase coin; the coin stays unspent |
 
 
+### Measurements of the beta7 forms
+
+One machine, 2026-12-26: Apple M5 (10 cores), macOS 26.0, Apple clang 17.0.0 (clang-1700.6.4.2), Rust 1.96.0. Both
+ycash6 builds are `./configure --enable-online-rust` with the depends of this tree (`-O3 -fwrapv -fno-strict-aliasing`,
+the release build's flags): 6.25.0-beta6 (`v6.25.0-beta6`, 0378051b2) and this branch. kogany is `b7/switch-on`
+(2263f62cb), `cargo bench` (the release profile). One thread, the minimum of each benchmark, in one sequence:
+beta6, kogany, beta7, with load average 3 to 5 from other jobs. `contrib/devtools/pq-bench-compare.sh` repeats the
+beta6 and beta7 runs.
+
+Sizes and fees are asserted by `PQFormSizes` and `PQCmpSize`: shared-signatures.md §1 (10 SLH-DSA coins 79,883 bytes,
+8,423 shared), falcon-multisig.md §3.4, and Bonsai (a leader input 7,945 bytes, a member 41, ten coins 8,314 bytes of
+inputs).
+
+beta6 against beta7, the same benchmark (`src/bench/pq_compare.cpp`, built into both):
+
+| Benchmark | beta6 | beta7 |
+|---|---:|---:|
+| Falcon, 1 / 10 / 50 coins, each signed | 20.8 µs / 200 µs / 1.01 ms | 20.8 µs / 201 µs / 1.01 ms |
+| SLH-DSA, 1 / 10 / 50 coins, each signed | 226 µs / 2.31 ms / 11.64 ms | 231 µs / 2.37 ms / 11.62 ms |
+| Sign: Falcon / SLH-DSA | 1.94 ms / 231 ms | 1.95 ms / 233 ms |
+| Block: 48,755 bare Falcon inputs | 1.02 s | 1.02 s |
+| Block: 48,755 bare SLH-DSA inputs | 11.73 s | 11.69 s |
+
+The new forms, beta7 (`src/bench/pq_forms.cpp`, `pq_shared.cpp`, `pq_bonsai.cpp`):
+
+| Operation | Time |
+|---|---:|
+| Sign: Bonsai | 40.4 ms |
+| Bonsai, 1 / 10 / 50 coins, each signed | 51.6 µs / 507 µs / 2.53 ms |
+| Bonsai, 10 / 50 coins, shared | 53.3 µs / 59.5 µs |
+| Falcon, 10 / 50 coins, shared | 22.5 µs / 28.6 µs |
+| SLH-DSA, 10 / 50 coins, shared | 239 µs / 239 µs |
+| Falcon multisig 2-of-3 / 3-of-5 / 5-of-16, one input | 40.4 µs / 59.8 µs / 98.5 µs |
+
+Blocks of about 2 MB (`PQBlock*`), every input checked on one thread:
+
+| Block | Transactions | Bytes | Inputs | Verifications | Time |
+|---|---:|---:|---:|---:|---:|
+| beta6 SLH-DSA, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 11.74 s |
+| beta6 Falcon, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.49 s (see below) |
+| Bonsai, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.14 s |
+| Falcon multisig 6-of-6 | 205 | 1,994,240 | 205 | 1,230 | 27.3 ms |
+| Falcon shared, groups of 2 | 1,163 | 1,977,100 | 2,326 | 1,163 | 27.4 ms |
+
+A bare input is 41 bytes with an empty scriptSig; the spent output holds the key and a signature over another message,
+`OP_CHECKPQSIG` returns false and `OP_DROP OP_1` makes the input valid, so each input costs one full verification.
+That is the most verifications a block of the scheme can hold. The beta6 Falcon block measured 1.49 s here and 1.02 s as `PQCmpBlockFalcon` in the table above: the same
+workload with another key, in the same run, two iterations each; the spread is load, not code. The multisig and shared blocks are valid spends. The
+worst block of a new form (Bonsai, 1.14 s) is checked faster than the worst block beta6 already accepts (SLH-DSA,
+11.74 s).
+
+One input, ycash6 against kogany, the same run (kogany `crates/zakura-script/benches/pq_forms.rs`, on the spends
+`PQ_BENCH_EXPORT` writes; ycash6 `PQOrdinary*1` and `PQMultisig2of3`). Both build the precomputed data and check the
+input:
+
+| Input | ycash6 | kogany | kogany / ycash6 |
+|---|---:|---:|---:|
+| SLH-DSA | 235.3 µs | 229.8 µs | 0.98 |
+| Falcon | 20.7 µs | 21.1 µs | 1.02 |
+| Bonsai | 51.6 µs | 53.6 µs | 1.04 |
+| Falcon multisig 2-of-3 | 40.4 µs | 40.5 µs | 1.00 |
+
+Mempool admission of the largest standard transactions (`qa/rpc-tests/pq_mempool_admit.py --samples=5`): the most inputs
+below 100,000 bytes and within 4,000 sigops, sent by `sendrawtransaction` to a node with `-acceptnonstdtxn=0`, timed
+around the call, the median of five:
+
+| Transaction | Inputs | Bytes | Admission |
+|---|---:|---:|---:|
+| P2PKH, one input (the call itself) | 1 | 210 | 0.2 ms |
+| SLH-DSA | 12 | 95,845 | 5.2 ms |
+| Falcon | 61 | 98,893 | 3.7 ms |
+| Bonsai | 12 | 95,413 | 2.9 ms |
+| Falcon, one shared group | 2,300 | 95,954 | 4.1 ms |
+
 ## Regtest
 
     -pqcoinbaseheight=<h>        step 1 (default: PQREADY's height)
