@@ -128,8 +128,9 @@ bool SignPQSharedGroups(const CKeyStore& keystore, CMutableTransaction& mtx, con
             return false;
         }
         std::vector<unsigned char> sig;
-        if (!g.key.Sign(digest, sig)) {
-            error = "failed to make a shared post-quantum signature";
+        std::string signError;
+        if (!g.key.Sign(digest, sig, signError)) {
+            error = signError.empty() ? "failed to make a shared post-quantum signature" : signError;
             return false;
         }
         sig.push_back(SIGHASH_PQ_SHARED);
