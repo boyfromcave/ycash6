@@ -88,7 +88,8 @@ identical qa/rpc-tests/wallet_balance_by_type.py
 shim qa/rpc-tests/wallet_pq_fee_cap.py c68a4b5a12c9c2da6f6af8ba1c459781fa112dc624f5fd9b81d4f3357d2ffdaf 19becdc569d5e631e67514f618dc2f1005c1f4ba52daf5c361aac9797382538a
 identical qa/rpc-tests/wallet_pq_sendmany_lock.py
 identical qa/rpc-tests/wallet_yed_ecc_token.py
-identical qa/rpc-tests/wallet_getnewaddress_type.py
+# ycash6 only: the getnewaddress type error and help name pqbonsai (beta7 Bonsai)
+shim qa/rpc-tests/wallet_getnewaddress_type.py 86638ff6dd4b6e72d9fc3d59feb2cde805a592528d1e4ff59929d0f843fcee55 99443dfa9394bb18871cf6d6d6454354687687d7a47411ca155cf34ffa0db862
 # ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
 shim qa/rpc-tests/vault_lock_from.py 83e457d1524c39fadf7a50dfbeaa350b9dc1b51d7e5870dc02294d8725c53ca2 ddbcff9c5aac60ec82ba4a8bacbb559b0eadd486f7cf47d4b3db68cbc53468a2
 identical qa/rpc-tests/wallet_yed_held_guard.py
