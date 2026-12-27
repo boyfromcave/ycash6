@@ -386,6 +386,7 @@ EXTENDED_SCRIPTS = [
     'sapling_no_deposit.py',       # Sapling no-deposit from its own height: boundary, wallet refusals, reorg (Yugen helper)
     'sapling_no_deposit_heights.py',  # its start-up order and the changed-height guard (Yugen helper)
     'sapling_no_deposit_p2p.py',   # a deposit refused at W scores no peer: twelve relayed, peer kept (Yugen helper)
+    'pq_payment_matrix.py',        # beta7 TR-15: every address type to every other, before and from W (Yugen helper)
     'yugen_template_trial.py',
     'yugen_free_movement.py',
     'yugen_bundle_once.py',
