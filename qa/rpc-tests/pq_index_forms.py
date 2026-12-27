@@ -12,8 +12,8 @@ the node must end with the same rows and pools as a node that reindexed:
 - a restart with nothing to do walks no coins;
 - a build without the form writing in between (more such coins) is made good at the next start too;
 - a multisig output in a new block is indexed at once.
-Bonsai (`... OP_3 OP_CHECKPQSIG`) is not built in this binary: its outputs stay transparent_ecc without a row, the same on
-both nodes. Its index key, Hash160(3 || keyHash) as Falcon's and SLH-DSA's, is tested in test_pq_hooks
+Bonsai (`... OP_3 OP_CHECKPQSIG`) is built in this binary, so -pqmultisigforms=0 alone does not hide it: its coin is a
+known form at every start. Its index key, Hash160(3 || keyHash) as Falcon's and SLH-DSA's, is tested in test_pq_hooks
 (pq_hooks_forms_tests/address_index_type, both switches forced on).
 """
 
@@ -161,7 +161,9 @@ class PQIndexFormsTest(BitcoinTestFramework):
         self.nodes[1] = start_node(1, self.options.tmpdir, self.node_args(1))   # connects the new block with the form
         self.reconnect()
         got = self.assert_same('after a build without the form')
-        assert_equal(self.walks(0)[0], 2)
+        # Three walks that find coins: the start without the form changes the forms mask (Bonsai only) and finds the
+        # Bonsai coin; the next start with the form finds the new multisig coin.
+        assert_equal(self.walks(0)[0], 3)
         assert_equal(got[self.addresses[1]][0]['balance'], 3 * COIN // 10 + COIN // 5)
 
         print('A new block with the form: indexed at once, on both nodes')
