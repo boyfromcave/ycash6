@@ -10,11 +10,13 @@
 //   PQOrdinaryBonsai*,   the inputs of 1, 10 and 50 Bonsai coins, one by one and as a group
 //   PQSharedBonsai*
 //   PQMultisig*          one input of 2-of-3, 3-of-5 and 5-of-16
-//   PQBlock*             the script checks of a whole 2 MB block of one form, one thread. Beta6 forms: inputs of 41
-//                        bytes that each make one failing Falcon or SLH-DSA verification (key and signature in the
-//                        spent output, OP_CHECKPQSIG OP_DROP OP_1). New forms: the same with Bonsai; 6-of-6 multisig
+//   PQBlock*             the script checks of a whole 2 MB block of one form, one thread. Beta6 forms: valid inputs
+//                        of 41 bytes that each cost one full Falcon or SLH-DSA verification returning false (key and
+//                        signature over another message in the spent output, OP_CHECKPQSIG OP_DROP OP_1). New forms: the same with Bonsai; 6-of-6 multisig
 //                        inputs (the most verifications per byte with the keys in the scriptSig); Falcon groups of two.
 // Each run asserts every verdict, so a broken check stops the run instead of timing a failure.
+// PQ_BENCH_EXPORT=<dir>: PQFormSizes also writes one signed spend of one coin of each scheme and one 2-of-3 multisig
+// spend to <dir>/<form>.txt ("<value> <spent script hex> <transaction hex>"), the inputs of kogany's bench pq_forms.
 
 #include "bench.h"
 
@@ -30,6 +32,7 @@
 #include "script/pqshared.h"
 #include "script/standard.h"
 #include "streams.h"
+#include "util/strencodings.h"
 #include "uint256.h"
 #include "version.h"
 #include "zip317.h"
@@ -37,7 +40,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -180,7 +185,7 @@ void Check(benchmark::State& state, const Block& b, const char* report = nullptr
     }
 }
 
-/** One transaction of 2 MB whose inputs of 41 bytes each make one failing verification of the scheme. */
+/** One transaction of 2 MB of valid 41-byte inputs, each one full verification of the scheme that returns false. */
 Block BareBlock(uint8_t scheme)
 {
     const Key k = MakeKey(scheme, 0x61);
@@ -295,10 +300,41 @@ void SignOne(benchmark::State& state, uint8_t scheme)
     }
 }
 
+void Export(const char* dir, const char* name, const CTransaction& tx, const CTxOut& coin)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << tx;
+    std::ofstream f(std::string(dir) + "/" + name + ".txt");
+    f << coin.nValue << " " << HexStr(coin.scriptPubKey.begin(), coin.scriptPubKey.end()) << " " << HexStr(ss.begin(), ss.end()) << "\n";
+    assert(f.good());
+}
+
+/** One coin of each scheme and one 2-of-3 multisig coin, each spent by a one-input transaction. */
+void ExportSpends(const char* dir)
+{
+    const std::pair<const char*, uint8_t> forms[] = {{"slhdsa", pq::SCHEME_SLH_DSA_SHA2_128S}, {"falcon", pq::SCHEME_FN_DSA_512}, {"bonsai", pq::SCHEME_BONSAI}};
+    for (const auto& form : forms) {
+        const Block b = GroupBlock(form.second, 1, false, 0);
+        Export(dir, form.first, b.txs[0], b.coins[0][0]);
+    }
+    const Multisig ms = MakeMultisig(2, 3);
+    CMutableTransaction m = Tx();
+    m.vin.push_back(CTxIn(COutPoint(uint256S("77"), 0)));
+    m.vout.push_back(CTxOut(1000, CScript() << OP_TRUE));
+    const CTxOut coin(100000, ms.spk);
+    const CTransaction u(m);
+    const uint256 msg = SignatureHash(ms.spk, u, 0, SIGHASH_ALL, coin.nValue, BRANCH, PrecomputedTransactionData(u, {coin}));
+    std::vector<valtype> sigs;
+    for (size_t j = 0; j < 2; j++) { sigs.push_back(Sign(ms.keys[j], msg)); sigs.back().push_back(SIGHASH_ALL); }
+    m.vin[0].scriptSig = MultisigScriptSig(ms, 2, sigs);
+    Export(dir, "multisig2of3", CTransaction(m), coin);
+}
+
 } // namespace
 
 static void PQFormSizes(benchmark::State& state)
 {
+    if (const char* dir = getenv("PQ_BENCH_EXPORT")) ExportSpends(dir);
     while (state.KeepRunning()) {
         // shared-signatures.md §1: bytes and ZIP-317 fees, today and shared.
         struct Row { size_t n; size_t slh, slhFee, slhShared, slhSharedFee, falcon, falconFee, falconShared, falconSharedFee; };
@@ -315,6 +351,13 @@ static void PQFormSizes(benchmark::State& state)
             assert(Size(f) == r.falcon && Zip317Fee(f) == (CAmount)r.falconFee);
             assert(Size(fs) == r.falconShared && Zip317Fee(fs) == (CAmount)r.falconSharedFee);
         }
+        // Bonsai (00-integration X-1, bonsai.md): the leader's input 7,945 bytes, a member's 41; ten coins 8,314 bytes of
+        // inputs.
+        const CMutableTransaction b1 = SizeTx(pq::SCHEME_BONSAI, 1, true), b10 = SizeTx(pq::SCHEME_BONSAI, 10, true);
+        const size_t leader = GetSerializeSize(b1.vin[0], SER_NETWORK, PROTOCOL_VERSION);
+        const size_t member = GetSerializeSize(b10.vin[1], SER_NETWORK, PROTOCOL_VERSION);
+        assert(b1.vin[0].scriptSig.size() == 7902 && leader == 7945 && member == 41);
+        assert(leader + 9 * member == 8314 && Size(b10) == Size(b1) + 9 * 41);
         // falcon-multisig.md §3.4: the input, a transaction of one input and two post-quantum outputs, its fee at
         // 5,000 zat/kB.
         struct MRow { size_t k, n, input, tx; CAmount fee; };

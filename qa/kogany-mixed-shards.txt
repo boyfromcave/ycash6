@@ -348,6 +348,7 @@ excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes B
 excluded pq_bonsai_cross_line          no-bonsai: written (BZ-6); its kogany leg is OtherLines, used when koganyd reports pqfeatures.bonsai (BZ-5)
 excluded pq_bonsai_uses                no-bonsai: written (BZ-6); koganyd has no scheme 0x03 until BZ-5
 excluded pq_bonsai_yugen               no-bonsai: written (BZ-6); koganyd has no scheme 0x03 until BZ-5, and the leaf proofs need the ycashd wallet
+excluded pq_mempool_admit              measurement: TR-10's admission times on one ycashd; not a verdict to compare
 excluded pq_bonsai_update              no-bonsai: written (BZ-6); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with Bonsai (BZ-5)
 excluded pq_index_forms                not-written: an empty script; the package that writes it settles its group
 excluded pq_beta7_mixed                no-bonsai: written (TR-6); its kogany leg needs koganyd with all three features (SS-10, MS-9, BZ-5)
