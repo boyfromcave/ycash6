@@ -174,9 +174,9 @@ BOOST_AUTO_TEST_CASE(seeds)
         const char* names[2] = {"PQTransaction", "PQMultisig"};
         for (int k = 0; k < 2; k++) {
             std::ofstream f(std::string(dir) + "/" + names[k] + ".tsv", std::ios::binary);
-            f << "# kogany vault fuzz verdicts, recorded from ycash6 by src/test/pq_tx_fuzz_tests.cpp (PQ_TX_VERDICTS_WRITE).\n"
+            f << "# kogany vault fuzz verdicts, recorded from ycashd by src/test/pq_tx_fuzz_tests.cpp (PQ_TX_VERDICTS_WRITE).\n"
               << "# Inputs: the " << names[k] << " seeds of src/test/gen_pq_tx_corpus.py. Verdict format: PQTransaction (src/test/pq_tx_fuzz_harness.h Verdict).\n"
-              << "# Never edit; re-record on a ycash6 pin bump.\n"
+              << "# Never edit; re-record on a ycashd pin bump.\n"
               << "# name\tsha256\thex\tverdict\n";
             for (const auto& r : rows[k]) f << r.second << "\n";
         }
