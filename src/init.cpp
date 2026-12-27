@@ -2905,6 +2905,9 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
     valuepools::Open(GetDataDir() / "blocks" / "valuepools", fReindex || fReindexChainState);
     {
         LOCK(cs_main);
+        // Coins of the new post-quantum forms made by a release without them (beta7 IN-12): before the fill.
+        FlushStateToDisk();
+        valuepools::CatchUpForms(chainparams, [](const auto& visit) { return pcoinsdbview->ForEachCoins(visit); }, ShutdownRequested);
         std::string valuePoolsErr;
         if (!valuepools::Fill(chainparams, ShutdownRequested, valuePoolsErr)) {
             return InitError(valuePoolsErr);

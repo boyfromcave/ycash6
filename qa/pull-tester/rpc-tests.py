@@ -97,6 +97,8 @@ BASE_SCRIPTS= [
     # activation block is erased whole and judged again; a never-connected one is kept. Byte-identical
     # on both lines (qa/yellowback-cross-line.manifest).
     'vault_activation_restart.py',
+    # An in-place upgrade from ycashd 4.5.0 (-reindex, wallet kept, one-way); SKIPs without YCASHD_LEGACY.
+    'legacy_upgrade.py',
     # -stopatheight (testnet plan §4.3): a clean stop at exactly the height, mined and synced.
     # Byte-identical on both lines (qa/yellowback-cross-line.manifest).
     'stopatheight.py',
@@ -162,6 +164,7 @@ BASE_SCRIPTS= [
     'pq_bonsai_rule.py',
     'pq_bonsai_history.py',
     'wallet_pq_bonsai.py',
+    'wallet_pq_bonsai_limit.py',
     'wallet_pq_records.py',
     'pq_bonsai_cross_line.py',
     'pq_bonsai_uses.py',

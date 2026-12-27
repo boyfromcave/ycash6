@@ -171,10 +171,9 @@ class ValuePoolsByTypeTest(VaultTestBase):
         self.check_entry(tp['vault_by_module'][0], t.t['yed'], d('yed'), ['module', 'tag'])
 
     def pool_ids(self):
-        """transparentPools.pools ids. Beta7 MS-3: pq_multisig last, on a node with the Falcon multisig forms
-        (pqfeatures.multisig); none on ycash-dd."""
-        multisig = 'multisig' in self.node.getblockchaininfo().get('pqfeatures', {})
-        return POOL_IDS + (['pq_multisig'] if multisig else [])
+        """transparentPools.pools ids. Beta7 MS-3: pq_multisig last on ycash6 (version 6), which has the Falcon
+        multisig forms; none on ycash-dd (version 4)."""
+        return POOL_IDS + (['pq_multisig'] if self.line() == 6 else [])
 
     def line(self):
         """4 on ycash-dd (v4.5.0), 6 on ycash6 (6.x)."""

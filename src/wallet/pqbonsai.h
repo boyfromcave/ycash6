@@ -15,8 +15,8 @@
 // nothing while the node has no Bonsai (PQBonsaiWalletBuilt() false): a feature that is not built writes nothing and
 // reads nothing.
 //
-// A Bonsai key never takes part in a shared signature (CPQKey::SignShared, PQKeyMaySignShared): each of its inputs
-// carries a signature of its own, so each signature is one count and one scriptSig on the chain.
+// A Bonsai key takes part in shared signatures (CPQKey::SignShared, PQKeyMaySignShared): a group of its inputs carries
+// one signature, so one count for the whole group.
 
 #ifndef YCASH_WALLET_PQBONSAI_H
 #define YCASH_WALLET_PQBONSAI_H

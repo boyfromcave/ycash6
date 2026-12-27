@@ -498,6 +498,14 @@ What a client reads is `getblockchaininfo.pqfeatures` (doc/yellowback-rpc.md). T
 One signature for all coins of one address in a transaction: the first input of the group (the leader) carries it, the others (the
 members) have an empty scriptSig. The consensus rule is in `src/script/pqshared.cpp` and is in this build (`PQSharedBuilt()` is true).
 
+**Several groups in one transaction.** A group is the coins of one address, so a transaction that spends two or more
+addresses' coins has a group per address (`SignPQSharedGroups`, `src/script/pqsharedsign.cpp`). Each group is signed once: a
+Bonsai key uses one signature of its count per group, however many coins the group holds, and an address with one coin in the
+transaction is signed alone, also one. Two groups of two Bonsai keys use one each; the counts are per key. Groups are signed in
+address order and every count is stored before its signature exists: if a later key is at its limit the call fails with
+`pqbonsai-signature-limit` and leaves the transaction unsigned, and a count already used by an earlier group is not given back.
+Policy signature operations count the same way, 20 for each group's leader.
+
 #### Shared signatures: relay policy
 
 `src/policy/pqsharedpolicy.cpp`. Policy only: none of it is part of a block's verdict.

@@ -31,6 +31,7 @@ import os
 import shutil
 import struct
 import subprocess
+import tempfile
 from decimal import Decimal
 
 from test_framework.authproxy import JSONRPCException
@@ -43,7 +44,6 @@ from test_framework.util import (
     initialize_datadir,
     nuparams,
     start_node,
-    start_nodes,
     stop_node,
 )
 from test_framework.pq_address import FN_DSA, decode_pq_address
@@ -159,8 +159,14 @@ class WalletPQRecordsTest(BitcoinTestFramework):
             a += ['-pqmultisigforms=0']   # the forms are on by default since MS-3: this node keeps them off
         return a
 
+    def start(self, i):
+        """Node i of the network. Node 0's -atomicswaps load warning (no -txindex) goes to its own stderr file,
+        not the test's stderr, which the runner judges."""
+        err = open(os.path.join(self.options.tmpdir, 'node%d-stderr.log' % i), 'a') if i == 0 else None
+        return start_node(i, self.options.tmpdir, self.node_args(i), stderr=err)
+
     def setup_network(self, split=False):
-        self.nodes = start_nodes(self.num_nodes, self.options.tmpdir, extra_args=[self.node_args(i) for i in range(self.num_nodes)])
+        self.nodes = [self.start(i) for i in range(self.num_nodes)]
         connect_nodes_bi(self.nodes, 0, 1)
         self.is_network_split = False
         self.sync_all()
@@ -299,19 +305,33 @@ class WalletPQRecordsTest(BitcoinTestFramework):
             del bitcoind_processes[6]
             recs6 = dict(dump_records(self.options.tmpdir, 6)[1])
             assert (ser_str(b'pqkey2') + key_id) in recs6 and record_types(list(recs6.items())).get('cpqkey2') is None
-            n6 = start_node(6, self.options.tmpdir, self.node_args(6))
-            log = open(os.path.join(self.options.tmpdir, 'node6', 'regtest', 'debug.log'), encoding='utf-8', errors='replace').read()
-            assert 'post-quantum keys in plain text' in log, 'no warning at load'   # the count includes beta7's look-ahead keys
-            n6.walletpassphrase('pass6', 60)
-            stop_node(n6, 6)
+            # beta7's load warnings go to the node's stderr: kept out of the test's own stderr, which the runner judges
+            with tempfile.SpooledTemporaryFile(max_size=2**16) as err6:
+                n6 = start_node(6, self.options.tmpdir, self.node_args(6), stderr=err6)
+                log = open(os.path.join(self.options.tmpdir, 'node6', 'regtest', 'debug.log'), encoding='utf-8', errors='replace').read()
+                assert 'post-quantum keys in plain text' in log, 'no warning at load'   # the count includes beta7's look-ahead keys
+                n6.walletpassphrase('pass6', 60)
+                stop_node(n6, 6)
+                err6.seek(0)
+                assert 'post-quantum keys in plain text' in err6.read().decode('utf-8', 'replace'), 'no warning on stderr'
             recs6 = dict(dump_records(self.options.tmpdir, 6)[1])
             assert record_types(list(recs6.items())).get('pqkey2') is None and (ser_str(b'cpqkey2') + key_id) in recs6
-            n6 = start_node(6, self.options.tmpdir, self.node_args(6))
-            assert_equal(n6.validateaddress(cos)['ismine'], True)
-            stop_node(n6, 6)
+            with tempfile.SpooledTemporaryFile(max_size=2**16) as err6:
+                n6 = start_node(6, self.options.tmpdir, self.node_args(6), stderr=err6)
+                assert_equal(n6.validateaddress(cos)['ismine'], True)
+                stop_node(n6, 6)
+                err6.seek(0)
+                assert_equal(err6.read(), b'')   # the record is encrypted now: no warning, nothing else
 
         # the test framework stops self.nodes at the end
-        self.nodes = [start_node(i, self.options.tmpdir, self.node_args(i)) for i in range(2)]
+        self.nodes = [self.start(i) for i in range(2)]
+        # node 0's stderr holds only its -atomicswaps warning, once per start
+        warn = ("Warning: -atomicswaps is enabled without -txindex. Local swaps (where this wallet is the initiator or"
+                " participant) work fully, but resolving the status of a historical third-party claim/refund may report"
+                " 'unknown'. Enable -txindex if you need to audit swaps this wallet is not a party to.")
+        with open(os.path.join(self.options.tmpdir, 'node0-stderr.log'), encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+        assert lines and all(l == warn for l in lines), lines
 
 
 if __name__ == '__main__':
