@@ -466,7 +466,8 @@ BOOST_AUTO_TEST_CASE(pqchannel_cross_implementation_vectors)
         txnouttype type;
         std::vector<valtype> sol;
         Solver(spk, type, sol);
-        const std::string want = rows[i]["type"].get_str();
+        // The model predates Bonsai: with BZ-3, Solver names the OP_3 template TX_PQPKH (BZ-D9a).
+        const std::string want = name == "pqpkh scheme 53" ? "pqpubkeyhash" : rows[i]["type"].get_str();
         const std::string got = type == TX_PQCHANNEL ? "pqchannel" : type == TX_PQPKH ? "pqpubkeyhash" : "other";
         BOOST_CHECK_MESSAGE(got == want, name + ": " + got + " != " + want);
         const std::optional<CTxDestination> h = yellowback::HolderKey(spk);

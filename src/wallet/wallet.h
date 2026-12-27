@@ -1716,6 +1716,10 @@ public:
     std::map<uint8_t, uint32_t> mapPQNextIndex;
     //! 6.20.0 (review B I-2): per scheme, the next PQ key index to issue (walletdb "pqissued").
     std::map<uint8_t, uint32_t> mapPQIssued;
+    //! beta7 (00-integration.md §2.6): the multisig policies of the wallet ("pqmultisig", by policy hash) and the
+    //! signature counters of its keys ("pqsigcount"). The pqkey2 keys themselves are in the key store (AddPQKey2).
+    std::map<uint256, CPQMultisigRecord> mapPQMultisig;
+    std::map<CPQKeyID, CPQSigCountRecord> mapPQSigCount;
 
     typedef std::map<unsigned int, CMasterKey> MasterKeyMap;
     MasterKeyMap mapMasterKeys;
@@ -2193,6 +2197,30 @@ public:
     //! LoadWallet: add without writing.
     bool LoadPQKey(const CPQKey& key, int64_t nCreateTime);
     bool LoadCryptedPQKey(const CPQKeyID& id, const CCryptedPQKey& crypted, int64_t nCreateTime);
+
+    /**
+     * beta7 (00-integration.md §2.6, IN-8): a Bonsai key (role 0) or a multisig co-signer key (role 1), stored as
+     * "pqkey2" or, in an encrypted wallet, "cpqkey2" (false while locked). Such a key is the wallet's (HavePQKey,
+     * GetPQKey) but never an ordinary key: GetPQKeys(), NotePQIndex, SeedPQIssued, PQIssued, the look-ahead and
+     * MarkPQKeyUsed leave it out, so it never moves the receive counter, here or in 6.25.0-beta6 after a downgrade.
+     * False for a seed that does not make the key of `id` and `meta`, or a key IsKnownPQKey2 refuses.
+     */
+    bool AddPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, int64_t nCreateTime);
+    //! The store's encryption path (EncryptWallet, AddPQKey2, EncryptPlainPQKey2s): writes "cpqkey2", erases "pqkey2".
+    bool AddCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed);
+    //! LoadWallet: add without writing. False for a record whose seed or public key does not make its id.
+    bool LoadPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const CPQKey::Secret& seed, int64_t nCreateTime);
+    bool LoadCryptedPQKey2(const CPQKeyID& id, const CPQKey2Meta& meta, const std::vector<unsigned char>& cryptedSeed, int64_t nCreateTime);
+    //! One past the highest index of the co-signer keys held: where the co-signer derivation continues
+    //! (label "Ycash PQ multisig key", its own counter from 0; falcon-multisig.md §4.1).
+    uint32_t PQCosignerNext() const;
+    //! Save a multisig policy (k || n || keyHashes): false for a policy ParsePQMultisigPolicy refuses or a failed write.
+    bool AddPQMultisigPolicy(const CPQMultisigRecord& rec);
+    //! LoadWallet: false for a record whose policy does not parse or does not hash to its key.
+    bool LoadPQMultisigPolicy(const uint256& policyHash, const CPQMultisigRecord& rec);
+    //! Write a key's signature counter and flush it to disk before returning (bonsai.md §4.3: count before signing).
+    bool SetPQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec);
+    void LoadPQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec);
 
     //! Erases a destination data tuple in the store and on disk
     bool EraseDestData(const CTxDestination &dest, const std::string &key);

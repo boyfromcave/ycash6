@@ -488,7 +488,7 @@ BOOST_AUTO_TEST_CASE(pqpkh_dust_uses_the_real_spend_size)
     RegtestVault rv;
     BOOST_CHECK_EQUAL(PQSpendInputSize(pq::SCHEME_SLH_DSA_SHA2_128S), 40U + 3U + 7938U);
     BOOST_CHECK_EQUAL(PQSpendInputSize(pq::SCHEME_FN_DSA_512), 40U + 3U + 1577U);
-    BOOST_CHECK_EQUAL(PQSpendInputSize(3), 0U);
+    BOOST_CHECK_EQUAL(PQSpendInputSize(3), 40U + 3U + 7902U);   // Bonsai, switched on (BZ-3)
     // the size agrees with a real chunked scriptSig's serialization in a CTxIn
     for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
         CTxIn in(COutPoint(uint256S("0x01"), 0), PQArgs(scheme));

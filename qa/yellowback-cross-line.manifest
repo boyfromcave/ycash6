@@ -43,8 +43,10 @@ identical qa/rpc-tests/test_framework/yellowback_attest.py
 identical qa/rpc-tests/test_framework/test_yellowback_attest.py
 identical qa/rpc-tests/test_framework/test_yellowback_math_spec.py
 identical qa/rpc-tests/test_framework/test_yellowback_model.py
-identical src/pqkey.h
-identical src/pqkey.cpp
+# ycash6 only: Bonsai wallet keys (beta7 BZ-4)
+shim src/pqkey.h f0899f67cf5476c8d80df097494373ad518cefbbf6d7f1db538372bd17dd021e 5d1bc3f8be8cc2faf9c065adff30a599488dac13657d53d80b7f91c70b3e12fc
+# ycash6 only: Bonsai wallet keys (beta7 BZ-4)
+shim src/pqkey.cpp 6679bd198f54ed9e7ccfabdbe7dcee4a9cc4dbb2bf2c4fc21d2aa377435c7216 a0e1e51f0da05207ef00923659b18fbeabc6204b9639400c491c91d35b1321b4
 identical src/script/pqshared.h
 identical doc/yellowback-spec.md
 identical src/test/vault_fuzz_harness.h
@@ -69,7 +71,8 @@ identical qa/rpc-tests/ycash_ydf_default.py
 identical qa/rpc-tests/ycash_ydf_mandate_end.py
 identical src/test/testnet_params_tests.cpp
 identical qa/rpc-tests/getcoinbasetemplatefor.py
-identical qa/rpc-tests/wallet_pq_coinbase_spend.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/wallet_pq_coinbase_spend.py cd0d0b10220902d2b1f3d148e338c2edc3ac35ba3f5330d077ff3b93aaaf6512 95a5606bd0f68f536ea2c9dae16550244cafa82757265c71f0d56c9396097985
 identical src/test/coinbase_for_tests.cpp
 identical doc/yellowback-testnet-shadow-fork.md
 identical qa/rpc-tests/ycash_bootstrap.py
@@ -81,11 +84,13 @@ identical contrib/docker/ycashd/test_entrypoint.py
 # kept identical by this list, not by discipline (beta2 list item 71).
 identical qa/rpc-tests/wallet_address_matrix.py
 identical qa/rpc-tests/wallet_balance_by_type.py
-identical qa/rpc-tests/wallet_pq_fee_cap.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/wallet_pq_fee_cap.py c68a4b5a12c9c2da6f6af8ba1c459781fa112dc624f5fd9b81d4f3357d2ffdaf 19becdc569d5e631e67514f618dc2f1005c1f4ba52daf5c361aac9797382538a
 identical qa/rpc-tests/wallet_pq_sendmany_lock.py
 identical qa/rpc-tests/wallet_yed_ecc_token.py
 identical qa/rpc-tests/wallet_getnewaddress_type.py
-identical qa/rpc-tests/vault_lock_from.py
+# ycash6 only: shared signatures, one signature per coin no longer assumed (beta7 SS-4, SS-5)
+shim qa/rpc-tests/vault_lock_from.py 83e457d1524c39fadf7a50dfbeaa350b9dc1b51d7e5870dc02294d8725c53ca2 ddbcff9c5aac60ec82ba4a8bacbb559b0eadd486f7cf47d4b3db68cbc53468a2
 identical qa/rpc-tests/wallet_yed_held_guard.py
 identical qa/rpc-tests/wallet_yed_output_guard.py
 identical qa/rpc-tests/wallet_gettransaction_fee.py
@@ -96,7 +101,7 @@ tree contrib/yellowback/profiles
 tree src/crypto/pq
 tree src/vault
 tree src/yellowback
-shim src/crypto/pq/bonsai.cpp ecf42a7242bc53790049bdc6bfbcc10d0069309694a5bc23dadaca492288e37c 30db98c33114b85f894c4431f83f27eb8de309dfa5eee892a025d3ff1fcc2b6b
+shim src/crypto/pq/bonsai.cpp ecf42a7242bc53790049bdc6bfbcc10d0069309694a5bc23dadaca492288e37c 9a68d28201493eaa8abb383951980db5447b5514e3ca196315b0256935b31ce2
 shim src/vault/checker.cpp 42ae5411a640da8ee43aa0cb6a14d040fc685dc5890af297bf5809068c4c68a4 fedce11fa3604966ca1f5b2fad3f03c84389437b02b6f8f0be26e28c3f24e526
 shim src/vault/db.cpp a3914a2e5d661bce428fdf786f9e24dc861487440d1a422cde7d9e9998e6fc1d 8af2bc7f0aa3ab4951060a467790f3c3df97df89dae585bfb97266353be3d6da
 shim src/vault/node.cpp 5a1af38877ddd0836d161f22de76b65faaed5884144a3700abd845e8f3ba0e84 750875aa7efc8baaeb75d3cb832c6a56232b160363db637731ffa0bf17fbdde8
@@ -105,6 +110,6 @@ shim src/yellowback/index.cpp d9d7f8ff634c04d983f9922aaf87dbd269abf4661ea90ec456
 shim src/yellowback/index.h 94d808e6cb4f0ee396b49652b3bf793ca1f0b557eaba95af52401118064bead3 eeb9942d0cef6b9a46a5f48b068ae3dbc96bafd415c2936aec7cce4fd590fbdc
 shim src/yellowback/params.h bcc4054aac878b076a540f90aaeb47a6d8dfe72d9223b72213137778eb00a750 c7ac9d8548295e8dd1281f9372e6e5acbbac45f7feef6513a238760dc7ae6fd5
 shim src/yellowback/policy.cpp ba439b0ed080f21f7ad4fdf48c0ff226f501cdd031f4da95e24fae6497fb0298 fcfb34b8a4f6b0068139867ea5a08f63fb39d01322e16be45d3aff736255a989
-shim src/yellowback/txbuilder.cpp 0b63549aeed7a590b68f1b0b3259f4e657a779d91f405b72368f512033db3ccc 0a5510855abfe7056088dcfe9538eb743d4febeccf3c78ba9cbd052341eb9ff9
-shim src/yellowback/txbuilder.h 1c4c979cc33a0dd9b7404fd76a519d30e2e06491dcf08242c9dcf02dade5b9a5 174cd371a238aafa74853b67b248b5dc89273b7bc0c93e3dc1154dab4c217b5c
+shim src/yellowback/txbuilder.cpp 0b63549aeed7a590b68f1b0b3259f4e657a779d91f405b72368f512033db3ccc 999db9050856c9f34dd4b9ac41937e0a572172f2a526ba4fae0d5433f84e59bb
+shim src/yellowback/txbuilder.h 1c4c979cc33a0dd9b7404fd76a519d30e2e06491dcf08242c9dcf02dade5b9a5 4811816a7693ba35c7b6bb6e382c3d453d5ac746be438a8b69c2fa140e5aaf66
 shim src/yellowback/wallet.cpp 631efdcb914f80c99d09b0706e3cccfb2ccf1916cda3fa92c12d99350e2ae154 adfea0844beab45eb78e3b52128c83bd42b353ca16fac6f7543396cd3f999daa

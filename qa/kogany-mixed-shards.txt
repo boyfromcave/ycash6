@@ -344,6 +344,7 @@ excluded pq_multisig_update            not-written: an empty script; the package
 excluded pq_bonsai_rule                no-bonsai: koganyd has no scheme 0x03 and no -pqbonsaiheight until package BZ-5, which settles the group
 excluded pq_bonsai_history             no-bonsai: as pq_bonsai_rule; node 0 is the released beta6 ycashd or its recording, which BZ-5 replays
 excluded wallet_pq_bonsai              not-written: an empty script; the package that writes it settles its group
+excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes Bonsai and post-quantum key records into a ycashd wallet file (db_dump/db_load), which BZ-5 settles
 excluded pq_bonsai_cross_line          not-written: an empty script; the package that writes it settles its group
 excluded pq_bonsai_uses                not-written: an empty script; the package that writes it settles its group
 excluded pq_bonsai_update              not-written: an empty script; the package that writes it settles its group

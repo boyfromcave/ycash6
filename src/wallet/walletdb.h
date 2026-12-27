@@ -12,6 +12,7 @@
 #include "wallet/db.h"
 #include "key.h"
 #include "keystore.h"
+#include "wallet/crypter.h"
 #include "primitives/transaction.h"
 #include "zcash/Address.hpp"
 #include "zcash/address/zip32.h"
@@ -428,6 +429,95 @@ public:
     }
 };
 
+/**
+ * The value of a "pqkey2" (plain) or "cpqkey2" (encrypted) record, keyed by the CPQKeyID (beta7 00-integration.md
+ * §2.6): a post-quantum key that 6.25.0-beta6 must not read as a "pqkey" record, a Bonsai key (role 0) or the
+ * co-signer key of a multisig policy (role 1), with its mode (bonsai.md §4.3). The secret is the key's seed (48 bytes,
+ * 60 for Bonsai), plain or encrypted under the master key (IV = the key id's hash) as a "cpqkey" secret. A record of a
+ * later version, role or mode is kept in the file and not loaded.
+ */
+class CPQKey2Record
+{
+public:
+    static const int CURRENT_VERSION = 1;
+    int nVersion = CURRENT_VERSION;
+    uint8_t role = PQKEY2_ROLE_OWN;
+    uint8_t mode = PQKEY2_MODE_REGULAR;
+    uint32_t index = CPQKey::PQ_INDEX_NONE;
+    std::vector<unsigned char> pk;
+    CPQKey::Secret secret;
+    int64_t nCreateTime = 0;
+
+    CPQKey2Meta Meta() const
+    {
+        CPQKey2Meta m;
+        m.role = role;
+        m.mode = mode;
+        m.index = index;
+        m.pk = pk;
+        return m;
+    }
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nVersion);
+        READWRITE(role);
+        READWRITE(mode);
+        READWRITE(index);
+        READWRITE(pk);
+        READWRITE(secret);
+        READWRITE(nCreateTime);
+    }
+};
+
+/**
+ * The value of a "pqmultisig" record, keyed by the policy hash (falcon-multisig.md §3.2, §4.2): the policy
+ * k || n || keyHash_1 .. keyHash_n, its label and the height from which its coins are looked for. Not secret.
+ */
+class CPQMultisigRecord
+{
+public:
+    static const int CURRENT_VERSION = 1;
+    int nVersion = CURRENT_VERSION;
+    std::vector<unsigned char> policy;
+    std::string label;
+    int nBirthHeight = 0;
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nVersion);
+        READWRITE(policy);
+        READWRITE(label);
+        READWRITE(nBirthHeight);
+    }
+};
+
+/**
+ * The value of a "pqsigcount" record, keyed by the CPQKeyID: how many signatures the key has made (bonsai.md §4.3,
+ * §4.4). fExact is false after a restore, where the count is the one read from the chain plus a margin.
+ */
+class CPQSigCountRecord
+{
+public:
+    static const int CURRENT_VERSION = 1;
+    int nVersion = CURRENT_VERSION;
+    uint64_t nUsed = 0;
+    bool fExact = true;
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(nVersion);
+        READWRITE(nUsed);
+        READWRITE(fExact);
+    }
+};
+
 /** A "vaultsetsig" record: what this wallet's set members signed for (setId, prevout) (sign once, 07/F-5). */
 struct VaultSetSigRecord {
     uint256 setId;
@@ -534,6 +624,13 @@ public:
     bool WriteCryptedPQKey(const CPQKeyID& id, const CPQKeyRecord& rec);
     //! 6.20.0 (review B I-2): "pqissued", the next PQ key index to issue per scheme.
     bool WritePQIssued(uint8_t scheme, uint32_t next);
+    //! beta7 (00-integration.md §2.6): "pqkey2" (plain seed) and "cpqkey2" (encrypted seed, which erases "pqkey2"),
+    //! "pqmultisig" (a policy) and "pqsigcount" (a key's signature counter).
+    bool WritePQKey2(const CPQKeyID& id, const CPQKey2Record& rec);
+    bool WriteCryptedPQKey2(const CPQKeyID& id, const CPQKey2Record& rec);
+    bool WritePQMultisig(const uint256& policyHash, const CPQMultisigRecord& rec);
+    bool ErasePQMultisig(const uint256& policyHash);
+    bool WritePQSigCount(const CPQKeyID& id, const CPQSigCountRecord& rec);
 
     bool WriteCScript(const uint160& hash, const CScript& redeemScript);
 
