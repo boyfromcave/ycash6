@@ -7,6 +7,15 @@ Notable changes
 Next release (beta7), changes since 6.25.0-beta6
 ------------------------------------------------
 
+- **Upgrading from ycashd 4.5.0.** This release opens a 4.5.0 data directory only with `-reindex`: without it, it
+  stops at start-up with `Error loading block database. Please restart with -reindex to recover.` and changes nothing.
+  The steps: stop ycashd 4.5.0; back up `wallet.dat` (or the whole data directory, if you may go back to 4.5.0); start
+  this release once with `-reindex` (on mainnet it rebuilds the chain from the block files on disk, which takes hours;
+  wallet RPCs answer `This wallet operation is disabled while reindexing` until it is done); then start it as usual.
+  `wallet.dat` is kept as it is: the transparent and Sapling keys, addresses, transactions and balances are the
+  same, and both kinds of funds spend (`qa/rpc-tests/legacy_upgrade.py`, run with `YCASHD_LEGACY=<ycashd 4.5.0>`).
+  The step is one-way: ycashd 4.5.0 refuses the directory afterwards with the same `-reindex` message, so to go back,
+  restore the backup or reindex again with 4.5.0.
 - **"Sapling withdraw-only" is now called "Sapling no-deposit".** Only names change: no height, verdict, score or
   branch ID does. `getblockchaininfo` has `saplingNoDeposit` in place of `saplingWithdrawOnly` (the same `height` and
   `nextblock`), the reject reason is `bad-txns-sapling-no-deposit` in place of `bad-txns-sapling-withdraw-only`, and

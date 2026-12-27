@@ -708,6 +708,8 @@ public:
         // height is set at the release cut; until then there is no minimum of 270400 and the release guard
         // (qa/yellowback-release-heights.sh, R12) refuses this tree.
         consensus.nPQFeaturesProtocolVersion = PQ_FEATURES_PROTOCOL_VERSION;
+        // Bonsai (scheme 3) on the fast testnet only (beta7 BZ-3); mainnet and the slow testnet set no height.
+        consensus.pqBonsaiHeight = 510400;
         nYdfMandateEndHeight = TESTNET_FAST_YDF_MANDATE_END_HEIGHT;
         assert(nYdfMandateEndHeight >= consensus.vUpgrades[Consensus::UPGRADE_YCASH].nActivationHeight);
         pchMessageStart[0] = 0xf7;

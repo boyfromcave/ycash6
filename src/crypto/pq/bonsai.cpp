@@ -3,7 +3,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 // Bonsai through the zpq-blake2-160 crate (src/rust/src/bonsai.rs), always with the context "YcashT".
-// Not switched on: BonsaiBuilt() is false, so no script, relay or wallet path calls these yet.
+// Switched on (beta7 BZ-3): valid from pqBonsaiHeight, set on the fast testnet only.
 
 #include "crypto/pq/bonsai.h"
 
@@ -15,7 +15,7 @@
 
 namespace pq {
 
-bool BonsaiBuilt() { return false; }
+bool BonsaiBuilt() { return true; }
 
 bool BonsaiVerify(const std::vector<unsigned char>& pk, const uint256& msg, const std::vector<unsigned char>& sig)
 {

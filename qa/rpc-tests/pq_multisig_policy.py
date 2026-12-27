@@ -456,7 +456,7 @@ class PQMultisigPolicyTest(BitcoinTestFramework):
         print('== the wallet calls that read a post-quantum key from an address')
         zaddr = node.z_getnewaddress('sapling')
         self.rpc_error(lambda: node.z_mergetoaddress([a23], zaddr), 'Unknown address format', 'z_mergetoaddress from the address')
-        self.rpc_error(lambda: node.z_mergetoaddress(['ANY_TADDR'], a23), 'Invalid parameter', 'z_mergetoaddress to the address')
+        # z_mergetoaddress *to* the address is a payment since the wallet has multisig (MS-6a, pq_multisig_wallet.py).
         self.rpc_error(lambda: node.sendtoaddress(node.getnewaddress(), 20000000), 'Insufficient funds', 'a send above the balance')
         ref = {'previousblockhash': node.getbestblockhash(), 'txids': []}
         self.rpc_error(lambda: node.getcoinbasetemplatefor(a23, ref), NO_COINBASE, 'getcoinbasetemplatefor the address')

@@ -22,12 +22,16 @@ struct CMutableTransaction;
 class BaseSignatureCreator {
 protected:
     const CKeyStore* keystore;
+    //! Why the last post-quantum signature was not made, when the key gave a reason (CPQKey::Sign's error, such as
+    //! "pqbonsai-signature-limit"); empty otherwise.
+    mutable std::string signError;
 
 public:
     BaseSignatureCreator(const CKeyStore* keystoreIn) : keystore(keystoreIn) {}
     const CKeyStore& KeyStore() const { return *keystore; };
     virtual ~BaseSignatureCreator() {}
     virtual const BaseSignatureChecker& Checker() const =0;
+    const std::string& SignError() const { return signError; }
 
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, uint32_t consensusBranchId) const =0;

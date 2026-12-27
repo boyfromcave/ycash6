@@ -6,6 +6,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 #include "clientversion.h"
+#include "crypto/pq/scheme.h"
 #include "deprecation.h"
 #include "init.h"
 #include "key_io.h"
@@ -18,6 +19,7 @@
 #include "txmempool.h"
 #include "util/system.h"
 #ifdef ENABLE_WALLET
+#include "wallet/pqbonsai.h"
 #include "wallet/rpcwallet.h"
 #include "wallet/wallet.h"
 #include "wallet/walletdb.h"
@@ -171,6 +173,11 @@ public:
         obj.pushKV("pqscheme", (int)id.scheme);
         obj.pushKV("pqschemename", PQSchemeName(id.scheme));
         obj.pushKV("pqkeyhash", HexStr(id.hash.begin(), id.hash.end()));   // the 32 bytes as pushed in TX_PQPKH
+        // An own Bonsai key: its signature counter (bonsai.md §4.4). Nothing where the node has no Bonsai.
+        if (pwalletMain && id.scheme == pq::SCHEME_BONSAI) {
+            if (const std::optional<UniValue> sigs = PQBonsaiSignaturesOf(*pwalletMain, id))
+                obj.pushKV("pqsignatures", *sigs);
+        }
         return obj;
     }
 

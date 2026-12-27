@@ -33,16 +33,20 @@
 #include "keystore.h"
 #include "main.h"
 #include "policy/policy.h"
+#include "pqkey.h"
 #include "primitives/block.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
+#include "script/pqsharedsign.h"
 #include "script/script_error.h"
 #include "script/standard.h"
 #include "crypto/sha256.h"
 #include "script/ismine.h"
 #include "script/sign.h"
 #include "test/test_bitcoin.h"
+#include "util/system.h"
 #include "util/test.h"
+#include "wallet/asyncrpcoperation_common.h"
 #include "zip317.h"
 
 #include <boost/test/unit_test.hpp>
@@ -1629,6 +1633,326 @@ BOOST_AUTO_TEST_CASE(pq_fee_follower_keeps_the_owner_spend)
     BOOST_CHECK_EQUAL(high.fee, COIN);
     pqFeeRate = savedRate;
     maxTxFee = savedMax;
+}
+
+
+// ---------------------------------------------------------------- beta7 SS-5: shared post-quantum signatures
+
+namespace {
+
+const uint8_t SS_FALCON = pq::SCHEME_FN_DSA_512, SS_SLH = pq::SCHEME_SLH_DSA_SHA2_128S;
+/** What the builder signs under (txbuilder.cpp SIGN_FLAGS): a Falcon holder verifies past the Falcon height. */
+const unsigned int SS_FLAGS = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_VAULT |
+                              SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON;
+
+CPQKey SharedTestKey(uint8_t scheme, unsigned char seedByte)
+{
+    CPQKey k;
+    BOOST_REQUIRE(k.Set(scheme, CPQKey::Secret(pq::SeedSize(scheme), seedByte), 0));
+    return k;
+}
+
+CScript ScriptOf(const CPQKey& k) { return GetScriptForDestination(CTxDestination(k.GetID())); }
+
+/** Every input of `mtx` verified as a block does: with the coin of every input (the shared message reads them all). */
+std::vector<ScriptError> VerifyAll(const CMutableTransaction& mtx, const std::vector<CTxOut>& spent, uint32_t branchId,
+                                   unsigned int flags = SS_FLAGS)
+{
+    const CTransaction tx(mtx);
+    const PrecomputedTransactionData txdata(tx, spent);
+    std::vector<ScriptError> errors;
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+        VerifyScript(tx.vin[i].scriptSig, spent[i].scriptPubKey, flags, TransactionSignatureChecker(&tx, txdata, i, spent[i].nValue), branchId, &err);
+        errors.push_back(err);
+    }
+    return errors;
+}
+
+bool AllOK(const std::vector<ScriptError>& errors)
+{
+    for (size_t i = 0; i < errors.size(); i++) {
+        if (errors[i] != SCRIPT_ERR_OK) {
+            BOOST_TEST_MESSAGE("input " << i << ": " << ScriptErrorString(errors[i]));
+            return false;
+        }
+    }
+    return true;
+}
+
+/** The inputs that carry a scriptSig: one per signature (a member of a shared group carries none). */
+size_t Signatures(const CMutableTransaction& mtx)
+{
+    size_t n = 0;
+    for (const CTxIn& in : mtx.vin) n += in.scriptSig.empty() ? 0 : 1;
+    return n;
+}
+
+/** The shared form is usable at the next block (regtest, PQREADY active, the first-use height 0) for the scope. */
+struct SharedUsable
+{
+    SharedUsable()
+    {
+        SelectParams(CBaseChainParams::REGTEST);
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::ALWAYS_ACTIVE);
+    }
+    ~SharedUsable()
+    {
+        UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT);
+        SelectParams(CBaseChainParams::MAIN);
+    }
+};
+
+/**
+ * A TRANSFER as BuildTransfer lays it out: `tokens` YED inputs (100 cents each, TOKEN_VALUE) at `tokenScript`, then the
+ * fee coins; vout[0] the recipient's token for every cent, vout[1] the YEC change, vout[2] the payload.
+ */
+struct TransferShape
+{
+    CMutableTransaction mtx;
+    std::vector<CTxOut> spent;
+    std::vector<COutPoint> tokenOuts;
+
+    TransferShape(size_t tokens, const CScript& tokenScript, const std::vector<CScript>& feeScripts, const CScript& recipient)
+    {
+        mtx = Shell(400);
+        for (size_t i = 0; i < tokens; i++) {
+            tokenOuts.push_back(COutPoint(uint256S("7a"), (uint32_t)i));
+            mtx.vin.push_back(CTxIn(tokenOuts.back()));
+            spent.push_back(CTxOut(TOKEN_VALUE, tokenScript));
+        }
+        for (size_t i = 0; i < feeScripts.size(); i++) {
+            mtx.vin.push_back(CTxIn(COutPoint(uint256S("7b"), (uint32_t)i)));
+            spent.push_back(CTxOut(COIN / 10, feeScripts[i]));
+        }
+        mtx.vout.push_back(CTxOut(TOKEN_VALUE, recipient));
+        mtx.vout.push_back(CTxOut((CAmount)feeScripts.size() * COIN / 10 + (CAmount)(tokens - 1) * TOKEN_VALUE - 20000,
+                                  GetScriptForDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x5c))))));
+        mtx.vout.push_back(CTxOut(0, PayloadScript(EncodePayload(Payload::Transfer({ Assignment(0, (uint32_t)(100 * tokens)) })))));
+    }
+
+    std::vector<size_t> All() const
+    {
+        std::vector<size_t> own;
+        for (size_t i = 0; i < mtx.vin.size(); i++) own.push_back(i);
+        return own;
+    }
+};
+
+} // namespace
+
+// Beta7 SS-5 step 3: the size and fee the builders price a transaction at, with the coins of one address shared.
+BOOST_AUTO_TEST_CASE(ss5_shared_size_fee_and_selection)
+{
+    const CScript a = ScriptOf(SharedTestKey(SS_FALCON, 0x51)), b = ScriptOf(SharedTestKey(SS_FALCON, 0x52));
+    const CScript s = ScriptOf(SharedTestKey(SS_SLH, 0x53));
+    const CScript p2pkh = GetScriptForDestination(CKeyID(uint160(std::vector<unsigned char>(20, 0x44))));
+    const size_t FULL_F = PQSpendInputSize(SS_FALCON), FULL_S = PQSpendInputSize(SS_SLH);
+
+    // Ten Falcon tokens of one address and a P2PKH fee coin: one full input, nine of 41 bytes (PQGroupInputBytes).
+    std::vector<CScript> ten(10, a);
+    ten.push_back(p2pkh);
+    BOOST_CHECK_EQUAL(YedEstimatedSize(ten, std::nullopt), 1000 + 10 * FULL_F + 150);
+    BOOST_CHECK_EQUAL(YedEstimatedSize(ten, std::nullopt, true), 1000 + FULL_F + 9 * PQ_SHARED_MEMBER_INPUT_SIZE + 150);
+    BOOST_CHECK_EQUAL(YedEstimatedSize(ten, std::nullopt, true), 1000 + PQGroupInputBytes(ten));
+    // The V's owner is never a member: its spend is full, with or without sharing.
+    BOOST_CHECK_EQUAL(YedEstimatedSize(ten, SS_SLH, true), 1000 + PQGroupInputBytes(ten) + FULL_S);
+    BOOST_CHECK_EQUAL(YedEstimatedSize({a, b, s}, std::nullopt, true), YedEstimatedSize({a, b, s}, std::nullopt));   // one coin each
+    // The inputs priced empty: every further coin of an address, in input order, and only TX_PQPKH ones.
+    BOOST_CHECK(SharedMemberInputs({a, p2pkh, a, s, s, p2pkh, b, a}) ==
+                std::vector<bool>({false, false, true, false, true, false, false, true}));
+    BOOST_CHECK(SharedMemberInputs({p2pkh, p2pkh}) == std::vector<bool>({false, false}));
+
+    // Size pricing binds: the shared fee is lower, and the follower prices a further coin at 41 bytes.
+    SetAttestedFeePrice(std::nullopt);
+    const CFeeRate savedRate = pqFeeRate;
+    const CAmount savedMax = maxTxFee;
+    pqFeeRate = CFeeRate(COIN / 100);
+    maxTxFee = DEFAULT_TRANSACTION_MAXFEE;
+    BOOST_CHECK_LT(YedNetworkFee(ten, std::nullopt, true), YedNetworkFee(ten, std::nullopt));
+    PQFeeFollower follow;
+    follow.scripts = std::vector<CScript>(10, a);
+    follow.share = true;
+    follow.fee = YedNetworkFee(follow.scripts, std::nullopt, true);
+    const CAmount fee0 = follow.fee;
+    BOOST_CHECK_EQUAL(follow.Follow({{a, COIN}}), YedNetworkFee(std::vector<CScript>(11, a), std::nullopt, true) - fee0);
+    BOOST_CHECK_EQUAL(follow.fee - fee0, YedSizeFee(g_yellowbackFee, 1000 + FULL_F + 10 * PQ_SHARED_MEMBER_INPUT_SIZE) -
+                                         YedSizeFee(g_yellowbackFee, 1000 + FULL_F + 9 * PQ_SHARED_MEMBER_INPUT_SIZE));
+    pqFeeRate = savedRate;
+    maxTxFee = savedMax;
+
+    // The byte cap of the coin selection counts a further coin of an address at 41 bytes when shared.
+    const std::vector<std::pair<CScript, CAmount>> three = {{s, 10000}, {s, 10000}, {s, 10000}}, none;
+    const size_t cap = FULL_S + 2 * PQ_SHARED_MEMBER_INPUT_SIZE;
+    BOOST_CHECK(PickYecCoins(three, 25000, none, nullptr, 10, cap).tooMany);
+    YecPick shared = PickYecCoins(three, 25000, none, nullptr, 10, cap, true);
+    BOOST_CHECK(shared.ok);
+    BOOST_CHECK_EQUAL(shared.picked.size(), 3u);
+    // An address already among the prior inputs: its first coin here is a further one too.
+    BOOST_CHECK(PickYecCoins({{s, 30000}}, 25000, {{s, 1}}, nullptr, 10, PQ_SHARED_MEMBER_INPUT_SIZE, true).ok);
+    BOOST_CHECK(PickYecCoins({{s, 30000}}, 25000, {{s, 1}}, nullptr, 10, PQ_SHARED_MEMBER_INPUT_SIZE).tooMany);
+}
+
+// Beta7 SS-5 steps 1, 2: a YED transfer of ten Falcon tokens. A fee coin at the same address: one signature; at another
+// post-quantum address: two. The module accepts both forms with the same balances. One changed value: refused.
+BOOST_AUTO_TEST_CASE(ss5_transfer_shares_the_tokens_and_the_fee_coin)
+{
+    const CPQKey holder = SharedTestKey(SS_FALCON, 0x61), other = SharedTestKey(SS_FALCON, 0x62);
+    const CScript A = ScriptOf(holder), B = ScriptOf(other), recipient = ScriptOf(SharedTestKey(SS_FALCON, 0x63));
+    CBasicKeyStore ks;
+    ks.AddPQKey(holder);
+    ks.AddPQKey(other);
+    const uint32_t branchId = NetworkUpgradeInfo[Consensus::UPGRADE_PQREADY].nBranchId;
+
+    // Same address: one group of eleven inputs, one signature (on vin[0]), every input verifies.
+    TransferShape same(10, A, {A}, recipient);
+    SignWalletOwnedInputs(ks, same.mtx, same.spent, same.All(), branchId, SS_FLAGS, true);
+    BOOST_CHECK_EQUAL(Signatures(same.mtx), 1u);
+    BOOST_CHECK(!same.mtx.vin[0].scriptSig.empty());
+    BOOST_CHECK(AllOK(VerifyAll(same.mtx, same.spent, branchId)));
+    std::vector<CScript> scripts;
+    for (const CTxOut& c : same.spent) scripts.push_back(c.scriptPubKey);
+    // The fee estimate covers the final size.
+    BOOST_CHECK_LE(::GetSerializeSize(CTransaction(same.mtx), SER_NETWORK, PROTOCOL_VERSION), YedEstimatedSize(scripts, std::nullopt, true));
+    // Without the spent coins a checker gives no role: the shared spend is refused (D4), never accepted by mistake.
+    BOOST_CHECK(!Verify(same.mtx, 1, A, TOKEN_VALUE, branchId, nullptr, SS_FLAGS));
+
+    // Another post-quantum address pays the fee: the tokens share one signature, the fee coin has its own.
+    TransferShape two(10, A, {B}, recipient);
+    SignWalletOwnedInputs(ks, two.mtx, two.spent, two.All(), branchId, SS_FLAGS, true);
+    BOOST_CHECK_EQUAL(Signatures(two.mtx), 2u);
+    BOOST_CHECK(!two.mtx.vin[0].scriptSig.empty() && !two.mtx.vin[10].scriptSig.empty());
+    BOOST_CHECK(AllOK(VerifyAll(two.mtx, two.spent, branchId)));
+
+    // -pqsharesigs=0 (or below the first-use height): one signature per input, as before.
+    TransferShape each(10, A, {A}, recipient);
+    SignWalletOwnedInputs(ks, each.mtx, each.spent, each.All(), branchId, SS_FLAGS, false);
+    BOOST_CHECK_EQUAL(Signatures(each.mtx), 11u);
+    BOOST_CHECK(AllOK(VerifyAll(each.mtx, each.spent, branchId)));
+    BOOST_CHECK_LT(::GetSerializeSize(CTransaction(same.mtx), SER_NETWORK, PROTOCOL_VERSION),
+                   ::GetSerializeSize(CTransaction(each.mtx), SER_NETWORK, PROTOCOL_VERSION));
+
+    // Rejected: one changed token value. The message commits to every spent coin and every output, so the leader fails.
+    std::vector<CTxOut> changed = same.spent;
+    changed[3].nValue += 1;
+    BOOST_CHECK(VerifyAll(same.mtx, changed, branchId)[0] != SCRIPT_ERR_OK);
+    CMutableTransaction lower = same.mtx;
+    lower.vout[0].nValue -= 1;                                                    // the recipient's token output
+    BOOST_CHECK(VerifyAll(lower, same.spent, branchId)[0] != SCRIPT_ERR_OK);
+
+    // The module reads no scriptSig of a transfer: the shared and the one-by-one forms move the same YED.
+    for (const CMutableTransaction* form : {&same.mtx, &each.mtx, &two.mtx}) {
+        MemoryStateView view;
+        State st(view);
+        for (const COutPoint& o : same.tokenOuts) {
+            TokenRecord t;
+            t.cents = 100;
+            t.nValue = TOKEN_VALUE;
+            t.scriptPubKey = A;
+            t.height = 210;
+            st.Put(keys::Token(o), t);
+        }
+        Totals totals;
+        totals.supplyCents = 1000;
+        st.Put(keys::Totals(), totals);
+        const CTransaction tx(*form);
+        TxOutcome o = ProcessTx(st, RegtestParams(1, 0, 0, TestSet()), tx, 253);
+        BOOST_CHECK(!o.invalid);
+        BOOST_CHECK_EQUAL(o.log.verdict, verdict::OK);
+        const std::optional<TokenRecord> out = st.GetToken(COutPoint(tx.GetHash(), 0));
+        BOOST_REQUIRE(out.has_value());
+        BOOST_CHECK_EQUAL(out->cents, 1000);
+        for (const COutPoint& in : same.tokenOuts) BOOST_CHECK(!st.GetToken(in).has_value());
+    }
+
+    // A key this keystore does not hold is another signer's: its coins are not shared and signing them fails.
+    CBasicKeyStore onlyOther;
+    onlyOther.AddPQKey(other);
+    TransferShape foreign(10, A, {B}, recipient);
+    BOOST_CHECK_THROW(SignWalletOwnedInputs(onlyOther, foreign.mtx, foreign.spent, foreign.All(), branchId, SS_FLAGS, true), std::runtime_error);
+    // A wrong number of spent coins is refused before anything is signed.
+    TransferShape shortList(2, A, {A}, recipient);
+    shortList.spent.pop_back();
+    BOOST_CHECK_THROW(SignWalletOwnedInputs(ks, shortList.mtx, shortList.spent, shortList.All(), branchId, SS_FLAGS, true), std::runtime_error);
+}
+
+// Beta7 SS-5: a vault claim with two post-quantum fee coins of one address shares them beside the template input (the
+// V's APP selector) and a YED input; the priced fee covers the signed size and is below the one-by-one price.
+BOOST_AUTO_TEST_CASE(ss5_claim_shares_its_fee_coins_beside_the_template_input)
+{
+    Fixture f;
+    const CPQKey feeKey = SharedTestKey(SS_FALCON, 0x71);
+    const CScript C = ScriptOf(feeKey);
+    std::vector<YedCoin> yed = { Coin(uint256S("e7"), 1, 100000, f.yedKey) };
+    CBasicKeyStore ks;
+    f.AddKeys(ks);
+    ks.AddPQKey(feeKey);
+    auto shape = [&]() {
+        VaultSpendShape s = f.Shape(false, true, true, true, yed);
+        s.funding = { {COutPoint(uint256S("f7"), 0), Fixture::FUND / 2}, {COutPoint(uint256S("f8"), 0), Fixture::FUND / 2} };
+        return s;
+    };
+    const std::vector<std::pair<CScript, CAmount>> fundPrevs = { {C, Fixture::FUND / 2}, {C, Fixture::FUND / 2} };
+    auto built = [&](const VaultSpendShape& s, bool share) {
+        BuiltTx b = f.Built(s, PlanVaultSpend(s));
+        b.fundPrevs = fundPrevs;
+        b.sharePQ = share;
+        return b;
+    };
+    auto spentOf = [&](const BuiltTx& b) {
+        std::vector<CTxOut> spent = { CTxOut(f.vaultValue, f.vaultScript), CTxOut(TOKEN_VALUE, yed[0].token.scriptPubKey) };
+        for (const auto& p : fundPrevs) spent.push_back(CTxOut(p.second, p.first));
+        BOOST_REQUIRE_EQUAL(spent.size(), b.tx.vin.size());
+        return spent;
+    };
+
+    // Priced: the shared fee is below the one-by-one fee.
+    VaultSpendShape sharedShape = shape(), eachShape = shape();
+    PlanPricedVaultSpend(sharedShape, ks, std::nullopt, fundPrevs, true);
+    PlanPricedVaultSpend(eachShape, ks, std::nullopt, fundPrevs, false);
+    BOOST_CHECK_LT(sharedShape.networkFee, eachShape.networkFee);
+
+    {
+        SharedUsable usable;
+        BuiltTx b = built(sharedShape, true);
+        SignVaultSpend(b, ks, f.branchId, false);
+        BOOST_CHECK(b.tx.vin[0].scriptSig == (CScript() << OP_4));                  // the template input, as before
+        BOOST_CHECK(!b.tx.vin[1].scriptSig.empty());                                 // the YED input, its own signature
+        BOOST_CHECK(!b.tx.vin[2].scriptSig.empty());                                 // the group's leader
+        BOOST_CHECK(b.tx.vin[3].scriptSig.empty());                                  // its member
+        BOOST_CHECK_LE(b.tx.vin[2].scriptSig.size(), PQSpendInputSize(SS_FALCON) - 43);    // one full Falcon scriptSig at most
+        const std::vector<CTxOut> spent = spentOf(b);
+        BOOST_CHECK(AllOK(VerifyAll(b.tx, spent, f.branchId)));
+        // The fee covers the signed transaction (the P-2 conventional fee of its shape).
+        BOOST_CHECK_LE(NetworkFee(b.tx, 0, 0), sharedShape.networkFee);
+        // Rejected: one changed value of a coin it spends (the YED input's).
+        std::vector<CTxOut> changed = spent;
+        changed[1].nValue += 1;
+        BOOST_CHECK(VerifyAll(b.tx, changed, f.branchId)[2] != SCRIPT_ERR_OK);
+    }
+    {
+        // One by one (-pqsharesigs=0 or below the first-use height): both fee coins carry a signature.
+        BuiltTx b = built(eachShape, false);
+        SignVaultSpend(b, ks, f.branchId, false);
+        BOOST_CHECK_EQUAL(Signatures(b.tx), 4u);
+        BOOST_CHECK(AllOK(VerifyAll(b.tx, spentOf(b), f.branchId)));
+        BOOST_CHECK_LE(NetworkFee(b.tx, 0, 0), eachShape.networkFee);
+    }
+    {
+        // Priced shared, but the next block no longer allows the shared form (a reorg below the first-use height while
+        // the shape was proved): refused, nothing signed.
+        BuiltTx b = built(sharedShape, true);
+        BOOST_CHECK_EXCEPTION(SignVaultSpend(b, ks, f.branchId, false), std::runtime_error,
+                              [](const std::runtime_error& e) { return std::string(e.what()).rfind("rules-changed", 0) == 0; });
+    }
+    {
+        // -pqsharesigs=0 turns the shared form off at every height.
+        SharedUsable usable;
+        BOOST_CHECK(ShareSigsAt(1));
+        mapArgs["-pqsharesigs"] = "0";
+        BOOST_CHECK(!ShareSigsAt(1));
+        mapArgs.erase("-pqsharesigs");
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -1246,7 +1246,8 @@ BOOST_AUTO_TEST_CASE(pqready_flags_by_height)
     const Consensus::Params& fast = Params(CBaseChainParams::TESTNET).GetConsensus();
     BOOST_CHECK_EQUAL(fast.vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight, 510400);
     BOOST_CHECK_EQUAL(GetVaultScriptFlags(510399, fast), 0U);
-    BOOST_CHECK_EQUAL(GetVaultScriptFlags(510400, fast), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | VAULT_BITS);
+    // Bonsai from 510,400 too (BZ-3).
+    BOOST_CHECK_EQUAL(GetVaultScriptFlags(510400, fast), SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_FALCON | SCRIPT_VERIFY_PQ_BONSAI | VAULT_BITS);
     BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().vUpgrades[Consensus::UPGRADE_PQREADY].nActivationHeight, NONE);
 }
 
@@ -1757,6 +1758,10 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_predicate_agrees_with_solver_and_pools)
         std::vector<std::vector<unsigned char>> solutions;
         const bool solver = Solver(spk, type, solutions) && type == TX_PQPKH;
         const bool pools = valuepools::ClassifyTransparentScript(spk).cls == valuepools::PoolClass::TRANSPARENT_PQ;
+        if (n == 3) {   // Bonsai (BZ-D9a): Solver and the pools name OP_3 TX_PQPKH everywhere, eligibility follows its height
+            BOOST_CHECK_MESSAGE(solver && pools, "Bonsai, scheme " << n);
+            continue;
+        }
         BOOST_CHECK_MESSAGE(Eligible(spk) == solver, "Solver, scheme " << n);
         BOOST_CHECK_MESSAGE(Eligible(spk) == pools, "value pools, scheme " << n);
     }
