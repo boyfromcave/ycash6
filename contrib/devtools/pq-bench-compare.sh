@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 The Ycash developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or https://www.opensource.org/licenses/mit-license.php .
 # Build src/bench/pq_compare.cpp into a 6.25.0-beta6 tree and run it beside this tree's bench_bitcoin
 # (beta7 TR-10, doc/pqready.md "Measurements").
 #   contrib/devtools/pq-bench-compare.sh <beta6-tree> [out-dir]
