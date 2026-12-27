@@ -3442,4 +3442,106 @@ TEST(Yugen, NoSubmitAfterTheRun)
 {
     EXPECT_THROW(yugenwallet::EngineSubmit{CTransaction()}, UniValue);
 }
+
+// One engine run's handover of `tx` (submittransfer), sent.
+static void HandOver(const CTransaction& tx)
+{
+    yugenwallet::EngineSubmit submit(tx);
+    submit.Done(true);
+}
+
+static CTransaction TxWithLockTime(uint32_t n)
+{
+    CMutableTransaction mtx;
+    mtx.nLockTime = n;
+    return CTransaction(mtx);
+}
+
+// The account state: transfer `sentTxid` of queued payment 1 is submitted, payment 2 waits.
+static UniValue StateWithQueue(const std::string& sentTxid)
+{
+    UniValue st;
+    EXPECT_TRUE(st.read(R"({"submitted": [{"txid": ")" + sentTxid + R"(", "state": "submitted"}], "pending_sends": [)"
+                        R"({"id": 1, "state": "submitted", "txid": ")" + sentTxid + R"("}, {"id": 2, "state": "waiting"}]})"));
+    return st;
+}
+
+// A transfer the state held as submitted and the engine's scan submits again is no payment of the session with the hosts:
+// the payments still queued stay queued. A transfer that no queued payment names fails them.
+TEST(Yugen, ResubmissionDoesNotFailTheQueue)
+{
+    const CTransaction old = TxWithLockTime(1), fresh = TxWithLockTime(2);
+    const std::string oldTxid = old.GetHash().GetHex();
+    UniValue st = StateWithQueue(oldTxid);
+    // an ordinary (not queued) transfer of an earlier run, submitted again
+    UniValue plain = st;
+    ASSERT_TRUE(plain.read(R"({"submitted": [{"txid": ")" + oldTxid + R"(", "state": "submitted"}], "pending_sends": [{"id": 2, "state": "waiting"}]})"));
+    for (UniValue* s : {&st, &plain}) {
+        yugenwallet::OpenSubmits(*s);
+        HandOver(old);
+        const auto handed = yugenwallet::CloseSubmits();
+        ASSERT_EQ(handed.size(), 1u);
+        EXPECT_TRUE(handed[0].resent);
+        EXPECT_TRUE(handed[0].sent);
+        const std::string was = s->write();
+        EXPECT_TRUE(yugenwallet::FailUnrecorded(*s, handed).empty());
+        EXPECT_EQ(s->write(), was);
+    }
+
+    // the run recorded the queued payment's own transfer: nothing is lost
+    UniValue rec = StateWithQueue(oldTxid);
+    yugenwallet::OpenSubmits(rec);
+    HandOver(old);
+    HandOver(fresh);
+    auto handed = yugenwallet::CloseSubmits();
+    ASSERT_EQ(handed.size(), 2u);
+    EXPECT_FALSE(handed[1].resent);
+    UniValue after;
+    ASSERT_TRUE(after.read(R"({"pending_sends": [{"id": 2, "state": "submitted", "txid": ")" + fresh.GetHash().GetHex() + R"("}, {"id": 3, "state": "waiting"}]})"));
+    EXPECT_TRUE(yugenwallet::FailUnrecorded(after, handed).empty());
+    EXPECT_EQ(after["pending_sends"][1]["state"].get_str(), "waiting");
+
+    // the state does not hold it (the engine stopped before it wrote it): the waiting payments fail
+    UniValue lostState = StateWithQueue(oldTxid);
+    const auto lost = yugenwallet::FailUnrecorded(lostState, handed);
+    ASSERT_EQ(lost.size(), 1u);
+    EXPECT_EQ(lost[0], fresh.GetHash().GetHex());
+    EXPECT_EQ(lostState["pending_sends"][0]["state"].get_str(), "submitted");
+    EXPECT_EQ(lostState["pending_sends"][1]["state"].get_str(), "failed");
+
+    // the next run knows nothing of the last one's list
+    yugenwallet::OpenSubmits(UniValue(UniValue::VOBJ));
+    HandOver(old);
+    handed = yugenwallet::CloseSubmits();
+    ASSERT_EQ(handed.size(), 1u);
+    EXPECT_FALSE(handed[0].resent);
+}
+
+// A send or withdraw run that fails is answered with its own transfer, never with one its scan submitted again.
+TEST(Yugen, FailedPaymentReportsItsOwnTransfer)
+{
+    const CTransaction old = TxWithLockTime(1), older = TxWithLockTime(3), own = TxWithLockTime(2);
+    UniValue st;
+    ASSERT_TRUE(st.read(R"({"submitted": [{"txid": ")" + old.GetHash().GetHex() + R"("}, {"txid": ")" + older.GetHash().GetHex() + R"("}]})"));
+
+    // it failed before it handed its own transfer over
+    yugenwallet::OpenSubmits(st);
+    HandOver(older);
+    HandOver(old);
+    auto handed = yugenwallet::CloseSubmits();
+    ASSERT_EQ(handed.size(), 2u);
+    EXPECT_EQ(yugenwallet::OwnPayment(handed), nullptr);
+
+    // it failed after
+    yugenwallet::OpenSubmits(st);
+    HandOver(old);
+    HandOver(own);
+    handed = yugenwallet::CloseSubmits();
+    ASSERT_EQ(handed.size(), 2u);
+    ASSERT_NE(yugenwallet::OwnPayment(handed), nullptr);
+    EXPECT_EQ(yugenwallet::OwnPayment(handed)->txid, own.GetHash().GetHex());
+    EXPECT_TRUE(yugenwallet::OwnPayment(handed)->sent);
+
+    EXPECT_EQ(yugenwallet::OwnPayment({}), nullptr);
+}
 #endif

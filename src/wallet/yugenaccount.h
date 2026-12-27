@@ -50,6 +50,17 @@ public:
 private:
     std::string txid;
 };
+//! One transfer the running engine handed over (EngineSubmit). `resent`: the account state held it as submitted before the run,
+//! and the engine submitted it again because the node no longer knew it; it is no payment of this run.
+struct Handover { std::string txid, nf1; int expiry{0}; bool sent{false}; bool resent{false}; };
+//! The start of an engine run on the account state `state` (wallet.json), and its end: the transfers it handed over.
+void OpenSubmits(const UniValue& state);
+std::vector<Handover> CloseSubmits();
+//! The transfer of the payment a send or withdraw run made: the last one handed over that is not `resent`; null when none.
+const Handover* OwnPayment(const std::vector<Handover>& handed);
+//! After a session with the hosts, which sends the queued payments: the handed-over transfers, other than `resent` ones, that
+//! no queued payment of `state` names. With any, the payments still waiting are marked failed in `state` (they would be sent again).
+std::vector<std::string> FailUnrecorded(UniValue& state, const std::vector<Handover>& handed);
 //! A payment queued for a short address may have been sent although the state says that it failed.
 bool UnrecordedTransfer();
 //! A transfer of the account that can no longer be mined (past its expiry, its nullifiers not on chain): its notes'

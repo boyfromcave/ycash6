@@ -1218,7 +1218,10 @@ last one found, and sets the counter. So all change is found, and no tag on the 
 is then reported as sent, with its transaction. If the run ended while the node was still handing it on, `z_sendmany` fails with
 "it is not known whether the payment was sent" and the last block that can hold it; pay again only if `listtransactions` does
 not show it after that block. After the end of a run nothing it asked for is sent. If a session with the hosts ends so, the
-payments still queued are taken off the queue with the same answer, and not sent again.
+payments still queued are taken off the queue with the same answer, and not sent again. The engine's scan
+submits a transfer of an earlier run again when the node no longer knows it (it left the mempool): ycashd knows such a transfer
+by its txid in the `submitted` list the state held before the run, and counts it as no payment of that run. It is never
+the transaction a failed payment is answered with, and it takes no payment off the queue.
 
 **One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
 or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each
