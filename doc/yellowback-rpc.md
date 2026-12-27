@@ -321,8 +321,8 @@ YED form): what node operators and clients should know.**
   `getnewaddress "" "pq"` keeps working, and `getnewaddress` with no argument is still a P2PKH address. A type name
   was never a valid first argument (the placeholder accepted only `""`), so no call that worked before changes
   meaning; any other first string is still refused, now with ycash-dd's error `Accounts are unsupported; the first
-  argument is the address type, "p2pkh", "pq" or "pqslh" (lower case), or "" followed by the type` (code
-  `RPC_WALLET_ACCOUNTS_UNSUPPORTED`; 6.22.0-beta1 said `dummy first argument must be excluded or set to "".` with
+  argument is the address type, "p2pkh", "pq", "pqslh" or "pqbonsai" (lower case), or "" followed by the type` (code
+  `RPC_WALLET_ACCOUNTS_UNSUPPORTED`; 6.25.0-beta7 added `"pqbonsai"`, which ycash-dd, without Bonsai, does not name; 6.22.0-beta1 said `dummy first argument must be excluded or set to "".` with
   `RPC_INVALID_PARAMETER`). The type names are case-sensitive, as `yed_getnewaddress`'s and `z_getnewaddress`'s
   are, so `PQ` is refused with that message; a type given first and again second is refused with `the address type
   is given first, so there is no second argument (getnewaddress pq, or getnewaddress "" pq)`. `getnewaddress` is in
