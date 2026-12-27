@@ -3,7 +3,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
 // Bonsai, the primitive: the library's known answers, the Ycash vectors, the signer's release rule.
-// It is not switched on: pq::BonsaiBuilt() is false and the interpreter never reaches it.
+// It is switched on (pq::BonsaiBuilt() is true); a block may hold a Bonsai spend only from the network's Bonsai height.
 
 #include "chainparams.h"
 #include "crypto/pq/bonsai.h"

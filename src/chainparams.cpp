@@ -704,9 +704,10 @@ public:
         // RC-3 (PQ-D26, the lead architect 2026-12-13): from step 1 this network disconnects peers below the PQ
         // coinbase protocol version, which a node of this release advertises here (and only here).
         consensus.nPQCoinbaseProtocolVersion = PQ_COINBASE_PROTOCOL_VERSION;
-        // The beta7 post-quantum features: advertised at once, asked of peers from nPQFeaturesUseHeight on. That
-        // height is set at the release cut; until then there is no minimum of 270400 and the release guard
-        // (qa/yellowback-release-heights.sh, R12) refuses this tree.
+        // The beta7 post-quantum features: advertised at once, asked of peers from the tip below nPQFeaturesUseHeight
+        // (H_U). H_U 543,210 was set at the 6.25.0-beta7 cut (the lead architect, 2026-12-26); the release guard
+        // (qa/yellowback-release-heights.sh, R12) requires it above Sapling no-deposit's 536,224.
+        consensus.nPQFeaturesUseHeight = 543210;
         consensus.nPQFeaturesProtocolVersion = PQ_FEATURES_PROTOCOL_VERSION;
         // Bonsai (scheme 3) on the fast testnet only (beta7 BZ-3); mainnet and the slow testnet set no height.
         consensus.pqBonsaiHeight = 510400;

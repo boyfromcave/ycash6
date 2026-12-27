@@ -681,7 +681,7 @@ static void RefuseSaplingToIfNoDeposit(const std::string& to)
     }
     if (IsSaplingNoDepositActive(consensus, nextHeight)) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
-            "bad-address: to: Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, so "
+            "bad-address: to: Sapling no longer accepts new funds: from height %d no transaction may add value to the Sapling pool, so "
             "this cannot pay the Sapling address %s (bad-txns-sapling-no-deposit); give a transparent address as `to`",
             consensus.nSaplingNoDepositHeight, to));
     }

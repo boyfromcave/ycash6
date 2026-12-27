@@ -1,4 +1,4 @@
-Ycash 6.25.0-beta6 with PQREADY, Yugen, post-quantum vaults and Ycash Yellowback (YED)
+Ycash 6.25.0-beta7 with PQREADY, Yugen, post-quantum vaults and Ycash Yellowback (YED)
 <img align="right" width="100" height="100" src="doc/imgs/logo.png">
 ===========
 
@@ -133,7 +133,7 @@ walk (section 6) and the post-quantum regimes (section 8).
   fees in dollars per KB at the attested price, with `-pqfeerate` as the fallback when no price
   exists.
 - **RPCs:** 27 `set_*` / `vault_*` calls ([doc/vault-rpc.md](doc/vault-rpc.md), machine-readable
-  in `doc/vault-rpc-contract.json`) and the `yed_*` calls at `rpcversion` 10
+  in `doc/vault-rpc-contract.json`) and the `yed_*` calls at `rpcversion` 15
   ([doc/yellowback-rpc.md](doc/yellowback-rpc.md)).
 - **Wallet keys:** post-quantum keys derive from the wallet's seed; `-mnemonicfile=<file>`
   restores a new wallet from its recovery phrase alone.

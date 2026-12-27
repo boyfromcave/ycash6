@@ -8437,7 +8437,7 @@ UniValue z_shieldcoinbase(const UniValue& params, bool fHelp)
     if (IsSaplingNoDepositActive(consensus, nextBlockHeight) &&
         std::holds_alternative<libzcash::SaplingPaymentAddress>(destaddress.value())) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf(
-            "Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, so coinbase is not "
+            "Sapling no longer accepts new funds: from height %d no transaction may add value to the Sapling pool, so coinbase is not "
             "shielded into Sapling (bad-txns-sapling-no-deposit). Coinbase needs no shielding from that height: spend it "
             "with z_sendmany or sendtoaddress.",
             consensus.nSaplingNoDepositHeight));

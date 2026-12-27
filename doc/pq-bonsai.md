@@ -5,12 +5,11 @@ keys: how the wallet makes, keeps, counts, exports and restores them. The rule (
 in [`pqready.md`](pqready.md); the plan is the workspace's `docs/plans/beta7/sections/bonsai.md`, §4.3 and §4.4
 (package BZ-4).
 
-**State in this tree.** Bonsai is not switched on (`pq::BonsaiBuilt()` is false), and there is no mainnet Bonsai
-height. The wallet hooks (00-integration.md IN-8) are merged and call into `src/wallet/pqbonsai.cpp`, but every
-Bonsai path there is gated on `PQBonsaiWalletBuilt()`, which is `pq::BonsaiBuilt()`: so `getnewaddress "pqbonsai"`
-is refused with `pqbonsai-not-active`, `z_importpqkey 3:…` is refused as an unknown scheme, `z_exportwallet` writes
-a warning for Bonsai keys it holds and cannot export, and `z_importwallet` skips `pqbonsai=` lines, as an older node
-does. The unit tests reach the wallet paths with a test-only override (`SetPQBonsaiWalletBuiltForTests`).
+**State in this tree.** Bonsai is switched on (`pq::BonsaiBuilt()` is true, `src/crypto/pq/bonsai.cpp`). Only the
+fast testnet sets a Bonsai height, 510,400 (`src/chainparams.cpp`); mainnet and the slow testnet set none, so Bonsai is
+not usable there, and regtest sets it with `-pqbonsaiheight=<h>`. Where it is not usable at the next block, `getnewaddress
+"pqbonsai"` is refused with `pqbonsai-not-active`. `z_importpqkey 3:…`, `z_exportwallet` and `z_importwallet` handle
+Bonsai keys at any height.
 
 ## The key
 
@@ -141,8 +140,6 @@ the signature is made, as for a single signature; a key at its limit signs no gr
 
 ## Not verified
 
-- Every RPC path that makes, imports, exports or signs with a Bonsai key in a running node: they need Bonsai switched
-  on (`pq::BonsaiBuilt()`), which this tree does not do. They are tested at the unit level only.
 - A real kill of `ycashd` between the write of a count and the send (the unit test reads the file while the wallet
   holds it).
 - Key setup in custody mode takes much longer than in regular mode (the key's top tree has 65,536 one-time keys

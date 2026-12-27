@@ -175,7 +175,7 @@ BOOST_AUTO_TEST_CASE(keystore_keeps_pqkey2_apart)
     BOOST_CHECK_EQUAL(ks.GetPQKey2s().size(), 3U);
     BOOST_CHECK_EQUAL(ks.GetPQKey2s(PQKEY2_ROLE_COSIGNER).size(), 1U);
     BOOST_CHECK_EQUAL(ks.GetPQKey2s(PQKEY2_ROLE_OWN).size(), 2U);
-    // the co-signer key signs; a Bonsai key has no signer while Bonsai is not built
+    // the co-signer key signs; a Bonsai key has a signer where Bonsai is built (pq::BonsaiBuilt(), true in this node)
     CPQKey key;
     BOOST_CHECK(ks.GetPQKey(c.id, key) && key.GetID() == c.id && key.Index() == 0);
     BOOST_CHECK_EQUAL(ks.GetPQKey(b.id, key), pq::BonsaiBuilt());
@@ -217,8 +217,8 @@ BOOST_AUTO_TEST_CASE(pq_recipient_refusal)
     BOOST_CHECK(!PQRecipientRefusal(ecc, CAmount(1), 100).has_value());
 
     UpdateNetworkUpgradeParameters(Consensus::UPGRADE_PQREADY, 10);
-    // A Bonsai height, and H_U = 1000 (nPQFeaturesUseHeight): below it neither form is usable. (Bonsai is not built
-    // either; Falcon multisig's consensus switch is, and it is not usable before Falcon's height, also never here.)
+    // A Bonsai height, and H_U = 1000 (nPQFeaturesUseHeight): below it neither form is usable. (Bonsai is built;
+    // Falcon multisig's consensus switch is on too, and it is not usable before Falcon's height, also never here.)
     UpdateRegtestPQFeatures(10, 1000, 0);
     BOOST_CHECK(!PQRecipientRefusal(slh, std::nullopt, 100).has_value());
     r = PQRecipientRefusal(bonsai, CAmount(COIN), 100);

@@ -81,6 +81,7 @@ PoolClass ClassOfSolverType(txnouttype t)
 {
     switch (t) {
         case TX_PQPKH:        return PoolClass::TRANSPARENT_PQ;
+        case TX_PQMULTISIG:   return PoolClass::PQ_MULTISIG;
         case TX_PQCHANNEL:    return PoolClass::PQ_CHANNEL;
         case TX_VAULT:        return PoolClass::VAULT;
         case TX_VAULT_INTENT: return PoolClass::VAULT_INTENT;
@@ -115,7 +116,7 @@ std::vector<Vector> Vectors()
     const CScript pq2 = GetScriptForPQKey(fn);
     v.push_back({"pqpkh scheme 1", pq1, PoolClass::TRANSPARENT_PQ, 1, false});
     v.push_back({"pqpkh scheme 2", pq2, PoolClass::TRANSPARENT_PQ, 2, false});
-    // Near misses: 34 and 36 bytes, scheme byte OP_3, a wrong last opcode.
+    // Near misses: 34 and 36 bytes, a wrong last opcode; and scheme byte OP_3.
     {
         CScript s34 = CScript() << std::vector<unsigned char>(31, 0x77) << OP_1 << OP_CHECKPQSIG;
         v.push_back({"pq shape 34 bytes", s34, PoolClass::TRANSPARENT_ECC, 0, false});
@@ -123,7 +124,8 @@ std::vector<Vector> Vectors()
         v.push_back({"pq shape 36 bytes", s36, PoolClass::TRANSPARENT_ECC, 0, false});
         CScript s3(pq1.begin(), pq1.end());
         s3[33] = OP_3;
-        v.push_back({"pq scheme OP_3", s3, PoolClass::TRANSPARENT_ECC, 0, false});
+        // Bonsai is built (pq::BonsaiBuilt()): scheme 3 is a TX_PQPKH.
+        v.push_back({"pq scheme OP_3", s3, PoolClass::TRANSPARENT_PQ, 3, false});
         CScript sOp(pq1.begin(), pq1.end());
         sOp[34] = OP_CHECKSIG;
         v.push_back({"pq last opcode CHECKSIG", sOp, PoolClass::TRANSPARENT_ECC, 0, false});
@@ -790,7 +792,7 @@ struct FormsChain {
         EXPECT_EQ(valuepools::GetRecord(chain.at(5))->multisig, 0);
         valuepools::test::EraseFormsKey();
     }
-    ~FormsChain() { SetPQMultisigFormsBuiltForTest(false); }
+    ~FormsChain() { SetPQMultisigFormsBuiltForTest(true); }   // the switch (beta7 MS-3: on)
 
     //! The coin set: the multisig coin, unspent.
     valuepools::CoinWalk Walk() const

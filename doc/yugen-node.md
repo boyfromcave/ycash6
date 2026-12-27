@@ -1483,9 +1483,11 @@ pinned by kogany like the first. A replay refuses a field it does not know.
   network that has the height (no change where it is unset; rpcversion stays 14, PQ-D16).
 - Mempool log: each transaction removed at the boundary or after a reorg is logged always (not only under
   `-debug=mempool`), with its txid and the number removed with it. It stays unmined: the sender's wallet keeps
-  its inputs marked spent until it expires or is abandoned (`abandontransaction`), and the payment is then sent
-  again to a transparent, post-quantum or Yugen address. Its descendants may belong to other wallets.
-- Wallet: refused by name (`Sapling no-deposit: ... (bad-txns-sapling-no-deposit)`) where the next
+  its inputs marked spent until it expires (its `expiryheight`, 40 blocks after the block it was made for by
+  default, `-txexpirydelta`; this wallet has no `abandontransaction`), and the payment is then sent again to a
+  transparent, post-quantum or Yugen address (pq_payment_matrix.py checks the balance comes back at expiry). Its
+  descendants may belong to other wallets.
+- Wallet: refused by name (`Sapling no longer accepts new funds: ... (bad-txns-sapling-no-deposit)`) where the next
   block is at or above `W`, before any proof is made: `z_sendmany` from a transparent, post-quantum or
   `ANY_TADDR` source to a Sapling address (at the call), or to a unified address whose receiver the wallet
   picks is Sapling (in the operation, `TransactionEffects::ApproveAndBuild`); a `z_sendmany` from a Sapling
@@ -1494,7 +1496,7 @@ pinned by kogany like the first. A replay refuses a field it does not know.
   `z_shieldcoinbase` into Sapling, from a transparent or a post-quantum address, and `z_mergetoaddress` into
   Sapling (at the call; a merge of Sapling notes alone into Sapling is allowed); `z_sendmany` from the Yugen
   account to a Sapling address (at the call: its Sapling leg is a deposit); `yed_redeem` (and its VOID
-  release), `yed_claim` and `yed_withdrawbond` with a Sapling `to` (`bad-address: to: Sapling no-deposit
+  release), `yed_claim` and `yed_withdrawbond` with a Sapling `to` (`bad-address: to: Sapling no longer accepts new funds
   ...`, at the call, before any carrier or coin selection; `src/rpc/yellowbackwallet.cpp`, since
   `src/yellowback` is shared byte for byte with ycash-dd). `yed_sweepcarriers` never pays Sapling. Sapling to transparent, post-quantum or Yugen sends, with
   Sapling change, are unchanged.

@@ -104,6 +104,10 @@ from test_framework import yellowback_model as ym                  # noqa: E402
 # newest row is the tree's own (YELLOWBACK_RPC_VERSION, read from doc/yellowback-rpc-contract.json; the
 # clients step fails until a bump adds its row here).
 RPCVERSION_LADDER = [
+    # 15 is the post-quantum features of 6.25.0-beta7: getblockchaininfo.pqfeatures, wherever PQREADY has a height
+    # (regtest: implied by the Vault height); no yed_* shape change.
+    (15, "the post-quantum features: getblockchaininfo.pqfeatures",
+     lambda params, chain: "pqfeatures" in chain),
     # 14 is the PQREADY slot and its coinbase rule (doc/pqready.md): getblockchaininfo.upgrades gains the PQReady
     # entry wherever PQREADY has a height (regtest: implied by the Vault height); no yed_* shape change.
     (14, "the PQREADY slot: getblockchaininfo.upgrades PQReady, getblocktemplate.pqcoinbase",
@@ -157,6 +161,7 @@ USER, STOCK, POOLS, ATTESTORS, SEAT, HOLDER, CLAIMANT = 0, 1, (2, 3, 4), (5, 6, 
 STRATUM_POOL = 4
 DORMANT_AGENT = 6
 CANCELLER = 5                     # the attestor that cancels the wrong-price claim
+QUIET_MEMBER = 7                  # its agent is stopped over vault D's claim, so one member never signed at its refHeight
 MINT_CENTS, LOCK_BLOCKS = 10_000, 48
 IN_TERM_LOCK = 96                 # class A's longest regtest lock: the in-term vaults must still be in term after a slow window
 PRICE, CRASH = "50", "5"          # $100 at 300 % (class A) locks 6 YEC; at $5 those 6 YEC back $30 < $125: underwater
@@ -1099,6 +1104,10 @@ class Walk:
         self.step("cancel", "a wrong-price claim cancelled by one attestor: the vault ACTIVE again, the burn refunded (CAN-1)")
         stats0 = self.node(USER).yed_getstats()
         spk = self.node(USER).yed_getvault(self.vaults["D"])["scriptPubKey"]
+        # The co-signer must be a member that did not attest the crash at the claim's refHeight (C4b). Every running agent
+        # may have signed there, so node 7's agent is down over the claim: its statement is then the price it is given.
+        self.devnet("attestor", str(QUIET_MEMBER), "stop")
+        self.mine(1, quiet=True)
         res, claim = self.two_step(CLAIMANT, "yed_claim", self.vaults["D"], "", "")
         self.mine(1)
         v = self.call(USER, "yed_getvault", self.vaults["D"], keys=["status", "intents", "burnedCents"])
@@ -1119,8 +1128,9 @@ class Walk:
         # under C4b that cancel is the slashable kind, so the scenario needs an attestor that did not attest the crash there.
         self.fails(CANCELLER, "yed_buildcancel", claim + ":0", expect="cancel-cosign-needed")
         # The agents sign every ATTEST_INTERVAL blocks on their own phase, so whether node 5 attested at the claim's refHeight
-        # depends on the run's heights. If it did (cancel-statement-claimable), another member whose agent did not co-signs:
-        # yed_buildcancel takes any distinct current member's co-signature, and node 5 still builds and signs the cancel.
+        # depends on the run's heights. If it did (cancel-statement-claimable), another member co-signs (node 7 at the latest,
+        # whose agent was down at that height): yed_buildcancel takes any distinct current member's co-signature, and node 5
+        # still builds and signs the cancel.
         cos, refused = None, []
         for i in (CANCELLER,) + tuple(a for a in ATTESTORS + (SEAT,) if a != CANCELLER):
             try:
@@ -1137,6 +1147,7 @@ class Walk:
                     raise
             break
         self.ok(cos is not None, "a member co-signs the cancel (nodes refused: %s)" % (refused or "none"))
+        self.devnet("attestor", str(QUIET_MEMBER), "start")
         built = self.call(CANCELLER, "yed_buildcancel", claim + ":0", [cos["cosig"]],
                           keys=["required", "cancelsetid", "deadline", "refund", "cancelsRequired", "cosigners"])
         self.ok(built["cancelsRequired"] == 1 and built["cosigners"] == [cos["seq"]],

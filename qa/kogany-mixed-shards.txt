@@ -331,19 +331,19 @@ pair     yellowback_attest_wallet      report  W9     # attest
 pair     yellowback_attest_bond        report  W9     # attest
 pair     yellowback_chainviz           report  W9     # attest
 excluded pq_shared_blocks              no-shared-signatures: koganyd refuses a shared spend until package SS-10, which settles the group
-excluded pq_shared_relay               not-written: an empty script; the package that writes it settles its group
-excluded signrawtransaction_pq_shared  not-written: an empty script; the package that writes it settles its group
-excluded wallet_pq_shared              not-written: an empty script; the package that writes it settles its group
-excluded yellowback_pq_shared          not-written: an empty script; the package that writes it settles its group
+excluded pq_shared_relay               no-shared-signatures: written; relay of shared spends below and from the first-use height on two ycashd, the koganyd follower refuses a shared spend until package SS-10
+excluded signrawtransaction_pq_shared  no-shared-signatures: written (SS-3); its shared spends are mined, which a koganyd follower refuses until package SS-10
+excluded wallet_pq_shared              no-shared-signatures: written (SS-4); its shared spends are mined, which a koganyd follower refuses until package SS-10
+excluded yellowback_pq_shared          no-shared-signatures: written (SS-5); its vault and YED shared spends are mined, which a koganyd follower refuses until package SS-10
 excluded pq_shared_cross_line          no-shared-signatures: written (SS-12); its kogany leg is OtherLines, used when koganyd reports pqfeatures.sharedsignatures (SS-10)
-excluded pq_multisig_policy            not-written: an empty script; the package that writes it settles its group
-excluded pq_multisig_wallet            not-written: an empty script; the package that writes it settles its group
-excluded pq_multisig_sign              not-written: an empty script; the package that writes it settles its group
+excluded pq_multisig_policy            no-multisig: written; ycashd with and without -pqmultisigforms, the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
+excluded pq_multisig_wallet            no-multisig: written (MS-6a); runs -pqmultisigforms on every node, the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
+excluded pq_multisig_sign              no-multisig: written (MS-6b); its multisig spends are mined, the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
 excluded pq_multisig_mixed             no-multisig: written (MS-10); its kogany leg is OtherLines, used when koganyd reports pqfeatures.multisig (MS-9)
 excluded pq_multisig_update            no-multisig: written (MS-10); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
 excluded pq_bonsai_rule                no-bonsai: koganyd has no scheme 0x03 and no -pqbonsaiheight until package BZ-5, which settles the group
 excluded pq_bonsai_history             no-bonsai: as pq_bonsai_rule; node 0 is the released beta6 ycashd or its recording, which BZ-5 replays
-excluded wallet_pq_bonsai              not-written: an empty script; the package that writes it settles its group
+excluded wallet_pq_bonsai              no-bonsai: written (BZ-4); koganyd has no scheme 0x03 and no -pqbonsaiheight until package BZ-5
 excluded wallet_pq_bonsai_limit        no-bonsai: as pq_bonsai_rule; a Bonsai key of a ycashd wallet at its signature limit, which BZ-5 settles
 excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes Bonsai and post-quantum key records into a ycashd wallet file (db_dump/db_load), which BZ-5 settles
 excluded pq_bonsai_cross_line          no-bonsai: written (BZ-6); its kogany leg is OtherLines, used when koganyd reports pqfeatures.bonsai (BZ-5)
@@ -352,7 +352,7 @@ excluded pq_bonsai_yugen               no-bonsai: written (BZ-6); koganyd has no
 excluded pq_mempool_admit              measurement: TR-10's admission times on one ycashd; not a verdict to compare
 excluded pq_bonsai_update              no-bonsai: written (BZ-6); a beta6 ycashd updated in place, the koganyd leg waits for a beta7 koganyd with Bonsai (BZ-5)
 excluded pq_datadir_roundtrip          no-bonsai: written (TR-9); beta6 and beta7 ycashd on one directory, the koganyd legs wait for a beta7 koganyd with Bonsai (BZ-5) and the multisig pool
-excluded pq_index_forms                not-written: an empty script; the package that writes it settles its group
+excluded pq_index_forms                no-multisig: written (IN-12); one ycashd restarted in place with and without -pqmultisigforms, its -insightexplorer index compared with a -reindex ycashd; the koganyd leg waits for a beta7 koganyd with multisig (MS-9)
 excluded pq_beta7_mixed                no-bonsai: written (TR-6); its kogany leg needs koganyd with all three features (SS-10, MS-9, BZ-5)
 excluded pq_beta7_split                no-bonsai: written (TR-6); a beta6 ycashd beside beta7, the koganyd leg waits for a beta7 koganyd with the features
 excluded legacy_upgrade                no-follower: one ycashd 4.5.0 data directory upgraded in place by this ycashd, one node at a time; no network for a koganyd follower to join

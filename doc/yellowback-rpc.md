@@ -2126,14 +2126,14 @@ read it by position keep working. **Find pools by `id`, never by position.** The
 ### `getblockchaininfo.pqfeatures` (stock command; the post-quantum features of 6.25.0-beta7)
 
 Which of the three features this node has on this network, and from when. The full object, on a network where all are built and
-scheduled (540,000 is an example):
+scheduled (the fast testnet's values):
 
 ```
 "pqfeatures": {
   "peerminimum": 270400,
-  "sharedsignatures": { "height": 510400, "useheight": 540000, "nextblock": false },
-  "multisig":         { "height": 510400, "useheight": 540000, "nextblock": false, "maxk": 5, "maxn": 16 },
-  "bonsai":           { "height": 510400, "useheight": 540000, "nextblock": false }
+  "sharedsignatures": { "height": 510400, "useheight": 543210, "nextblock": false },
+  "multisig":         { "height": 510400, "useheight": 543210, "nextblock": false, "maxk": 5, "maxn": 16 },
+  "bonsai":           { "height": 510400, "useheight": 543210, "nextblock": false }
 }
 ```
 
@@ -3204,7 +3204,7 @@ for a bad argument, `RPC_WALLET_ERROR` otherwise.
 
 | Identifier | Raised by | When (provocation) |
 |---|---|---|
-| `bad-address` | `yed_mint` (`from`), `yed_redeem`, `yed_claim`, `yed_withdrawbond` (`to`) | the address is not an `s1…`/`sm…` or `ys1…` address of this network (a `yb…` YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a `yed_getnewaddress` result as `from`; or (ycash6, Sapling no-deposit, doc/yugen-node.md) `to` is a Sapling address and the next block is at or above the no-deposit height (`bad-address: to: Sapling no-deposit …`): give a transparent `to` |
+| `bad-address` | `yed_mint` (`from`), `yed_redeem`, `yed_claim`, `yed_withdrawbond` (`to`) | the address is not an `s1…`/`sm…` or `ys1…` address of this network (a `yb…` YED address, a Sprout address, nonsense), or its Sapling spending key is not in this wallet: pass a `yed_getnewaddress` result as `from`; or (ycash6, Sapling no-deposit, doc/yugen-node.md) `to` is a Sapling address and the next block is at or above the no-deposit height (`bad-address: to: Sapling no longer accepts new funds …`): give a transparent `to` |
 | `bad-mint-amount` | `yed_mint` | `cents` outside `[MIN_MINT, MAX_MINT]` |
 | `bad-xfer-amount` | `yed_send`, `yed_sendmany` | an amount outside `[MIN_OUTPUT, MAX_OUTPUT]` |
 | `insufficient-yec` | `yed_mint`, `yed_send`, `yed_sendmany`, `yed_claim` | the wallet (or the named `from` address) cannot cover collateral + fees from confirmed, unlocked outputs or notes (YED never pays the network fee): `yed_mint … <an empty s1… address>` |

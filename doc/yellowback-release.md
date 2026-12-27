@@ -89,7 +89,7 @@ a tag from the wrong one (it tells them apart by `src/vault/`):
 - **6.25.x** — the PQREADY line, `upgrade/pqready` (`src/yugen/` and `UPGRADE_PQREADY` in
   `src/consensus/params.h`): the PQREADY slot before Vault (`doc/pqready.md`), with Vault and Yugen.
   It packages as the Yugen line. Without a pairing tag, a strict proving run compares with ycash-dd's
-  `upgrade/pqready`, not its `upgrade/vault`. 6.25.0-beta6 is MINOR 25, REVISION 0, BUILD 5.
+  `upgrade/pqready`, not its `upgrade/vault`. 6.25.0-beta6 is MINOR 25, REVISION 0, BUILD 5; 6.25.0-beta7 is BUILD 6.
 
 Both are minor bumps over 6.20.0 because 6.20.x patch numbers belong to the upstream 6.20 line
 (miodragpop/ycash).
@@ -108,6 +108,10 @@ Both are minor bumps over 6.20.0 because 6.20.x patch numbers belong to the upst
 `_CLIENT_VERSION_*` defines to change there and fails on any other line.
 
 ## Procedure
+
+For a 6.25.x release read `upgrade/pqready` for `upgrade/vault` in the steps below, on ycash6 and on ycash-dd: ycash-dd's
+guard accepts the 6.25.x pairing tag `vault-params/v<V>` and compares with ycash6 `upgrade/pqready` while `v<V>` does not
+exist.
 
 1. **Bump the version** on a branch off `upgrade/vault`: the four numbers in `configure.ac`
    and `src/clientversion.h`, plus the title line of `README.md`. Run `qa/yellowback-audit.sh`.
