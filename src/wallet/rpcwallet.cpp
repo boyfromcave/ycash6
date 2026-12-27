@@ -7531,7 +7531,10 @@ private:
                 if (ps.isArray()) for (const auto& p : ps.getValues()) {
                     if (p["id"].getValStr() != id) continue;
                     const std::string s = p["state"].getValStr();
-                    if (s == "sent") {
+                    // the engine's states (yew yewd/yugen/wallet/src/store.rs PendingSend): "waiting" is
+                    // queued; "submitted" (an earlier engine's "sent") and "mined" carry the txid;
+                    // "unmined", "failed" and "invalid-record" end it
+                    if (s == "sent" || s == "submitted" || s == "mined") {
                         UniValue o(UniValue::VOBJ);
                         o.pushKV("txid", p["txid"]);
                         o.pushKV("route", "static");
@@ -7541,7 +7544,11 @@ private:
                     }
                     if (s != "waiting" && yugenwallet::UnrecordedTransfer())
                         throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: it is not known whether the queued payment was sent (" + p["error"].getValStr() + "); " + YUGEN_NOT_AGAIN);
-                    if (s != "waiting") throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: " + p["error"].getValStr());
+                    if (s == "unmined" || s == "failed" || s == "invalid-record") {
+                        const std::string e = p["error"].getValStr();
+                        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: queued payment " + s + (e.empty() ? "" : ": " + e));
+                    }
+                    if (s != "waiting") throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: queued payment in unknown state \"" + s + "\"; " + YUGEN_NOT_AGAIN);
                     found = true;
                 }
                 if (!found) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: queued payment " + id + " is not in the account's state: it is not known whether it was sent; " + YUGEN_NOT_AGAIN);

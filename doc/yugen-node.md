@@ -1218,7 +1218,13 @@ last one found, and sets the counter. So all change is found, and no tag on the 
 is then reported as sent, with its transaction. If the run ended while the node was still handing it on, `z_sendmany` fails with
 "it is not known whether the payment was sent" and the last block that can hold it; pay again only if `listtransactions` does
 not show it after that block. After the end of a run nothing it asked for is sent. If a session with the hosts ends so, the
-payments still queued are taken off the queue with the same answer, and not sent again.
+payments still queued are taken off the queue with the same answer, and not sent again. The engine's scan
+submits a transfer of an earlier run again when the node no longer knows it (it left the mempool): ycashd knows such a transfer
+by its txid in the `submitted` list the state held before the run, and counts it as no payment of that run. It is never
+the transaction a failed payment is answered with, and it takes no payment off the queue. The engine records a queued
+payment's transfer before it submits it, and the payment's own record after. If a run stopped in between, the payment would
+still wait and be sent a second time: before each run ycashd gives such a payment its recorded transfer (`queued` is the
+payment's id), so it follows that transfer and is sent again only if the transfer ends unmined.
 
 **One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
 or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each
@@ -1330,6 +1336,10 @@ balance call (a read would write keys); a new RPC for the status (balance reader
   `yugen-proof-b2`, `yew`). A checkout already at its pin is reused without a fetch.
   `yugen-sendbuild` and `yewd-yugen` build from the wallet (yew), whose `yewd/yugen/deps` is pointed
   at the same checkouts.
+  `yewd-yugen` is built with the cargo feature `node-seed`, the one build that takes the seed ycashd
+  hands it (`-seedfd=3`); yew's default build refuses it. yew's own `yewd/yugen/PINS` names older
+  `yugen-spec` and `yugen-proof-b2` revisions than `contrib/yugen-sendbuild/PINS`; ycashd builds
+  with its own PINS, so ycash6's revisions win.
 - Offline (default configure): depends vendors the helpers' crates.io dependencies into ycashd's
   vendored directory (`depends/Makefile`, `NO_YUGEN_HELPERS=1` to skip), so the helpers build from
   a cold cargo cache; see `doc/yugen-release.md`.

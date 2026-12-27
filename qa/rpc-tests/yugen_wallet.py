@@ -199,6 +199,11 @@ class YugenWalletTest(BitcoinTestFramework):
         self.mine_to(self.next_boundary())
         sent = self.wait_op(n0, op)
         atx = sent['txid']
+        # regression: the engine reports a queued payment it has sent as "submitted" (an earlier
+        # engine said "sent"); the operation returns its txid, it does not fail
+        assert_equal(sent['route'], 'static')
+        with open(os.path.join(self.options.tmpdir, 'node0', 'regtest', 'debug.log')) as f:
+            assert '"state":"submitted","to":' in f.read(), 'the pending send never passed through "submitted"'
         self.mine(1)
         # B finds it through the hosts at its own scheduled sync (the next boundary after the block)
         self.mine_to(self.next_boundary())

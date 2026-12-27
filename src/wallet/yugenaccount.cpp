@@ -1234,10 +1234,10 @@ static std::string ForeignState()
 
 // The transfers the running engine handed over (EngineSubmit), so that a run which fails afterwards is not taken for a payment
 // that was not made.
-struct Submitted { std::string txid, nf1; int expiry{0}; bool sent{false}; };
 static std::mutex submitMutex;
 static bool submitOpen = false;                 // an engine run is on
-static std::vector<Submitted> submitted;        // sent, or not known yet
+static std::vector<Handover> submitted;         // sent, or not known yet
+static std::set<std::string> submittedBefore;   // the transfers the state held as submitted when the run began
 static std::atomic<bool> unrecorded{false};     // a session with the hosts sent a payment that its state does not hold
 
 EngineSubmit::EngineSubmit(const CTransaction& tx) : txid(tx.GetHash().GetHex())
@@ -1245,24 +1245,97 @@ EngineSubmit::EngineSubmit(const CTransaction& tx) : txid(tx.GetHash().GetHex())
     std::lock_guard<std::mutex> g(submitMutex);
     if (!submitOpen) throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the engine run is over; not sent");
     const auto t = tx.GetYugenTransfer();
-    submitted.push_back({txid, t ? HexStr(t->nf[0].begin(), t->nf[0].end()) : "", (int)tx.nExpiryHeight});
+    submitted.push_back({txid, t ? HexStr(t->nf[0].begin(), t->nf[0].end()) : "", (int)tx.nExpiryHeight, false, submittedBefore.count(txid) > 0});
 }
 
 void EngineSubmit::Done(bool sent)
 {
     std::lock_guard<std::mutex> g(submitMutex);
-    const auto it = std::find_if(submitted.begin(), submitted.end(), [&](const Submitted& s) { return s.txid == txid; });
+    const auto it = std::find_if(submitted.begin(), submitted.end(), [&](const Handover& s) { return s.txid == txid; });
     if (it == submitted.end()) return;   // its run is over
     if (sent) it->sent = true;
     else submitted.erase(it);
 }
 
+// The start of an engine run on the account state `state`. The engine submits a transfer of its `submitted` list again when the
+// node no longer knows it (yew yewd/yugen/wallet/src/engine.rs follow_submitted, in every chain scan): such a handover is
+// marked `resent`, and is no payment of this run.
+void OpenSubmits(const UniValue& state)
+{
+    std::lock_guard<std::mutex> g(submitMutex);
+    submitOpen = true;
+    submitted.clear();
+    submittedBefore.clear();
+    const UniValue& list = find_value(state, "submitted");
+    if (list.isArray()) for (const auto& s : list.getValues())
+        if (s.isObject() && s["txid"].isStr()) submittedBefore.insert(s["txid"].get_str());
+}
+
 // The end of an engine run: nothing it asked for is sent from now on.
-static std::vector<Submitted> CloseSubmits()
+std::vector<Handover> CloseSubmits()
 {
     std::lock_guard<std::mutex> g(submitMutex);
     submitOpen = false;
+    submittedBefore.clear();
     return std::exchange(submitted, {});
+}
+
+const Handover* OwnPayment(const std::vector<Handover>& handed)
+{
+    for (auto it = handed.rbegin(); it != handed.rend(); ++it)
+        if (!it->resent) return &*it;
+    return nullptr;
+}
+
+std::vector<std::string> FailUnrecorded(UniValue& state, const std::vector<Handover>& handed)
+{
+    std::vector<std::string> lost;
+    const UniValue& sends = find_value(state, "pending_sends");
+    std::set<std::string> known;
+    if (sends.isArray()) for (const auto& p : sends.getValues()) known.insert(p["txid"].getValStr());
+    for (const auto& t : handed)
+        if (!t.resent && !known.count(t.txid)) lost.push_back(t.txid);
+    if (lost.empty() || !sends.isArray()) return lost;
+    UniValue out(UniValue::VARR);
+    for (UniValue p : sends.getValues()) {
+        if (p["state"].getValStr() == "waiting") {
+            p.pushKV("state", "failed");
+            p.pushKV("error", "the engine stopped during the payments");
+        }
+        out.push_back(p);
+    }
+    state.pushKV("pending_sends", out);
+    return lost;
+}
+
+bool FollowQueued(UniValue& state)
+{
+    const UniValue& sends = find_value(state, "pending_sends");
+    const UniValue& list = find_value(state, "submitted");
+    if (!sends.isArray() || !list.isArray()) return false;
+    bool changed = false;
+    UniValue out(UniValue::VARR);
+    for (UniValue p : sends.getValues()) {
+        if (p.isObject() && p["state"].getValStr() == "waiting" && p["id"].isNum()) {
+            // of several records of one payment: a mined one before a submitted one, then the latest
+            const UniValue* best = nullptr;
+            for (const auto& t : list.getValues()) {
+                if (!t.isObject() || !t["queued"].isNum() || t["queued"].getValStr() != p["id"].getValStr() || !t["txid"].isStr()) continue;
+                const std::string ts = t["state"].getValStr();
+                if (ts != "submitted" && ts != "mined") continue;   // "unmined": not paid, it is sent again
+                if (!best || ts == "mined" || (*best)["state"].getValStr() != "mined") best = &t;
+            }
+            if (best) {
+                p.pushKV("state", (*best)["state"]);
+                p.pushKV("txid", (*best)["txid"]);
+                p.pushKV("expiry", (*best)["expiry"]);
+                changed = true;
+            }
+        }
+        out.push_back(p);
+    }
+    if (changed) state.pushKV("pending_sends", out);
+    return changed;
 }
 
 bool UnrecordedTransfer()
@@ -1272,30 +1345,15 @@ bool UnrecordedTransfer()
 
 // After a session with the hosts, which sends the queued payments. A payment whose transfer the state does not hold would be
 // queued still and sent again: nothing stays queued then.
-static void NoteUnrecorded(const std::vector<Submitted>& sent)
+static void NoteUnrecorded(const std::vector<Handover>& handed)
 try {
-    if (sent.empty()) return;
-    bool lost = false;
+    if (handed.empty()) return;
     UniValue st = ReadStore();
-    const UniValue& sends = find_value(st, "pending_sends");
-    std::set<std::string> known;
-    if (sends.isArray()) for (const auto& p : sends.getValues()) known.insert(p["txid"].getValStr());
-    for (const auto& t : sent) {
-        if (known.count(t.txid)) continue;
-        unrecorded = lost = true;
-        LogPrintf("Yugen account: the state does not say that transfer %s of a queued payment was sent\n", t.txid);
-    }
-    if (!lost || !sends.isArray()) return;
-    UniValue out(UniValue::VARR);
-    for (UniValue p : sends.getValues()) {
-        if (p["state"].getValStr() == "waiting") {
-            p.pushKV("state", "failed");
-            p.pushKV("error", "the engine stopped during the payments");
-        }
-        out.push_back(p);
-    }
-    st.pushKV("pending_sends", out);
-    WritePrivate(StoreFile(), st.write(1), false);
+    const std::vector<std::string> lost = FailUnrecorded(st, handed);
+    if (lost.empty()) return;
+    unrecorded = true;
+    for (const auto& txid : lost) LogPrintf("Yugen account: the state does not say that transfer %s of a queued payment was sent\n", txid);
+    if (find_value(st, "pending_sends").isArray()) WritePrivate(StoreFile(), st.write(1), false);
 } catch (const UniValue& e) {
     LogPrintf("Yugen account: the queued payments: %s\n", find_value(e, "message").getValStr());
 }
@@ -1352,8 +1410,14 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     if (mapArgs.count("-yugenbundlerwait")) argv.push_back(strprintf("-yugenbundlerwait=%d", GetArg("-yugenbundlerwait", 8)));
     // N-A5: the seed lives in wallet.dat only; the engine gets it per call on fd 3, never argv, env or a file.
     CKeyingMaterial seed = AccountSeed();
-    if (!OwnState(ReadStore(), AccountFp()))
+    UniValue before = ReadStore();
+    if (!OwnState(before, AccountFp()))
         throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: " + ForeignState());
+    // before the engine can send such a payment a second time
+    if (FollowQueued(before)) {
+        LogPrintf("Yugen account: a queued payment whose transfer was recorded but not its payment (a run that stopped) follows that transfer\n");
+        WritePrivate(StoreFile(), before.write(1), false);
+    }
     if (method != "sync" && method != "syncstatus") RemoveDurably(UnusedFile());   // before it can give an address out
     struct Cap { explicit Cap(int c) { engineTipCap = c; } ~Cap() { engineTipCap = -1; } } cap(PrepareScan(seed, step));
     argv.push_back("-seedfd=3");
@@ -1362,11 +1426,7 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     if (timeoutSecs <= 0) timeoutSecs = GetArg("-yugenprovetimeout", 1800);
     int status = 0;
     bool timedOut = false;
-    {
-        std::lock_guard<std::mutex> g(submitMutex);
-        submitOpen = true;
-        submitted.clear();
-    }
+    OpenSubmits(before);
     std::string out = RunProcess(argv, timeoutSecs, status, timedOut, &seed);
     const auto handed = CloseSubmits();
     FinishRun();
@@ -1375,8 +1435,10 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     try {
         return EngineAnswer(out, status, timedOut, timeoutSecs);
     } catch (...) {
-        if (handed.empty() || !payment) throw;
-        const Submitted& tx = handed.back();
+        // its own transfer, never one of an earlier payment that this run's scan submitted again
+        const Handover* own = payment ? OwnPayment(handed) : nullptr;
+        if (!own) throw;
+        const Handover& tx = *own;
         if (!tx.sent)
             throw JSONRPCError(RPC_WALLET_ERROR, strprintf("Yugen account: it is not known whether the payment was sent (transaction %s). It can be mined up to block %d; "
                                                            "pay again only if listtransactions does not show it after that block", tx.txid, tx.expiry));
@@ -1430,7 +1492,7 @@ static bool LockEngine(std::unique_lock<std::timed_mutex>& g, int secs, const st
 
 int ReleasePendingSpend(const std::string& txid)
 {
-    // doc/yugen-bundler-first.md "Account transfers": the engine (yew ab5007faa) clears a note's pending spend only
+    // doc/yugen-bundler-first.md "Account transfers": the engine (yew 8171fc5c) clears a note's pending spend only
     // when the note's nullifier is mined, and has no call to release one; the node, which knows the transfer can no
     // longer be mined, clears it in the state file, between engine runs (engineMutex), as the engine writes it.
     std::unique_lock<std::timed_mutex> g(engineMutex, std::try_to_lock);

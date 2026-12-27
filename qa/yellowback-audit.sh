@@ -176,6 +176,7 @@ kogany_standin         # not a test: the stand-in koganyd for testing the mixed-
 yugen_wallet           # needs the two mailbox hosts (yugen-hostd, lightwalletd-dd) beside the helpers; run by hand (doc/yugen-node.md)
 yugen_wallet_encrypted # as yugen_wallet
 yugen_wallet_rescan    # as yugen_wallet
+yugen_wallet_resubmit  # as yugen_wallet
 spend_matrix           # as yugen_wallet; four parts of up to 30 minutes each (qa/yugen/run-spend-matrix.sh)
 kogany_pruned_edge     # by hand only: needs a pruned koganyd (KOGANY_PRUNED=1); kogany pruning assessment KP-2
 pqready_mixed          # by hand only: needs a koganyd with the PQREADY slot (KOGANY_BIN), which the mixed tier's pin (KOGANY_COMMIT) does not have yet; doc/pqready.md "Tests"
