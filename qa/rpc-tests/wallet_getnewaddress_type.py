@@ -79,6 +79,13 @@ class WalletGetNewAddressTypeTest(BitcoinTestFramework):
         assert_raises_rpc('the address type is given first, so there is no second argument', n0.getnewaddress, 'pq', 'pq')
         assert_raises_rpc('the address type is given first, so there is no second argument', n0.getnewaddress, 'p2pkh', '')
 
+        print('the help names every type the call accepts, "pqbonsai" included')
+        h = n0.help('getnewaddress')
+        for line in ('"p2pkh", "pq", "pqslh" or "pqbonsai": the address type',
+                     '"p2pkh", "pq", "pqslh" or "pqbonsai". "pq": a post-quantum address',
+                     'ycash-cli getnewaddress pqbonsai'):
+            assert line in h, 'expected %r in the help of getnewaddress' % line
+
 
 if __name__ == '__main__':
     WalletGetNewAddressTypeTest().main()
