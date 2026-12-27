@@ -32,6 +32,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -266,6 +267,23 @@ std::string Contextual(const CTransaction& tx, int h)
     return state.GetRejectReason().empty() ? "refused" : state.GetRejectReason();
 }
 
+const UniValue& Row(const std::string& name)
+{
+    for (const UniValue& v : Vectors()["cases"].getValues())
+        if (v["name"].get_str() == name) return v;
+    BOOST_FAIL("no row " + name);
+    return Vectors();
+}
+
+/** Judge of the row, with PQ_BONSAI or without it. */
+Verdict JudgeRow(const UniValue& v, bool bonsai)
+{
+    const auto tx = ParseTx(ParseHex(v["tx"].get_str()));
+    BOOST_REQUIRE(tx);
+    const auto sets = Sets(v);
+    return Judge(*tx, Coins(v), Flags(v, bonsai), strtoul(v["branchId"].get_str().c_str(), nullptr, 16), sets.get());
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pq_combined_tests, BasicTestingSetup)
@@ -447,6 +465,35 @@ BOOST_FIXTURE_TEST_CASE(standard_and_no_deposit_fields, RegtestFields)
     BOOST_CHECK_EQUAL(standardValid, 36U);
     BOOST_CHECK_EQUAL(noDeposit, 8U);
     BOOST_CHECK_EQUAL(noDepositRefused, 4U);
+}
+
+// The ruling in so many words: a scheme-3 group, leader plus member, verifies from the Bonsai height (PQ_BONSAI) and
+// is refused without the flag.
+BOOST_AUTO_TEST_CASE(bonsai_group)
+{
+    const UniValue& v = Row("a Bonsai group");
+    BOOST_CHECK(JudgeRow(v, true).roles == std::vector<std::string>({"LEADER", "MEMBER"}));
+    BOOST_CHECK(JudgeRow(v, true).inputs == std::vector<std::string>({"", ""}));
+    BOOST_CHECK(JudgeRow(v, false).inputs == std::vector<std::string>({ScriptErrorString(SCRIPT_ERR_PQ_SCHEME), ""}));
+
+    const UniValue& ten = Row("a group of ten Bonsai coins");
+    BOOST_CHECK(JudgeRow(ten, true).inputs == std::vector<std::string>(10, ""));
+    BOOST_CHECK_EQUAL(JudgeRow(ten, false).inputs[0], ScriptErrorString(SCRIPT_ERR_PQ_SCHEME));
+}
+
+// Mixed scheme-2 and scheme-3 (shared-signatures.md §2): a group is the coins of one script, so a Falcon group and a
+// Bonsai group sit side by side, each with its own leader, and an empty coin of the other scheme joins neither.
+BOOST_AUTO_TEST_CASE(mixed_falcon_and_bonsai)
+{
+    const UniValue& both = Row("a Falcon group and a Bonsai group");
+    BOOST_CHECK(JudgeRow(both, true).inputs == std::vector<std::string>(4, ""));
+    const std::vector<std::string> nb = JudgeRow(both, false).inputs;
+    BOOST_CHECK(std::count(nb.begin(), nb.end(), std::string(ScriptErrorString(SCRIPT_ERR_PQ_SCHEME))) == 1);
+
+    const std::string shared = ScriptErrorString(SCRIPT_ERR_PQ_SHARED), evalFalse = ScriptErrorString(SCRIPT_ERR_EVAL_FALSE);
+    BOOST_CHECK(JudgeRow(Row("a Falcon leader and an empty Bonsai coin"), true).inputs == std::vector<std::string>({evalFalse, shared}));
+    BOOST_CHECK(JudgeRow(Row("a Bonsai leader and an empty Falcon coin"), true).inputs == std::vector<std::string>({evalFalse, shared}));
+    BOOST_CHECK(JudgeRow(Row("a Falcon group and an empty Bonsai coin"), true).inputs == std::vector<std::string>({"", shared, ""}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
