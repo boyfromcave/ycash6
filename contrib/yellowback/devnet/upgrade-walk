@@ -104,6 +104,10 @@ from test_framework import yellowback_model as ym                  # noqa: E402
 # newest row is the tree's own (YELLOWBACK_RPC_VERSION, read from doc/yellowback-rpc-contract.json; the
 # clients step fails until a bump adds its row here).
 RPCVERSION_LADDER = [
+    # 15 is the post-quantum features of 6.25.0-beta7: getblockchaininfo.pqfeatures, wherever PQREADY has a height
+    # (regtest: implied by the Vault height); no yed_* shape change.
+    (15, "the post-quantum features: getblockchaininfo.pqfeatures",
+     lambda params, chain: "pqfeatures" in chain),
     # 14 is the PQREADY slot and its coinbase rule (doc/pqready.md): getblockchaininfo.upgrades gains the PQReady
     # entry wherever PQREADY has a height (regtest: implied by the Vault height); no yed_* shape change.
     (14, "the PQREADY slot: getblockchaininfo.upgrades PQReady, getblocktemplate.pqcoinbase",
