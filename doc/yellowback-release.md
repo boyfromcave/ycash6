@@ -109,6 +109,10 @@ Both are minor bumps over 6.20.0 because 6.20.x patch numbers belong to the upst
 
 ## Procedure
 
+For a 6.25.x release read `upgrade/pqready` for `upgrade/vault` in the steps below, on ycash6 and on ycash-dd: ycash-dd's
+guard accepts the 6.25.x pairing tag `vault-params/v<V>` and compares with ycash6 `upgrade/pqready` while `v<V>` does not
+exist.
+
 1. **Bump the version** on a branch off `upgrade/vault`: the four numbers in `configure.ac`
    and `src/clientversion.h`, plus the title line of `README.md`. Run `qa/yellowback-audit.sh`.
 2. **Write the notes** at `doc/release-notes/release-notes-<V>.md`. The release job refuses to run

@@ -140,8 +140,6 @@ the signature is made, as for a single signature; a key at its limit signs no gr
 
 ## Not verified
 
-- Every RPC path that makes, imports, exports or signs with a Bonsai key in a running node: they need Bonsai switched
-  on (`pq::BonsaiBuilt()`), which this tree does not do. They are tested at the unit level only.
 - A real kill of `ycashd` between the write of a count and the send (the unit test reads the file while the wallet
   holds it).
 - Key setup in custody mode takes much longer than in regular mode (the key's top tree has 65,536 one-time keys

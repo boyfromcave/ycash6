@@ -2126,14 +2126,14 @@ read it by position keep working. **Find pools by `id`, never by position.** The
 ### `getblockchaininfo.pqfeatures` (stock command; the post-quantum features of 6.25.0-beta7)
 
 Which of the three features this node has on this network, and from when. The full object, on a network where all are built and
-scheduled (540,000 is an example):
+scheduled (the fast testnet's values):
 
 ```
 "pqfeatures": {
   "peerminimum": 270400,
-  "sharedsignatures": { "height": 510400, "useheight": 540000, "nextblock": false },
-  "multisig":         { "height": 510400, "useheight": 540000, "nextblock": false, "maxk": 5, "maxn": 16 },
-  "bonsai":           { "height": 510400, "useheight": 540000, "nextblock": false }
+  "sharedsignatures": { "height": 510400, "useheight": 543210, "nextblock": false },
+  "multisig":         { "height": 510400, "useheight": 543210, "nextblock": false, "maxk": 5, "maxn": 16 },
+  "bonsai":           { "height": 510400, "useheight": 543210, "nextblock": false }
 }
 ```
 

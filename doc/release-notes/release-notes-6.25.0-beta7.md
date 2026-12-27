@@ -85,12 +85,18 @@ conventional fee). Recorded in the joining run on real nodes (yew `scripts/real-
 Who must upgrade
 ----------------
 
-- **Every fast-testnet node, miner and pool**, before `H_U`.
+- **Every fast-testnet node, miner and pool**, before block 543,209 (the block before `H_U`): from that tip nodes disconnect older peers.
 - **Light-wallet servers and wallets, before the node**: lightwalletd, YecWallet and YEW of this
   release accept `rpcversion` 15. Those of 6.25.0-beta6 accept at most 14 and refuse this node's
   Yellowback by name, so update them first. YecWallet is a desktop download: install its new release
   before you update the node it runs.
 - **Mainnet and the normal testnet: optional.**
+- **Nodes that set `-yugenhosts`** (#305, the Yugen wallet engine at yew `a52039a9`): plain HTTP
+  (`http://host[:port]` or `host:port`) is accepted only to a loopback host (`localhost`, 127.0.0.0/8,
+  `::1`); every other host needs `https://`. A 6.25.0-beta6 setting with `http://<remote host>` is
+  refused after the update: ycashd starts, but each Yugen account call fails with `-yugenhosts: <host>:
+  plain HTTP only to a loopback address (127.0.0.0/8, ::1, localhost); use https://<host>` until the
+  setting is changed.
 
 koganyd v1.9.0-ycash.beta7, released beside this one, carries the same rules.
 
