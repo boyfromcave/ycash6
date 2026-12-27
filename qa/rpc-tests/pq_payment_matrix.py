@@ -80,8 +80,8 @@ SCHEMES = {1: SLH, 2: FN, 3: BZ}
 RULE = 'bad-txns-sapling-no-deposit'
 MS_SAPLING_REFUSAL = 'A multisig payment pays transparent, post-quantum and multisig addresses only'
 # The wallet's refusal of a deposit into Sapling from W (wallet_tx_builder.cpp SaplingNoDepositMessage).
-NO_DEPOSIT_TEXT = ('Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, and this one '
-                   'would add %s (bad-txns-sapling-no-deposit). Send to a transparent, post-quantum or Yugen address; '
+NO_DEPOSIT_TEXT = ('Sapling no longer accepts new funds: from height %d no transaction may add value to the Sapling pool, and this one '
+                   'would add %s YEC (bad-txns-sapling-no-deposit). Send to a transparent, post-quantum or Yugen address; '
                    'Sapling notes can still be spent, with Sapling change.')
 HELPER = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 PAIR_YEWD = os.environ.get('PQ_MATRIX_YEWD')

@@ -21,8 +21,8 @@ Next release (beta7), changes since 6.25.0-beta6
   `nextblock`), the reject reason is `bad-txns-sapling-no-deposit` in place of `bad-txns-sapling-withdraw-only`, and
   the regtest option is `-saplingnodepositheight` in place of `-saplingwithdrawonlyheight`. The old names are not kept:
   a program that reads the field or the reason must know the new one, and the old option does nothing, so a
-  regtest that still passes it runs WITHOUT the rule: check that `getblockchaininfo` has `saplingNoDeposit`. Log lines and
-  refusal texts say "Sapling no-deposit". A data directory of 6.25.0-beta6 opens without `-reindex`, and
+  regtest that still passes it runs WITHOUT the rule: check that `getblockchaininfo` has `saplingNoDeposit`. Log lines say
+  "Sapling no-deposit"; the wallet's refusal texts begin "Sapling no longer accepts new funds:" and give the amount in YEC. A data directory of 6.25.0-beta6 opens without `-reindex`, and
   6.25.0-beta6 opens it again afterwards. A data directory (or a snapshot) that this release first made, or
   rebuilt with `-reindex`, is refused by 6.25.0-beta6 once its chain has reached the height. A directory whose two
   records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`. On regtest this

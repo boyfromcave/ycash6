@@ -1387,8 +1387,8 @@ bool TransactionEffects::InvolvesOrchard() const
 std::string SaplingNoDepositMessage(const Consensus::Params& consensus, CAmount added)
 {
     return strprintf(
-        "Sapling no-deposit: from height %d no transaction may add value to the Sapling pool, and this one "
-        "would add %s (bad-txns-sapling-no-deposit). Send to a transparent, post-quantum or Yugen address; "
+        "Sapling no longer accepts new funds: from height %d no transaction may add value to the Sapling pool, and this one "
+        "would add %s YEC (bad-txns-sapling-no-deposit). Send to a transparent, post-quantum or Yugen address; "
         "Sapling notes can still be spent, with Sapling change.",
         consensus.nSaplingNoDepositHeight, FormatMoney(added));
 }
