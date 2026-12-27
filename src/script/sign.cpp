@@ -7,6 +7,7 @@
 
 #include "script/sign.h"
 
+#include "crypto/pq/bonsai.h"
 #include "crypto/pq/scheme.h"
 #include "key.h"
 #include "keystore.h"
@@ -517,7 +518,9 @@ bool DummySignatureCreator::CreatePQSig(
     const CScript& scriptCode,
     uint32_t consensusBranchId) const
 {
-    if (!pq::IsKnownScheme(id.scheme) || !keystore->GetPQPubKey(id, vchPubKey))
+    // A Bonsai key is sized as the other plain schemes where the build has Bonsai (its signature is SigSize(3) bytes).
+    const bool plain = pq::IsKnownScheme(id.scheme) || (id.scheme == pq::SCHEME_BONSAI && pq::BonsaiBuilt());
+    if (!plain || !keystore->GetPQPubKey(id, vchPubKey))
         return false;
     vchSig.assign(pq::SigSize(id.scheme) + 1, 0);
     vchSig.back() = SIGHASH_ALL;

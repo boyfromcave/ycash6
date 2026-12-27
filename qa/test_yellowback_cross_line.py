@@ -160,7 +160,7 @@ class CrossLine(unittest.TestCase):
         self.assertIn("tree src/crypto/pq", text)
         self.assertIn("tree src/vault", text)
         self.assertIn("tree src/yellowback", text)
-        self.assertEqual(text.count("\nshim "), 12)
+        self.assertEqual(text.count("\nshim "), 17)
 
 
 if __name__ == "__main__":

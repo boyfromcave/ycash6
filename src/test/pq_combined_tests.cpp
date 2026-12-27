@@ -2,12 +2,332 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php .
 
-// Shared signatures, Falcon multisig and Bonsai together: none is implemented yet.
+// Shared signatures, Falcon multisig and Bonsai together: every case of test/data/pq_combined_vectors.json
+// (gen_pq_combined_vectors.py), judged by this node. Per case: the roles, the error of every input, the
+// verdict of the whole transaction, the refusal text of a transaction or policy row, the sigop counts, and
+// the inputs again without PQ_BONSAI where the row has noBonsai. Then one changed byte in each valid case.
+// If this file and the vectors disagree, the node is wrong until the specification says otherwise.
 
+#include "coins.h"
+#include "consensus/validation.h"
+#include "main.h"
+#include "policy/policy.h"
+#include "primitives/transaction.h"
+#include "script/interpreter.h"
+#include "script/pqshared.h"
+#include "script/sigcache.h"
+#include "streams.h"
+#include "util/strencodings.h"
+#include "vault/checker.h"
+#include "vault/state.h"
+#include "version.h"
+
+#include "test/data/pq_combined_vectors.json.h"
 #include "test/test_bitcoin.h"
 
 #include <boost/test/unit_test.hpp>
 
+#include <map>
+#include <memory>
+#include <set>
+#include <univalue.h>
+
+typedef std::vector<unsigned char> valtype;
+
+namespace {
+
+/** The spending height of the set checker: every member is current and live there. */
+const int64_t HEIGHT = 100;
+
+/** Rows whose extra loose pushes the models leave out of the flipped-byte check (test_pq_combined.py LOOSE). */
+const std::set<std::string> LOOSE = {"0xc2 runs in the scriptSig and 0xc3 in the output",
+                                     "a multisig input with an extra push below, beside a group",
+                                     "4001 signature operations and a multisig input with an extra push"};
+
+const UniValue& Vectors()
+{
+    static const UniValue doc = [] {
+        UniValue d;
+        BOOST_REQUIRE(d.read(std::string(json_tests::pq_combined_vectors, json_tests::pq_combined_vectors + sizeof(json_tests::pq_combined_vectors))));
+        BOOST_REQUIRE_EQUAL(d["format"].get_str(), "ycash-pq-combined-vectors-1");
+        return d;
+    }();
+    return doc;
+}
+
+CScript HexScript(const std::string& hex)
+{
+    const valtype b = ParseHex(hex);
+    return CScript(b.begin(), b.end());
+}
+
+std::optional<CTransaction> ParseTx(const valtype& raw)
+{
+    try {
+        CDataStream ss(raw, SER_NETWORK, PROTOCOL_VERSION);
+        CTransaction tx;
+        ss >> tx;
+        if (!ss.empty()) return std::nullopt;
+        return tx;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+valtype Raw(const CTransaction& tx)
+{
+    CDataStream ss(SER_NETWORK, PROTOCOL_VERSION);
+    ss << tx;
+    return valtype(ss.begin(), ss.end());
+}
+
+std::vector<CTxOut> Coins(const UniValue& v)
+{
+    std::vector<CTxOut> spent;
+    for (const UniValue& s : v["spent"].getValues()) spent.push_back(CTxOut(s["value"].get_int64(), HexScript(s["script"].get_str())));
+    return spent;
+}
+
+unsigned int Flags(const UniValue& v, bool bonsai)
+{
+    static const std::map<std::string, unsigned int> names = {
+        {"P2SH", SCRIPT_VERIFY_P2SH}, {"CHECKLOCKTIMEVERIFY", SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY},
+        {"CHECKSEQUENCEVERIFY", SCRIPT_VERIFY_CHECKSEQUENCEVERIFY}, {"VAULT", SCRIPT_VERIFY_VAULT}, {"PQ", SCRIPT_VERIFY_PQ},
+        {"PQ_FALCON", SCRIPT_VERIFY_PQ_FALCON}, {"PQ_BONSAI", SCRIPT_VERIFY_PQ_BONSAI}, {"STRICTENC", SCRIPT_VERIFY_STRICTENC}};
+    unsigned int flags = 0;
+    for (const UniValue& f : v["flags"].getValues()) {
+        BOOST_REQUIRE_MESSAGE(names.count(f.get_str()), f.get_str());
+        flags |= names.at(f.get_str());
+    }
+    return bonsai ? flags : flags & ~SCRIPT_VERIFY_PQ_BONSAI;
+}
+
+/** The signer sets of the row, current at HEIGHT and not released; null for a row without them, so every set
+ *  opcode fails closed (an empty state would hold every set as unknown, so released). */
+std::shared_ptr<vault::MemoryKV> Sets(const UniValue& v)
+{
+    if (!v.exists("sets")) return nullptr;
+    auto kv = std::make_shared<vault::MemoryKV>();
+    for (const UniValue& s : v["sets"].getValues()) {
+        const valtype id = ParseHex(s["setId"].get_str());
+        BOOST_REQUIRE_EQUAL(id.size(), 32U);
+        vault::SetId setId;
+        memcpy(setId.begin(), id.data(), 32);
+        vault::SetRecord rec;
+        rec.params.seats = s["members"].size();
+        rec.params.unlockThreshold = s["unlockThreshold"].get_int();
+        rec.params.cancelThreshold = s["cancelThreshold"].get_int();
+        rec.params.livenessWindow = 1000;
+        CDataStream sr(SER_DISK, PROTOCOL_VERSION);
+        sr << rec;
+        kv->data[vault::KeySet(setId)] = std::string(sr.begin(), sr.end());
+        for (const UniValue& m : s["members"].getValues()) {
+            const valtype key = ParseHex(m.get_str());
+            vault::MemberRecord member;
+            member.lastAct = HEIGHT;
+            CDataStream sm(SER_DISK, PROTOCOL_VERSION);
+            sm << member;
+            kv->data[vault::KeyMember(setId, CPubKey(key.begin(), key.end()))] = std::string(sm.begin(), sm.end());
+        }
+    }
+    return kv;
+}
+
+struct Verdict {
+    std::vector<std::string> inputs;
+    std::vector<std::string> roles;
+    std::string refusal; // CheckTransaction, then CheckTxInputs: empty if both pass
+    bool Valid() const
+    {
+        for (const std::string& e : inputs)
+            if (!e.empty()) return false;
+        return refusal.empty();
+    }
+};
+
+void SetCoins(CCoinsViewCache& view, const CTransaction& tx, const std::vector<CTxOut>& spent)
+{
+    for (size_t i = 0; i < spent.size() && i < tx.vin.size(); i++) {
+        CCoinsModifier coins = view.ModifyCoins(tx.vin[i].prevout.hash);
+        if (coins->vout.size() <= tx.vin[i].prevout.n) coins->vout.resize(tx.vin[i].prevout.n + 1);
+        coins->vout[tx.vin[i].prevout.n] = spent[i];
+        coins->nHeight = 1;
+    }
+}
+
+/** What this node says about the row's transaction and coins: the scripts with the chain's checker, the
+ *  transaction rules that the vectors name (bad-txns-inputs-duplicate, bad-txns-in-belowout). */
+Verdict Judge(const CTransaction& tx, const std::vector<CTxOut>& spent, unsigned int flags, uint32_t branch, const vault::MemoryKV* sets)
+{
+    Verdict out;
+    if (spent.size() != tx.vin.size()) {
+        out.refusal = "coins";
+        return out;
+    }
+    PrecomputedTransactionData txdata(tx, spent);
+    const auto roles = txdata.pqShared ? txdata.pqShared->roles : std::vector<PQShareRole>(tx.vin.size(), PQShareRole::NONE);
+    for (const PQShareRole r : roles) out.roles.push_back(r == PQShareRole::LEADER ? "LEADER" : r == PQShareRole::MEMBER ? "MEMBER" : "NONE");
+    const auto snapshot = sets ? std::make_shared<const vault::SetSnapshot>(*sets) : nullptr;
+    for (size_t i = 0; i < tx.vin.size(); i++) {
+        ScriptError err = SCRIPT_ERR_UNKNOWN_ERROR;
+        const vault::SetSigChecker checker(&tx, i, spent[i].nValue, false, txdata, snapshot, HEIGHT);
+        const bool ok = VerifyScript(tx.vin[i].scriptSig, spent[i].scriptPubKey, flags, checker, branch, &err);
+        BOOST_CHECK_EQUAL(ok, err == SCRIPT_ERR_OK);
+        out.inputs.push_back(err == SCRIPT_ERR_OK ? "" : ScriptErrorString(err));
+    }
+    CValidationState state;
+    if (!CheckTransactionWithoutProofVerification(tx, state)) {
+        out.refusal = state.GetRejectReason();
+    } else if (!tx.IsCoinBase()) {
+        CCoinsViewDummy base;
+        CCoinsViewCache view(&base);
+        SetCoins(view, tx, spent);
+        CValidationState inputs;
+        if (!Consensus::CheckTxInputs(tx, inputs, view, HEIGHT, Params().GetConsensus()) && inputs.GetRejectReason() == "bad-txns-in-belowout")
+            out.refusal = inputs.GetRejectReason();
+    }
+    return out;
+}
+
+/** AreInputsStandard, then the sigop limit, as AcceptToMemoryPool asks them. */
+std::string PolicyRefusal(const CTransaction& tx, const std::vector<CTxOut>& spent, uint32_t branch, const vault::MemoryKV* sets,
+                          unsigned int& pqSigOps, unsigned int& sigOps)
+{
+    CCoinsViewDummy base;
+    CCoinsViewCache view(&base);
+    SetCoins(view, tx, spent);
+    const auto snapshot = sets ? std::make_unique<const vault::SetSnapshot>(*sets) : nullptr;
+    pqSigOps = GetPQSigOpCount(tx, view);
+    sigOps = GetLegacySigOpCount(tx) + GetP2SHSigOpCount(tx, view) + pqSigOps;
+    if (!AreInputsStandard(tx, view, branch, snapshot.get())) return "bad-txns-nonstandard-inputs";
+    if (sigOps > MAX_STANDARD_TX_SIGOPS) return "bad-txns-too-many-sigops";
+    return "";
+}
+
+std::vector<std::string> Strings(const UniValue& a)
+{
+    std::vector<std::string> out;
+    for (const UniValue& s : a.getValues()) out.push_back(s.get_str());
+    return out;
+}
+
+std::string Join(const std::vector<std::string>& v)
+{
+    std::string s;
+    for (const std::string& e : v) s += "[" + e + "]";
+    return s;
+}
+
+/** The same transaction with one bit of byte `at` of input i's scriptSig changed. */
+CTransaction FlipScriptSig(const CTransaction& tx, size_t i, size_t at)
+{
+    CMutableTransaction m(tx);
+    m.vin[i].scriptSig[at] ^= 1;
+    return CTransaction(m);
+}
+
+} // namespace
+
 BOOST_FIXTURE_TEST_SUITE(pq_combined_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(case_vectors)
+{
+    const UniValue& cases = Vectors()["cases"];
+    BOOST_REQUIRE_EQUAL(cases.size(), 124U);
+    size_t judged = 0, valid = 0, inputs = 0, noBonsai = 0, transaction = 0, policy = 0, withSets = 0;
+    for (const UniValue& v : cases.getValues()) {
+        BOOST_TEST_CONTEXT(v["name"].get_str()) {
+            const auto tx = ParseTx(ParseHex(v["tx"].get_str()));
+            BOOST_REQUIRE(tx);
+            const std::vector<CTxOut> spent = Coins(v);
+            const uint32_t branch = strtoul(v["branchId"].get_str().c_str(), nullptr, 16);
+            const auto sets = Sets(v);
+            withSets += sets != nullptr;
+
+            const Verdict got = Judge(*tx, spent, Flags(v, true), branch, sets.get());
+            BOOST_CHECK_EQUAL(Join(got.roles), Join(Strings(v["roles"])));
+            BOOST_CHECK_EQUAL(Join(got.inputs), Join(Strings(v["inputs"])));
+            BOOST_CHECK_EQUAL(got.Valid(), v["valid"].get_bool());
+            inputs += got.inputs.size();
+
+            const std::string reasonClass = v["reasonClass"].get_str(), reason = v["reason"].get_str();
+            BOOST_CHECK_EQUAL(got.refusal, reasonClass == "transaction" ? reason : "");
+            transaction += reasonClass == "transaction";
+
+            // Policy: a row that is valid in a block (reasonClass empty or policy).
+            unsigned int pqSigOps = 0, sigOps = 0;
+            const std::string refusal = PolicyRefusal(*tx, spent, branch, sets.get(), pqSigOps, sigOps);
+            BOOST_CHECK_EQUAL(pqSigOps, (unsigned int)v["pqSigOps"].get_int());
+            BOOST_CHECK_EQUAL(sigOps, (unsigned int)v["sigOps"].get_int());
+            if (reasonClass.empty() || reasonClass == "policy") {
+                BOOST_CHECK_EQUAL(refusal, reason);
+                BOOST_CHECK_EQUAL(refusal != "bad-txns-nonstandard-inputs", v["standardInputs"].get_bool());
+                policy += reasonClass == "policy";
+            }
+
+            if (v.exists("noBonsai")) {
+                const Verdict without = Judge(*tx, spent, Flags(v, false), branch, sets.get());
+                BOOST_CHECK_EQUAL(Join(without.inputs), Join(Strings(v["noBonsai"]["inputs"])));
+                BOOST_CHECK(!without.Valid());
+                noBonsai++;
+            }
+            valid += v["valid"].get_bool();
+            judged++;
+        }
+    }
+    BOOST_CHECK_EQUAL(judged, 124U);
+    BOOST_CHECK_EQUAL(valid, 37U);
+    BOOST_CHECK_EQUAL(inputs, 532U);
+    BOOST_CHECK_EQUAL(noBonsai, 56U);
+    BOOST_CHECK_EQUAL(transaction, 2U);
+    BOOST_CHECK_EQUAL(policy, 6U);
+    BOOST_CHECK_EQUAL(withSets, 4U);
+}
+
+/** One changed bit in a valid case: in a scriptSig (its first, middle and last byte), in an output value, in a spent
+ *  coin's value or script. None is accepted (a byte that leaves no transaction counts as refused). */
+BOOST_AUTO_TEST_CASE(flipped_byte)
+{
+    size_t tried = 0, cases = 0;
+    for (const UniValue& v : Vectors()["cases"].getValues()) {
+        if (!v["valid"].get_bool() || LOOSE.count(v["name"].get_str())) continue;
+        BOOST_TEST_CONTEXT(v["name"].get_str()) {
+            const auto tx = ParseTx(ParseHex(v["tx"].get_str()));
+            BOOST_REQUIRE(tx);
+            const std::vector<CTxOut> spent = Coins(v);
+            const uint32_t branch = strtoul(v["branchId"].get_str().c_str(), nullptr, 16);
+            const unsigned int flags = Flags(v, true);
+            const auto sets = Sets(v);
+            BOOST_REQUIRE(Judge(*tx, spent, flags, branch, sets.get()).Valid());
+
+            auto refused = [&](const valtype& raw, const std::vector<CTxOut>& coins, const std::string& what) {
+                const auto bent = ParseTx(raw);
+                BOOST_CHECK_MESSAGE(!bent || !Judge(*bent, coins, flags, branch, sets.get()).Valid(), what);
+                tried++;
+            };
+            for (size_t i = 0; i < tx->vin.size(); i++) {
+                const size_t n = tx->vin[i].scriptSig.size();
+                for (const size_t at : {(size_t)0, n / 2, n - 1})
+                    if (n) refused(Raw(FlipScriptSig(*tx, i, at)), spent, strprintf("scriptSig %u byte %u", i, at));
+            }
+            if (!tx->vout.empty()) {
+                CMutableTransaction m(*tx);
+                m.vout[0].nValue ^= 1;
+                refused(Raw(CTransaction(m)), spent, "output 0 value");
+            }
+            for (size_t i = 0; i < spent.size(); i++) {
+                std::vector<CTxOut> coins = spent;
+                coins[i].nValue ^= 1;
+                refused(Raw(*tx), coins, strprintf("coin %u value", i));
+                coins = spent;
+                coins[i].scriptPubKey[coins[i].scriptPubKey.size() / 2] ^= 1;
+                refused(Raw(*tx), coins, strprintf("coin %u script", i));
+            }
+            cases++;
+        }
+    }
+    BOOST_CHECK_EQUAL(cases, 34U);
+    BOOST_CHECK_GT(tried, 500U);
+}
 
 BOOST_AUTO_TEST_SUITE_END()

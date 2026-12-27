@@ -22,6 +22,7 @@ docs/plans/beta7/sections/test-and-release.md). pq_bonsai_update.py and pq_multi
 """
 
 import os
+import subprocess
 import time
 
 from test_framework import pq
@@ -29,7 +30,7 @@ from test_framework import vault as v
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     PQREADY_BRANCH_ID, assert_equal, connect_nodes_bi, initialize_datadir, nuparams, p2p_port, signing_branch_id,
-    start_node, stop_node, sync_blocks,
+    start_node, stop_node, sync_blocks, zcashd_binary,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS, mine_block_raw, wif_to_secret
 from pq_bonsai_rule import bonsai_key, bonsai_spend
@@ -39,6 +40,7 @@ from pq_shared_cross_line import Y6_ONLY, skip_leg, strip_args
 PQ_H, H_FEATURE = 5, 130
 VALUE = 50000000
 FEE = 100000
+BETA6_COMMIT = '0378051b2'   # the v6.25.0-beta6 tag; --version prints it, a later build prints its own
 
 
 class Follower(object):
@@ -128,7 +130,9 @@ class DatadirRoundTripTest(BitcoinTestFramework):
             k.wait_tip(tip, 'follows node 0 before the switch')
             k.stop()
         stop_node(self.node, 0)
+        self.nodes = []
         self.node = start_node(0, self.options.tmpdir, self.node_args(new), binary=None if new else self.old_bin)
+        self.nodes = [self.node]   # a failed step still stops it: wait_bitcoinds waits for every started node
         assert_equal(self.node.getbestblockhash(), tip)
         for k in kogs:
             k.start(self.node_args(new), new)
@@ -143,6 +147,15 @@ class DatadirRoundTripTest(BitcoinTestFramework):
                 del kogs[:]
 
     def run_test(self):
+        self.kogs = []
+        try:
+            self.run_steps()
+        finally:
+            for k in self.kogs:
+                if k.node is not None and k.node.alive():
+                    k.stop()
+
+    def run_steps(self):
         self.old_bin = os.getenv('YCASHD_BETA6')
         if not self.old_bin:
             reason = 'YCASHD_BETA6 is not set (a 6.25.0-beta6 ycashd)'
@@ -152,6 +165,7 @@ class DatadirRoundTripTest(BitcoinTestFramework):
             raise AssertionError(reason)
         kb6, kb7 = os.getenv('KOGANY_BETA6_BIN'), os.getenv('KOGANY_BETA7_BIN')
         kogs = [Follower(k, self.options.tmpdir, kb6, kb7) for k in (0, 1)] if kb6 and kb7 else []
+        self.kogs = list(kogs)
         if not kogs:
             skip_leg('koganyd round trip', 'KOGANY_BETA6_BIN and KOGANY_BETA7_BIN are not both set')
         tmp = self.options.tmpdir
@@ -160,9 +174,12 @@ class DatadirRoundTripTest(BitcoinTestFramework):
         self.spks = self.forms()
 
         print('1. beta6 mines a block with an output of each form')
+        old_ver = subprocess.check_output([self.old_bin, '--version']).decode().splitlines()[0]
+        new_ver = subprocess.check_output([zcashd_binary(), '--version']).decode().splitlines()[0]
+        assert old_ver.endswith('v6.25.0-beta6-' + BETA6_COMMIT), 'YCASHD_BETA6 is not the 6.25.0-beta6 release: %s' % old_ver
+        assert BETA6_COMMIT not in new_ver, 'ZCASHD is the beta6 release, not this build: %s' % new_ver
         self.node = start_node(0, tmp, self.node_args(new=False), binary=self.old_bin)
-        sub = self.node.getnetworkinfo()['subversion']
-        assert ':6.25.0-beta6' in sub, 'YCASHD_BETA6 is not a 6.25.0-beta6 ycashd: %s' % sub
+        self.nodes = [self.node]
         for k in kogs:
             k.start(self.node_args(new=False), new=False)
         self.node.generate(101)
