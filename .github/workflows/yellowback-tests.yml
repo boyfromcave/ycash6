@@ -69,7 +69,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #
 # kogany, the third node line (kogany plan docs/plans/kogany/kogany-yellowback-plan.md §5, the
 # workspace's docs/plans/kogany/ci-design.md; 2026-11-01):
-#   vaults/kogany-compat was a node-line branch until the W9 gate (retired 2026-11-05, now a record).
+#   vaults/kogany-compat joins the node-line branches: its push tier is this line's own gate there.
 #   `build` keeps node-bin 30 days outside pull requests (the cross-repository consumers, yew's yewd
 #     gates and yolo's regtest, pin a commit), and tier `bin` runs `build` alone; `bin-refresh`
 #     dispatches it nightly on a branch whose tip has no node-bin with 7 days left.
@@ -78,14 +78,15 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #     scripts unchanged with kogany followers, one job per group of qa/kogany-mixed-shards.txt,
 #     `yewd-pair` runs the S-track pair shard (YEWD_BIN), and `mixed-gate` is the `mixed tier`
 #     check. Off unless the repository variable KOGANY_MIXED is 'true'; it runs on
-#     upgrade/vault and upgrade/yugen (push, pull_request, dispatch tier all) and on a
+#     vaults/kogany-compat and upgrade/vault (push, pull_request, dispatch tier all) and on a
 #     dispatch with tier mixed. It is never part of the `push tier` check.
 #   The sidecar nightly (kogany plan W9-a; K-3 as amended): tier `sidecar` runs `build`, `sidecars`,
 #     `koganyd` and `sidecar-rig`, the wallet-needing scripts of qa/kogany-mixed-shards.txt's
 #     sidecar group with KOGANY_SIDECAR=1 (every node a kogany plus a ycashd -connect'ed to it, the
 #     ycash6 test rig), one job per mixed group, report-only. `sidecar-fanout` dispatches it on
-#     upgrade/pqready every night when KOGANY_MIXED is 'true' (from the default branch's copy), unless
-#     the tip already had a green sidecar run.
+#     upgrade/pqready every night when KOGANY_MIXED is 'true' (from the default branch's copy),
+#     skipping a tip that already had a green sidecar run, as schedule-fanout does (2026-12-27; it
+#     dispatched on vaults/kogany-compat before).
 on:
   push:
     # The live line only (2026-12-23, compute): it runs once per pull request and once after a merge. A
@@ -321,14 +322,14 @@ env:
   # of the same file; no yed_* shape change).
   YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || '69c9f49f4e8de5a36d48f65de0376e8f1a69afb8' }}
   # The mixed tier's pins (workspace docs/plans/kogany/ci-design.md; bump by PR, never a branch tip).
-  # kogany: upgrade/pqready at 2dc4f38ca; its koganyd-bin artifact (any
+  # kogany: upgrade/pqready at 2dc4f38ca (the koganyd identity); its koganyd-bin artifact (any
   # kogany workflow) or, when that has expired or does not exist, a build at this commit (dev
   # profile, --features ycash). The binary is `koganyd` from that commit on (no zakurad-bin).
   KOGANY_REPO: boyfromcave/kogany
   KOGANY_COMMIT: 2dc4f38ca299b2172de9425e394d5e7332ecce93
-  # yew: upgrade/pqready at f3ddfb05c (yewd); its yewd-bin artifact (ci.yml), else a build here.
+  # yew: upgrade/pqready at 969f69da7 (yewd); its yewd-bin artifact (ci.yml), else a build here.
   YEW_REPO: boyfromcave/yew
-  YEW_COMMIT: f3ddfb05cd78764560fba18f08b1e6535e865fd9
+  YEW_COMMIT: 969f69da75c220597dbd8b4720d79d5770d7be07
   # The kogany chunks whose pending koganyd.toml rows the harness writes as keys (test_framework/
   # kogany.py KOGANY_LIVE; W5-f is on by default there). Moves with KOGANY_COMMIT.
   KOGANY_LIVE: W1-Y1,W2-b
@@ -370,9 +371,11 @@ jobs:
           if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; exit 0; fi
           gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier"
 
-  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on upgrade/pqready at 03:00 when the
-  # mixed tier is switched on (KOGANY_MIXED), skipped when the tip already had a green sidecar run
-  # (as schedule-fanout). Report-only. Like schedule-fanout, it takes effect from the default branch's copy.
+  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on upgrade/pqready (the line being built;
+  # vaults/kogany-compat until 2026-12-27) at 03:00 when the mixed tier is switched on (KOGANY_MIXED).
+  # Separate from schedule-fanout, whose tiers are the lead architect's, but with its skip: a tip whose
+  # commit already has a successful sidecar run is not run again. Like it, it takes effect from the
+  # default branch's copy.
   sidecar-fanout:
     if: github.event_name == 'schedule' && github.event.schedule == '0 3 * * *' && vars.KOGANY_MIXED == 'true'
     runs-on: ubuntu-22.04
@@ -390,7 +393,7 @@ jobs:
             -q '[.workflow_runs[] | select(.display_title | test("[(]sidecar[)]"))] | length')
           if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier sidecar; skipped"; exit 0; fi
           gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier=sidecar \
-            || echo "::warning::could not dispatch the sidecar tier on $branch"
+            || echo "::warning::could not dispatch the sidecar tier on $branch (its copy of this workflow has no sidecar tier)"
 
   # The nightly node-bin producer (workspace docs/plans/kogany/ci-design.md, "Artifact contracts"):
   # yew's yewd gates and yolo's regtest take ycashd from a node-bin of a push, schedule or dispatch
@@ -409,10 +412,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # upgrade/pqready is the line being built (2026-12-20); kogany's client legs take their ycashd
-        # from its node-bin (kogany-client-legs.yml, YCASH6_BRANCH). upgrade/vault and upgrade/yugen
-        # are records and no longer refreshed.
-        branch: [upgrade/pqready]
+        # upgrade/pqready is the line being built (2026-12-20). upgrade/vault stays while kogany's
+        # client legs take their ycashd from its node-bin (kogany-client-legs.yml, YCASH6_BRANCH);
+        # upgrade/yugen is a record and no longer refreshed.
+        branch: [upgrade/pqready, upgrade/vault]
     steps:
       - name: Dispatch tier bin when the tip's node-bin is missing or expires within 7 days
         env:
@@ -737,7 +740,7 @@ jobs:
   # Mixed tier (kogany plan §5 "mixed-regtest", §3b S0-S5; workspace docs/plans/kogany/ci-design.md).
   # The lead architect's switch is the repository variable KOGANY_MIXED ('true' turns it on; it
   # needs boyfromcave/zakura-common-ycash on GitHub, which kogany's [patch.crates-io] names). Then it
-  # runs on upgrade/vault and upgrade/yugen (push, pull_request into them, dispatch tier all)
+  # runs on vaults/kogany-compat and upgrade/vault (push, pull_request into them, dispatch tier all)
   # and on a dispatch with tier mixed on any ref; never on the other node-line branches.
   #
   # Why the binaries are resolved inside this run and not by workflow_run / repository_dispatch:
@@ -748,7 +751,7 @@ jobs:
   # three binaries (ycashd, koganyd, yewd) for 30 days, whatever the producer's retention.
   koganyd:
     needs: changes
-    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || inputs.tier == 'sidecar' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["upgrade/vault", "upgrade/yugen"]'), github.base_ref || github.ref_name))) }}
+    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || inputs.tier == 'sidecar' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault", "upgrade/yugen"]'), github.base_ref || github.ref_name))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
@@ -796,7 +799,7 @@ jobs:
   # yewd (the parity sidecar, kogany plan §3b) at YEW_COMMIT, as `koganyd` does for kogany.
   yewd:
     needs: changes
-    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["upgrade/vault", "upgrade/yugen"]'), github.base_ref || github.ref_name))) }}
+    if: ${{ github.event_name != 'schedule' && needs.changes.outputs.heavy == 'true' && vars.KOGANY_MIXED == 'true' && (inputs.tier == 'mixed' || (contains(fromJSON('["push", "all"]'), inputs.tier || 'push') && contains(fromJSON('["vaults/kogany-compat", "upgrade/vault", "upgrade/yugen"]'), github.base_ref || github.ref_name))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
