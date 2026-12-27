@@ -569,6 +569,26 @@ A block of one transaction with 45,000 member inputs (1,846,930 bytes) against o
 runs were 464.6 against 423.2 ms (9.8 % slower) and 736.9 against 414.6 ms: the load of the machine moves the result
 more than the bound, so the bound is to be read on an idle machine.
 
+`src/bench/pq_shared.cpp` (`bench_bitcoin`, `./configure --enable-bench --enable-online-rust`, same machine, under load:
+the minimum of the run): the checks a block makes for one transaction, the precomputed data and every input's script.
+One coin is never a group, so its row is the ordinary spend.
+
+| Scheme | Coins | Signed | Check, min (µs) |
+|---|---:|---|---:|
+| Falcon | 1 | one by one | 25.8 |
+| Falcon | 10 | one by one | 289.7 |
+| Falcon | 10 | shared | 27.8 |
+| Falcon | 50 | one by one | 1,576.4 |
+| Falcon | 50 | shared | 44.1 |
+| SLH-DSA | 1 | one by one | 327.9 |
+| SLH-DSA | 10 | one by one | 4,596.2 |
+| SLH-DSA | 10 | shared | 392.6 |
+| SLH-DSA | 50 | one by one | 16,261.3 |
+| SLH-DSA | 50 | shared | 435.9 |
+
+`PQSharedLargeSpentScripts`: the precomputed data of a group of two coins beside 98 coins of 10,000-byte scripts
+(`hashSpentCoins` reads every byte, about 1 MB): 1,111 µs, linear in the bytes the node has just loaded.
+
 A 6.25.0-beta6 node refuses the first block with a shared spend
 (`mandatory-script-verify-flag-failed (Script evaluated without error but finished with a false/empty top stack element)`),
 stays at its parent and gives its peer a score of 0.
@@ -614,9 +634,30 @@ at a second node that has not seen the transactions.
 
 The worst Bonsai block is not slower than the worst SLH-DSA block of the same run.
 
+`src/bench/pq_bonsai.cpp` (`bench_bitcoin`, same build and machine, the minimum of the run): one signature check
+(`pq::Verify`), one `OP_CHECKPQSIG` input through `VerifyScript` with the PQREADY flags, and one Bonsai signing.
+
+| Scheme | Verify, min (µs) | Input, min (µs) |
+|---|---:|---:|
+| SLH-DSA (1) | 245.7 | 278.1 |
+| Falcon (2) | 19.6 | 24.9 |
+| Bonsai (3) | 54.5 | 65.6 |
+
+A Bonsai signing (`pq::BonsaiSign`, which signs twice and compares): 61.6 ms.
+
 Tests: `qa/rpc-tests/pq_bonsai_rule.py`, `pq_bonsai_cross_line.py` (two nodes and the other lines across the height, a soak
 of the three schemes), `pq_bonsai_uses.py` (coinbase payout and its spend under the shielding rule, a shared group of ten,
 change), `pq_bonsai_update.py` (a beta6 node updated in place across a Bonsai output).
+
+Bonsai coins and Yugen (BZ-6 steps 3 and 3b, `qa/rpc-tests/pq_bonsai_yugen.py`, as run on this build):
+
+| Use | Result |
+|---|---|
+| Deposit by a Yugen leaf (`z_sendmany` from a `pqbonsai` address to a Yugen address) | accepted and mined: the `OP_3` coin is an ordinary input of the transfer |
+| Deposit inside a Yugen bundle, `OP_3` coin | refused, `bad-yugen-bundle-deposit-coin` (`DepositScriptOk`, `src/primitives/yugen.h`) |
+| Prover payout of a Yugen bundle to an `rqb…` script | **refused**, `bad-yugen-bundle-proof`: the bundle rule's payee table takes P2SH, P2PKH and schemes 1 and 2 only (the helper answers "bundle HostScript"). An SLH-DSA payee in the same bundle is paid |
+| Leaf deposit of a matured coinbase coin of scheme 1 or 2 from the wallet | refused by the wallet, "Insufficient funds: have 0.00": its Yugen deposit counts no coinbase coin; the coin stays unspent |
+
 
 ## Regtest
 
