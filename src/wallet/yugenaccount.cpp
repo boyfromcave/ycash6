@@ -1317,13 +1317,18 @@ bool FollowQueued(UniValue& state)
     UniValue out(UniValue::VARR);
     for (UniValue p : sends.getValues()) {
         if (p.isObject() && p["state"].getValStr() == "waiting" && p["id"].isNum()) {
+            // of several records of one payment: a mined one before a submitted one, then the latest
+            const UniValue* best = nullptr;
             for (const auto& t : list.getValues()) {
                 if (!t.isObject() || !t["queued"].isNum() || t["queued"].getValStr() != p["id"].getValStr() || !t["txid"].isStr()) continue;
                 const std::string ts = t["state"].getValStr();
                 if (ts != "submitted" && ts != "mined") continue;   // "unmined": not paid, it is sent again
-                p.pushKV("state", ts);
-                p.pushKV("txid", t["txid"]);
-                p.pushKV("expiry", t["expiry"]);
+                if (!best || ts == "mined" || (*best)["state"].getValStr() != "mined") best = &t;
+            }
+            if (best) {
+                p.pushKV("state", (*best)["state"]);
+                p.pushKV("txid", (*best)["txid"]);
+                p.pushKV("expiry", (*best)["expiry"]);
                 changed = true;
             }
         }

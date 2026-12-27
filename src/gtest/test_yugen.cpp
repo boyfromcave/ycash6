@@ -3558,6 +3558,20 @@ TEST(Yugen, QueuedPaymentFollowsItsRecordedTransfer)
     const std::string was = unmined.write();
     EXPECT_FALSE(yugenwallet::FollowQueued(unmined));
     EXPECT_EQ(unmined.write(), was);
+    // several records of one payment: a mined one before a submitted one, then the latest
+    const auto chosen = [](const std::string& records) {
+        UniValue st;
+        EXPECT_TRUE(st.read(R"({"submitted": [)" + records + R"(], "pending_sends": [{"id": 5, "state": "waiting", "txid": null}]})"));
+        EXPECT_TRUE(yugenwallet::FollowQueued(st));
+        return st["pending_sends"][0]["state"].get_str() + " " + st["pending_sends"][0]["txid"].get_str();
+    };
+    const auto rec = [](const std::string& id, const std::string& s) {
+        return R"({"txid": ")" + id + R"(", "state": ")" + s + R"(", "expiry": 100, "queued": 5})";
+    };
+    EXPECT_EQ(chosen(rec("a", "mined") + "," + rec("b", "submitted")), "mined a");
+    EXPECT_EQ(chosen(rec("a", "submitted") + "," + rec("b", "mined") + "," + rec("c", "submitted")), "mined b");
+    EXPECT_EQ(chosen(rec("a", "submitted") + "," + rec("b", "submitted") + "," + rec("c", "unmined")), "submitted b");
+    EXPECT_EQ(chosen(rec("a", "mined") + "," + rec("b", "mined")), "mined b");
     // a state without the lists
     UniValue none(UniValue::VOBJ);
     EXPECT_FALSE(yugenwallet::FollowQueued(none));

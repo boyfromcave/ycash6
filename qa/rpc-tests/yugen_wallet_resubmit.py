@@ -12,6 +12,8 @@ to account B's short address; a restart then empties its mempool.
    as sent with W's txid.
 2. A scan that submits W again while the payment is queued leaves it queued: it is sent at the next
    scheduled sync, and B receives it.
+3. With the state of a run that stopped between the record of the payment's transfer and the record of
+   the payment, the payment follows that transfer and is not sent a second time.
 
 The engine runs through a wrapper that names each run in which a transfer was submitted again, and,
 while a file exists, fails every run but a payment's (so the test chooses the run that submits W again).
@@ -159,6 +161,33 @@ class YugenWalletResubmitTest(YugenWalletTest):
         self.anchored(n1, b, zat(1))
         assert zat(known_balance(n1, b)) == zat(1)
         print('2 the queued payment %s was sent after W was submitted again: ok' % q)
+
+        # 3. the state of a run that stopped after the engine recorded the payment's transfer and before it recorded
+        # the payment: the payment waits beside its transfer. It follows that transfer and is not sent a second time.
+        stop_node(n0, 0)
+        st = self.state()
+        pid = next(p['id'] for p in st['pending_sends'] if p.get('txid') == q)
+        assert_equal([t['txid'] for t in st['submitted'] if t.get('queued') == pid], [q])
+        for p in st['pending_sends']:
+            if p['id'] == pid:
+                p.update(state='waiting', txid=None, expiry=None, tried_at=None)
+        with open(self.path('node0', 'regtest', 'yugenwallet', 'wallet.json'), 'w') as f:
+            json.dump(st, f)
+        self.nodes[0] = n0 = start_node(0, self.options.tmpdir, yugen_wallet.ARGS)
+        connect_nodes_bi(self.nodes, 0, 1)
+        sync_blocks(self.nodes, timeout=300)
+
+        def decided():
+            return [p for p in self.state()['pending_sends'] if p['id'] == pid and p['state'] != 'waiting']
+        self.mine_to(self.next_boundary())
+        p = self.wait_for('the payment follows its transfer', decided, timeout=600, mine_every=True)[0]
+        assert_equal((p['state'], p['txid']), ('mined', q))
+        self.mine_to(self.next_boundary() + 16)     # the sessions that would have sent it again
+        time.sleep(5)
+        assert_equal([t['txid'] for t in self.state()['submitted'] if t.get('queued') == pid], [q])
+        assert_equal(n0.getrawmempool(), [])
+        assert_equal(len(n1.z_listreceivedbyaddress(b, 0)), 1)
+        print('3 a payment waiting beside its recorded transfer follows it: ok')
 
 
 if __name__ == '__main__':
