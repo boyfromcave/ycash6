@@ -1891,6 +1891,9 @@ jobs:
       - name: kogany mixed shard manifest (every YELLOWBACK_SCRIPTS entry grouped or excluded)
         if: ${{ !cancelled() }}
         run: python3 qa/test_kogany_mixed_shards.py -v
+      - name: PQTransaction fuzz seeds equal gen_pq_tx_corpus.py's output
+        if: ${{ !cancelled() }}
+        run: python3 src/test/test_gen_pq_tx_corpus.py -v
       - name: Index profiles the functional scripts run under (report only; beta2 list item 17)
         # P0 default, P1 txindex, P2 insight, P3 lightwalletd, P4 module live (the address plan's section 6),
         # read from each script's flags or its "# index-profiles:" line, so a run says which profiles it tested.
@@ -2324,6 +2327,8 @@ jobs:
           # Every Yellowback* and Vault* target that has a fuzz.cpp (the vault primitive's target joins
           # when it is ported; ycash-dd has src/fuzzing/Vault), so a new target needs no edit here.
           targets=$(cd src/fuzzing && for d in Yellowback* Vault* PQ*; do [ -f "$d/fuzz.cpp" ] && echo "$d"; done; true)  # `; true`: the last glob may match nothing, and bash -e would end the step on that status
+          # PQTransaction (whole signed transactions, beta7 TR-7) runs in the weekly tier only.
+          targets=$(echo $targets | tr ' ' '\n' | grep -vx PQTransaction | tr '\n' ' ' || true)
           echo "fuzz targets:" $targets
           for t in $targets; do
             # bitcoind.cpp includes fuzz.cpp. Retargeting the symlink does not change the mtime
@@ -2819,7 +2824,10 @@ jobs:
             # which is wanted: a jemalloc malloc would shadow ASan's allocator.
             make -C src -j$(nproc) ycashd ycashd_LDFLAGS='$(RELDFLAGS) $(AM_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) -fsanitize=fuzzer,address'
             mkdir -p src/fuzzing/$t/output src/fuzzing/$t/merged src/fuzzing/$t/input src/fuzzing/$t/crashes
-            ASAN_OPTIONS=detect_leaks=0 src/ycashd src/fuzzing/$t/output src/fuzzing/$t/input -max_len=4096 -max_total_time=$budget || true
+            # PQTransaction's seeds are whole signed transactions of up to 34 kB (gen_pq_tx_corpus.py); a shorter
+            # max_len would cut every one of them.
+            max_len=4096; [ "$t" = PQTransaction ] && max_len=65536
+            ASAN_OPTIONS=detect_leaks=0 src/ycashd src/fuzzing/$t/output src/fuzzing/$t/input -max_len=$max_len -max_total_time=$budget || true
             # Crashes become permanent replay cases; the minimised corpus (seeds + new coverage) replaces input/.
             for c in src/fuzzing/$t/output/crash-*; do [ -f "$c" ] && cp "$c" "src/fuzzing/$t/crashes/$(date +%Y%m%d)-$(basename "$c")"; done
             ASAN_OPTIONS=detect_leaks=0 src/ycashd -merge=1 src/fuzzing/$t/merged src/fuzzing/$t/input src/fuzzing/$t/output
