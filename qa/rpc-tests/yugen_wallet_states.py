@@ -34,8 +34,9 @@ restores  one-time addresses given out between restores of one day, paid before 
           no number is given out that a restore does not find
 copies    one phrase in two wallets used in turn: each finds what was paid to the other's one-time addresses
 sendscan  a payment from the account during the scan is refused
-hostwords what the first host states with a note it gives, through a proxy (HOSTD only); a queued payment whose session loses its
-          outcome
+hostwords what the first host states with a note it gives, through a proxy (HOSTD only): its height and transaction change
+          nothing, an item over the engine's size limit stops the sessions until the host gives it no more; a queued payment
+          whose session loses its outcome
 hostreorg a payment to a short address on the new branch, in blocks the hosts were read for before (HOSTD only)
 hostheld  the same, the reorganisation during a session with the hosts, and seen first by a balance call's engine run
           (HOSTD only)
@@ -1121,8 +1122,10 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             n1 = self.fresh(pair)
             a = n1.z_getnewaddress('yugen')
             want = 0
-            for w in ({'height': 4294967295}, {'height': -1, 'txid': 7}, {'height': '5', 'txid': 'missing'}, {'height': 1.5, 'txid': 'x' * 70000},
-                      {'height': 'missing', 'twice': True}, {'height': 18446744073709551615, 'txid': None}):
+            # The height and the transaction of a note are those of its place in the tree (doc/yugen-node.md N-A6, "What
+            # ycashd adds to the state file"): the engine reads neither word of the host.
+            for w in ({'height': 4294967295}, {'height': -1, 'txid': 7}, {'height': '5', 'txid': 'missing'}, {'height': 1.5, 'txid': 'x' * 7000},
+                      {'height': 'missing', 'twice': True}, {'height': 18446744073709551615, 'txid': None}, {'txid': '00' * 32}):
                 words.clear()
                 words.update(w)
                 txid = self.pay(a, 2)
@@ -1132,7 +1135,22 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
                 self.settled(want)
                 assert_equal([x['blockheight'] for x in n1.z_listunspent(0) if x['txid'] == txid], [height])
             assert asked
+
+            print('   an item over the size limit')
+            # The engine reads at most 32,768 bytes of one item of a package list: no session ends, nothing is credited
+            # and no balance is final while the host gives such an item; the next session after that finds the payment.
             words.clear()
+            words['txid'] = 'x' * 70000
+            txid = self.pay(a, 2)
+            self.mine(20)
+            wait_for(lambda: 'too large' in (self.balance()['yugen_sync_incomplete'] or ''), 300)
+            b = self.balance()
+            assert b['yugen_status'] == 'scanning' and Decimal(b['yugen']) + Decimal(b['yugen_pending']) == want, b
+            assert self.zbalance(a) in (None, want)
+            words.clear()
+            want += 2
+            self.settled(want)
+            assert_equal([x['txid'] for x in n1.z_listunspent(0)].count(txid), 1)
             words['height'] = 4294967295
             left = want - 1 - Decimal('0.00255600')
             self.send(a, 1)
@@ -1141,8 +1159,9 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             print('   a queued payment')
             self.script('edits.py', EDITS % (sys.executable, self.edits(), WALLET))
             other = n0.z_getnewaddress('yugen')
-            for change in ("for p in st['pending_sends']:\n    if p['state'] == 'sent': p.update(state='failed', txid=None, error='no space left')",
-                           "if any(p['state'] == 'sent' for p in st['pending_sends']):\n    st, out, code = before, b'', 1"):
+            # the state of a payment handed over: 'submitted', and 'sent' with an earlier engine
+            for change in ("SENT = ('sent', 'submitted')\nfor p in st['pending_sends']:\n    if p['state'] in SENT: p.update(state='failed', txid=None, error='no space left')",
+                           "SENT = ('sent', 'submitted')\nif any(p['state'] in SENT for p in st['pending_sends']):\n    st, out, code = before, b'', 1"):
                 self.edits()
                 stop_node(n1, 1)
                 st = self.state()
