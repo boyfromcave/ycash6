@@ -199,6 +199,8 @@ class WalletAddressMatrixTest(BitcoinTestFramework):
         """The input bytes of n coins of one post-quantum address at `full` bytes each. Beta7 SS-4: where node shares
         signatures at the next block (pqfeatures.sharedsignatures), they take one signature, one full input and n - 1
         further coins of 41 bytes; ycash-dd has no shared signatures."""
+        if node.getnetworkinfo()['version'] // 1000000 != 6:
+            return n * full
         entry = node.getblockchaininfo().get('pqfeatures', {}).get('sharedsignatures')
         return full + (n - 1) * 41 if entry and entry['nextblock'] else n * full
 

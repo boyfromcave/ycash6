@@ -8317,7 +8317,7 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                     std::string shareError;
                     if (!SignPQSharedGroups(*this, txNew, allPrevOutputs, consensusBranchId, signFlags, done, shareError)) {
                         LogPrintf("CreateTransaction: shared signature: %s\n", shareError);
-                        strFailReason = _("Signing transaction failed");
+                        strFailReason = shareError.empty() ? _("Signing transaction failed") : shareError;
                         return false;
                     }
                     txNewConst = CTransaction(txNew);
@@ -8334,14 +8334,18 @@ bool CWallet::CreateTransaction(const vector<CRecipient>& vecSend, CWalletTx& wt
                         continue;
                     }
                     SignatureData sigdata;
-                    if (sign)
-                        signSuccess = ProduceSignature(TransactionSignatureCreator(this, &txNewConst, txdata, nIn, coin.first->vout[coin.second].nValue, SIGHASH_ALL), scriptPubKey, sigdata, consensusBranchId, signFlags);
-                    else
+                    std::string signError;
+                    if (sign) {
+                        TransactionSignatureCreator creator(this, &txNewConst, txdata, nIn, coin.first->vout[coin.second].nValue, SIGHASH_ALL);
+                        signSuccess = ProduceSignature(creator, scriptPubKey, sigdata, consensusBranchId, signFlags);
+                        signError = creator.SignError();
+                    } else
                         signSuccess = ProduceSignature(DummySignatureCreator(this), scriptPubKey, sigdata, consensusBranchId, signFlags);
 
                     if (!signSuccess)
                     {
-                        strFailReason = _("Signing transaction failed");
+                        // The key's own reason when it gave one (a Bonsai key at its limit: "pqbonsai-signature-limit").
+                        strFailReason = signError.empty() ? _("Signing transaction failed") : signError;
                         return false;
                     } else {
                         UpdateTransaction(txNew, nIn, sigdata);
