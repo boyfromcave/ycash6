@@ -91,9 +91,10 @@ Who must upgrade
   Yellowback by name, so update them first. YecWallet is a desktop download: install its new release
   before you update the node it runs.
 - **Mainnet and the normal testnet: optional.**
-- **Nodes that set `-yugenhosts`** (#305, the Yugen wallet engine at yew `a52039a9`): plain HTTP
+- **Nodes that set `-yugenhosts`** (#305, the Yugen wallet engine at yew `8171fc5c`): plain HTTP
   (`http://host[:port]` or `host:port`) is accepted only to a loopback host (`localhost`, 127.0.0.0/8,
-  `::1`); every other host needs `https://`. A 6.25.0-beta6 setting with `http://<remote host>` is
+  `::1`); every other host needs `https://`. A 6.25.0-beta6 setting that names a remote host as
+  `http://<host>` or as a bare `<host>:port` (6.25.0-beta6 took that form for any host) is
   refused after the update: ycashd starts, but each Yugen account call fails with `-yugenhosts: <host>:
   plain HTTP only to a loopback address (127.0.0.0/8, ::1, localhost); use https://<host>` until the
   setting is changed.
