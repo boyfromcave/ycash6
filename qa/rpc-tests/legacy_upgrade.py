@@ -160,18 +160,20 @@ class LegacyUpgradeTest(BitcoinTestFramework):
         shutil.rmtree(dst)
         shutil.copytree(src, dst)
         os.remove(os.path.join(dst, 'regtest', 'debug.log'))
-        try:
-            back = start_node(1, self.options.tmpdir, binary=LEGACY)
-        except Exception as e:
-            print("downgrade: 4.5.0 refused: %s" % str(e).splitlines()[0])
-        else:
-            stop_node(back, 1)
-            raise AssertionError("4.5.0 started on the upgraded directory; the release note says it refuses it")
-        rc = bitcoind_processes.pop(1).returncode
+        err_path = os.path.join(self.options.tmpdir, 'legacy-downgrade.stderr')
+        with open(err_path, 'w+') as err:
+            try:
+                back = start_node(1, self.options.tmpdir, binary=LEGACY, stderr=err)
+            except Exception as e:
+                print("downgrade: 4.5.0 refused: %s" % str(e).splitlines()[0])
+            else:
+                stop_node(back, 1)
+                raise AssertionError("4.5.0 started on the upgraded directory; the release note says it refuses it")
+            rc = bitcoind_processes.pop(1).returncode
+            err.seek(0)
+            stderr = err.read()
         assert rc is not None and rc > 0, "4.5.0 crashed on the upgraded directory (exit %s)" % rc
-        with open(os.path.join(dst, 'regtest', 'debug.log')) as f:
-            tail = f.read()[-2000:]
-        assert 'Please restart with -reindex' in tail, "4.5.0 refused without the -reindex message:\n" + tail
+        assert 'Please restart with -reindex' in stderr, "4.5.0 refused without the -reindex message:\n" + stderr
         wait_bitcoinds()
 
 
