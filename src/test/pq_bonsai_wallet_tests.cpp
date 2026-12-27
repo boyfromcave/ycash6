@@ -1002,6 +1002,34 @@ BOOST_AUTO_TEST_CASE(restore_from_the_seed)
     Cleanup(file);
 }
 
+BOOST_AUTO_TEST_CASE(restore_count_when_paid_before_spent)
+{
+    // The rescan sees the key paid (no signature yet), then its spends: the count is the chain's plus the margin.
+    for (int spends = 0; spends <= 2; spends++) {
+        WalletScope scope;
+        bitdb.MakeMock();
+        const std::string file = strprintf("pq_bonsai_wallet_paid_first_%d.dat", spends);
+        const MnemonicSeed seed = SeedOf(6);
+        const RawHDSeed raw = seed.RawSeed();
+        CPQKey k1;
+        BOOST_REQUIRE(DerivePQBonsaiKey(raw.data(), raw.size(), 1, pq::BonsaiMode::REGULAR, k1));
+        auto w = OpenWallet(file);
+        LOCK(w->cs_wallet);
+        BOOST_REQUIRE(w->SetMnemonicSeed(seed));
+        TopUpPQBonsaiKeys(*w);
+        NotePQBonsaiKeyUsed(*w, k1.GetID());
+        BOOST_CHECK_EQUAL(w->mapPQSigCount.at(k1.GetID()).nUsed, (uint64_t)PQ_BONSAI_RESTORE_MARGIN);
+        if (spends > 0) AddWalletTx(*w, BonsaiSpends(k1.PubKey(), spends, 8));
+        TopUpPQBonsaiKeys(*w);
+        TopUpPQBonsaiKeys(*w);   // a second pass keeps the count
+        BOOST_CHECK_EQUAL(w->mapPQSigCount.at(k1.GetID()).nUsed, (uint64_t)spends + PQ_BONSAI_RESTORE_MARGIN);
+        BOOST_CHECK(!w->mapPQSigCount.at(k1.GetID()).fExact);
+        BOOST_CHECK_EQUAL(RawDB(file).Count(k1.GetID())->nUsed, (uint64_t)spends + PQ_BONSAI_RESTORE_MARGIN);
+        w.reset();
+        Cleanup(file);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(encrypted_wallet)
 {
     WalletScope scope;
