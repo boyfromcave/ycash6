@@ -9,8 +9,7 @@ ycashd 4.5.0 (YCASHD_LEGACY) mines on regtest, funds a transparent and a Sapling
 stops. This node then opens the same data directory: without -reindex it refuses with the
 -reindex message (6.x cannot read a 4.5.0 block index), with -reindex it must show the same chain,
 value pools, balances, transactions and keys, and spend both kinds of funds. Last, 4.5.0
-is started again on a copy of the upgraded directory: it must refuse with the -reindex message
-or start on the same chain, never crash.
+is started again on a copy of the upgraded directory: it must refuse it with the -reindex message.
 
 Without YCASHD_LEGACY the test SKIPs.
 """
@@ -125,6 +124,8 @@ class LegacyUpgradeTest(BitcoinTestFramework):
             if new.getblockcount() == before['height']:
                 break
             time.sleep(0.1)
+        else:
+            raise AssertionError("the reindex never reached height %d (at %d)" % (before['height'], new.getblockcount()))
         wait_confirmed(new, z_tx)
         after = self.snapshot(new, taddr, zaddr, [t_tx, z_tx])
         # 6.x adds the transparent and Orchard pools; the pools 4.5.0 tracked must match
@@ -151,32 +152,26 @@ class LegacyUpgradeTest(BitcoinTestFramework):
         fee = -Decimal(new.gettransaction(z_spend)['fee'])           # the z->z fee leaves the Sapling pool
         assert fee > 0
         assert_equal(pools['sapling'], before['pools']['sapling'] - int(fee * 100000000))
-        height = new.getblockcount()
         stop_node(new, 0)
         self.nodes = []
 
-        # 3. Downgrade: 4.5.0 on a copy of the upgraded directory refuses cleanly or works.
+        # 3. Downgrade: 4.5.0 on a copy of the upgraded directory must refuse it with the -reindex message.
         src, dst = (os.path.join(self.options.tmpdir, n) for n in ('node0', 'node1'))
         shutil.rmtree(dst)
         shutil.copytree(src, dst)
         os.remove(os.path.join(dst, 'regtest', 'debug.log'))
         try:
             back = start_node(1, self.options.tmpdir, binary=LEGACY)
-            self.nodes = [back]
         except Exception as e:
-            rc = bitcoind_processes[1].returncode
-            print("downgrade: 4.5.0 refused, exit %s: %s" % (rc, str(e).splitlines()[0]))
-            assert rc is not None and rc > 0, "4.5.0 crashed on the upgraded directory (exit %s)" % rc
-            del bitcoind_processes[1]
-            with open(os.path.join(dst, 'regtest', 'debug.log')) as f:
-                tail = f.read()[-2000:]
-            print("downgrade log tail:\n" + tail)
-            assert 'Please restart with -reindex' in tail, "4.5.0 refused without the -reindex message"
+            print("downgrade: 4.5.0 refused: %s" % str(e).splitlines()[0])
         else:
-            assert_equal(back.getblockcount(), height)
-            print("downgrade: 4.5.0 started on the upgraded directory at height %d" % height)
             stop_node(back, 1)
-            self.nodes = []
+            raise AssertionError("4.5.0 started on the upgraded directory; the release note says it refuses it")
+        rc = bitcoind_processes.pop(1).returncode
+        assert rc is not None and rc > 0, "4.5.0 crashed on the upgraded directory (exit %s)" % rc
+        with open(os.path.join(dst, 'regtest', 'debug.log')) as f:
+            tail = f.read()[-2000:]
+        assert 'Please restart with -reindex' in tail, "4.5.0 refused without the -reindex message:\n" + tail
         wait_bitcoinds()
 
 
