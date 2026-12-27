@@ -118,6 +118,33 @@ bool Read(const std::string& hex, valuepools::Record& r)
 
 BOOST_FIXTURE_TEST_SUITE(pq_forms_tests, RegtestSetup)
 
+// Without -pqmultisigforms the multisig forms are on: the built default (MS-3), not a regtest option.
+BOOST_AUTO_TEST_CASE(multisig_forms_on_by_default)
+{
+    BOOST_CHECK_EQUAL(mapArgs.count("-pqmultisigforms"), 0U);
+    BOOST_CHECK(PQMultisigFormsBuilt());
+    txnouttype type;
+    std::vector<std::vector<unsigned char>> sol;
+    const uint256 h = uint256S("11");
+    BOOST_CHECK(Solver(CScript() << std::vector<unsigned char>(h.begin(), h.end()) << OP_2 << OP_CHECKPQMULTISIG, type, sol));
+    BOOST_CHECK_EQUAL(type, TX_PQMULTISIG);
+}
+
+// Bonsai has a height on the fast testnet only (BZ-3): none on mainnet, the slow and the legacy testnet.
+BOOST_AUTO_TEST_CASE(bonsai_height_fast_testnet_only)
+{
+    const int never = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().pqBonsaiHeight, never);
+    const std::string before = SelectedTestnetProfile();
+    for (const std::string& profile : {CBaseChainParams::TESTNET_SLOW, CBaseChainParams::TESTNET_LEGACY}) {
+        SelectTestnetProfile(profile);
+        BOOST_CHECK_MESSAGE(Params(CBaseChainParams::TESTNET).GetConsensus().pqBonsaiHeight == never, profile);
+    }
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::TESTNET).GetConsensus().pqBonsaiHeight, 510400);
+    if (!before.empty()) SelectTestnetProfile(before);
+}
+
 // With the multisig forms forced off: no new script type, address, index type or pool class for them.
 BOOST_AUTO_TEST_CASE(multisig_forms_off)
 {
