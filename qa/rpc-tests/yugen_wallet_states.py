@@ -183,6 +183,18 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         connect_nodes_bi(self.nodes, 0, 1)
         return self.nodes[1]
 
+    def mine_to(self, top):
+        """Blocks up to `top`, and the hosts read up to them. A session with the hosts reads at most 1,536 blocks and there is
+        one per 16 blocks: of more blocks at once only 1,536 are read until the next boundary's block, which never comes here."""
+        n0 = self.nodes[0]
+        while n0.getblockcount() < top:
+            self.mine(min(500, top - n0.getblockcount()))
+            if HOSTD:
+                try:
+                    wait_for(lambda: self.state().get('host_synced') == n0.getblockcount() // 16 * 16, 900)
+                except AssertionError:
+                    raise AssertionError('mine_to(%d): at block %d host_synced is %s' % (top, n0.getblockcount(), self.state().get('host_synced')))
+
     def off_boundary(self):
         """To the block after a 16-block boundary's middle: no host session falls due in the next few blocks."""
         while self.nodes[0].getblockcount() % 16 != 4:
@@ -764,8 +776,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         for _ in range(12):
             self.pay(a, 1)
         last = (n0.getblockcount() // PERIOD + 1) * PERIOD - 1
-        while n0.getblockcount() < last:
-            self.mine(min(500, last - n0.getblockcount()))
+        self.mine_to(last)
         self.settled(12)
         self.settled_or_scanned(last)
         stop_node(n1, 1)
@@ -961,8 +972,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             self.restart(wipe='wallet')
             self.settled(want)
         old, (day, number) = self.onetime()
-        for _ in range(10):
-            self.mine(DAY // 2)
+        self.mine_to(self.nodes[0].getblockcount() + 5 * DAY)
         self.settled(want)
         self.restart(wipe='wallet')
         self.settled(want)
@@ -1035,7 +1045,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         swap('B', 'A')
         want = 0
         for days in (2, 9):
-            self.mine((n0.getblockcount() // DAY + days) * DAY + 20 - n0.getblockcount())
+            self.mine_to((n0.getblockcount() // DAY + days) * DAY + 20)
             self.settled(want)
             a, (day, number) = self.onetime()
             self.pay(a, days)
@@ -1366,9 +1376,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.pay(a, 7)
         self.mine(20)
         self.settled(7)
-        top = (issued[-1][0] + 9) * DAY + 20
-        while n0.getblockcount() < top:
-            self.mine(min(500, top - n0.getblockcount()))
+        self.mine_to((issued[-1][0] + 9) * DAY + 20)
         self.settled(7)
         for _ in range(2):
             self.restart(['-rescan', '-yugenscanchunk=500'])
@@ -1380,8 +1388,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
             assert set(issued) <= have
             print('   listed: at most %d, after the scan %d' % (most, len(have)))
             assert most <= 45 + 40, most
-        for _ in range(4):
-            self.mine(DAY // 2)
+        self.mine_to(n0.getblockcount() + 2 * DAY)
         self.settled(7)
         for _ in range(2):
             self.restart(['-rescan'])
@@ -1398,8 +1405,7 @@ class YugenWalletStatesTest(YugenWalletRestoreTest):
         self.settled(9)
         unpaid = {tuple(x) for x in self.state()['requests']} - {(day, number), issued[-1]}
         assert unpaid
-        for _ in range(18):
-            self.mine(DAY // 2)
+        self.mine_to(n0.getblockcount() + 9 * DAY)
         self.settled(9)
         self.mine(20)
         self.settled(9)
