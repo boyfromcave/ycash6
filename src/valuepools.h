@@ -21,6 +21,7 @@ class CBlock;
 class CBlockIndex;
 class CBlockUndo;
 class CChainParams;
+class CCoins;
 class CScript;
 class CTxOut;
 
@@ -147,6 +148,22 @@ void BlockConnected(const CBlock& block, const CBlockUndo& blockundo, const CBlo
  */
 bool Fill(const CChainParams& chainparams, const std::function<bool()>& interrupted, std::string& err);
 
+/** Visits every transaction's unspent coins in the coin database (CCoinsViewDB::ForEachCoins). */
+typedef std::function<bool(const std::function<bool(const uint256&, const CCoins&)>&)> CoinWalk;
+
+/**
+ * Coins of the two new forms made by a release that did not know them (beta7 IN-12, contract §2.6): a Bonsai output
+ * `0x20 <32> OP_3 OP_CHECKPQSIG` and a multisig output `0x20 <32> OP_2 OP_CHECKPQMULTISIG`, where this build has the
+ * form. Such a release (6.25.0-beta6) counted them as transparent_ecc and wrote no address index row. init.cpp calls this
+ * once, before Fill, holding cs_main, with the coin database flushed. It does nothing when the store's last block written
+ * by a build with the same forms (key 'F') is its last block written ('B'). Else it walks the coin set once: with no
+ * such coin it writes 'F'; with some, it adds their missing address index rows (with -insightexplorer / -lightwalletd)
+ * and moves 'B' to the parent of the lowest one, so that Fill counts the blocks from there again; where a block from there
+ * on is not on disk (pruned) it sets the two amounts of the tip's record from the coins instead. No coin of these forms
+ * can have been spent by such a release, so the result equals a fresh sync. Never throws; a failure is logged.
+ */
+void CatchUpForms(const CChainParams& chainparams, const CoinWalk& walk, const std::function<bool()>& interrupted);
+
 /** The record of a block, or nullopt when the index does not cover it. The genesis block's is computed. */
 std::optional<Record> GetRecord(const CBlockIndex* pindex);
 
@@ -166,6 +183,12 @@ void Reset();
 void SetBlockReader(std::function<bool(const CBlockIndex*, CBlock&, CBlockUndo&)> reader);
 /** Every write of the store throws dbwrapper_error, as a full or failing disk does. */
 void SetFailWrites(bool fail);
+/** Erases key 'F', as a store written last by 6.25.0-beta6 lacks it. */
+void EraseFormsKey();
+/** Writes key 'F' as (hash, this build's forms), as a build with the forms leaves it before an older build moves 'B'. */
+void WriteFormsKey(const uint256& hash);
+/** Runs of the coin walk in CatchUpForms since the last Reset. */
+int FormWalks();
 } // namespace test
 
 } // namespace valuepools

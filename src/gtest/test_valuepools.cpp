@@ -15,6 +15,8 @@
 #include "main.h"
 #include "pubkey.h"
 #include "random.h"
+#include "coins.h"
+#include "script/pqmultisig.h"
 #include "script/script.h"
 #include "script/standard.h"
 #include "streams.h"
@@ -754,5 +756,123 @@ TEST(ValuePools, WriteFailureLeavesTheIndexUnmonitoredUntilRestart)
     EXPECT_FALSE(valuepools::GetRecord(&i4).has_value());
 
     valuepools::Close();
+    fs::remove_all(dir);
+}
+
+namespace {
+//! A store last written by a build without the forms (6.25.0-beta6): FakeChain filled with the forms off, key 'F' gone.
+struct FormsChain {
+    FakeChain chain{5};
+    const uint256 policyHash = Hash32(0x5a);
+    const CScript multisig = CScript() << std::vector<unsigned char>(policyHash.begin(), policyHash.end()) << OP_2 << OP_CHECKPQMULTISIG;
+    uint256 txid;
+    std::vector<Record> expectedOn; //!< the records a build with the forms computes
+
+    explicit FormsChain(const fs::path& dir)
+    {
+        // Block 3's coinbase also pays 500 to a Falcon multisig policy.
+        CMutableTransaction cb(chain.blocks[3].vtx[0]);
+        cb.vout.push_back(CTxOut(500, multisig));
+        chain.blocks[3].vtx[0] = CTransaction(cb);
+        txid = chain.blocks[3].vtx[0].GetHash();
+        std::string err;
+        SetPQMultisigFormsBuiltForTest(true);
+        expectedOn.push_back(chain.expected[0]);
+        for (int h = 1; h <= 5; h++) {
+            Record r;
+            EXPECT_TRUE(valuepools::ApplyBlock(expectedOn.back(), chain.blocks[h], chain.undos[h], r, err)) << err;
+            expectedOn.push_back(r);
+        }
+        SetPQMultisigFormsBuiltForTest(false);
+        valuepools::test::SetSeed(std::nullopt);
+        valuepools::Open(dir, true);
+        EXPECT_TRUE(FillNow(err)) << err;
+        EXPECT_EQ(valuepools::GetRecord(chain.at(5))->multisig, 0);
+        valuepools::test::EraseFormsKey();
+    }
+    ~FormsChain() { SetPQMultisigFormsBuiltForTest(false); }
+
+    //! The coin set: the multisig coin, unspent.
+    valuepools::CoinWalk Walk() const
+    {
+        return [this](const std::function<bool(const uint256&, const CCoins&)>& visit) {
+            CCoins coins(chain.blocks[3].vtx[0], 3);
+            for (size_t n = 0; n + 1 < coins.vout.size(); n++) coins.vout[n].SetNull();
+            return visit(txid, coins);
+        };
+    }
+    void CatchUp(const valuepools::CoinWalk& walk) const
+    {
+        LOCK(cs_main);
+        valuepools::CatchUpForms(Params(), walk, []() { return false; });
+    }
+};
+} // namespace
+
+TEST(ValuePools, CoinsOfTheNewFormsMadeBeforeTheUpdate)
+{
+    SelectParams(CBaseChainParams::REGTEST);
+    const fs::path dir = fs::temp_directory_path() / fs::unique_path("valuepools-%%%%-%%%%");
+    std::string err;
+    {
+        FormsChain fc(dir);
+        ASSERT_EQ(fc.expectedOn[5].multisig, 500);
+        // Forms on: the walk finds the coin, the blocks from its height are counted again: a fresh sync's records.
+        SetPQMultisigFormsBuiltForTest(true);
+        fc.CatchUp(fc.Walk());
+        EXPECT_EQ(valuepools::test::FormWalks(), 1);
+        ASSERT_TRUE(FillNow(err)) << err;
+        for (int h = 0; h <= 5; h++) EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(h)) == fc.expectedOn[h]) << h;
+        EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(2)) == fc.chain.expected[2]);
+        // The next start has nothing to do: no walk.
+        fc.CatchUp(fc.Walk());
+        ASSERT_TRUE(FillNow(err)) << err;
+        EXPECT_EQ(valuepools::test::FormWalks(), 1);
+        // A build with other forms (here: without) walks again; it finds no coin of a form it knows and writes 'F'.
+        SetPQMultisigFormsBuiltForTest(false);
+        fc.CatchUp(fc.Walk());
+        EXPECT_EQ(valuepools::test::FormWalks(), 2);
+        fc.CatchUp(fc.Walk());
+        EXPECT_EQ(valuepools::test::FormWalks(), 2);
+        valuepools::Close();
+    }
+    {
+        // A walk that stops (here: at once) changes nothing; the next start repeats it and ends right.
+        FormsChain fc(dir);
+        SetPQMultisigFormsBuiltForTest(true);
+        {
+            LOCK(cs_main);
+            valuepools::CatchUpForms(Params(), [](const auto&) { return false; }, []() { return true; });
+        }
+        EXPECT_EQ(valuepools::GetRecord(fc.chain.at(5))->multisig, 0);
+        fc.CatchUp(fc.Walk());
+        ASSERT_TRUE(FillNow(err)) << err;
+        EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(5)) == fc.expectedOn[5]);
+        valuepools::Close();
+    }
+    {
+        // 'B' moved past 'F' under the same forms: a build with the forms wrote to block 2, an older build went on to 5.
+        FormsChain fc(dir);
+        SetPQMultisigFormsBuiltForTest(true);
+        valuepools::test::WriteFormsKey(fc.chain.at(2)->GetBlockHash());
+        const int walks = valuepools::test::FormWalks();
+        fc.CatchUp(fc.Walk());
+        EXPECT_EQ(valuepools::test::FormWalks(), walks + 1);
+        ASSERT_TRUE(FillNow(err)) << err;
+        EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(5)) == fc.expectedOn[5]);
+        valuepools::Close();
+    }
+    {
+        // Pruned: block 4 is gone. Only the tip's record moves the amount; the records below it stay.
+        FormsChain fc(dir);
+        SetPQMultisigFormsBuiltForTest(true);
+        const_cast<CBlockIndex*>(fc.chain.at(4))->nStatus = 0;
+        fc.CatchUp(fc.Walk());
+        ASSERT_TRUE(FillNow(err)) << err;
+        EXPECT_TRUE(*valuepools::GetRecord(fc.chain.at(5)) == fc.expectedOn[5]);
+        EXPECT_EQ(valuepools::GetRecord(fc.chain.at(4))->multisig, 0);
+        EXPECT_EQ(valuepools::GetRecord(fc.chain.at(5))->TransparentECC(), fc.expectedOn[5].TransparentECC());
+        valuepools::Close();
+    }
     fs::remove_all(dir);
 }

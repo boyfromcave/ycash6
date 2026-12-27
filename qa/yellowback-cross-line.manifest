@@ -44,9 +44,9 @@ identical qa/rpc-tests/test_framework/test_yellowback_attest.py
 identical qa/rpc-tests/test_framework/test_yellowback_math_spec.py
 identical qa/rpc-tests/test_framework/test_yellowback_model.py
 # ycash6 only: Bonsai wallet keys (beta7 BZ-4)
-shim src/pqkey.h f0899f67cf5476c8d80df097494373ad518cefbbf6d7f1db538372bd17dd021e 5d1bc3f8be8cc2faf9c065adff30a599488dac13657d53d80b7f91c70b3e12fc
+shim src/pqkey.h f0899f67cf5476c8d80df097494373ad518cefbbf6d7f1db538372bd17dd021e 7f822440ad57488f19ffd530538014072a5ec456ce3c202143636507f6593e95
 # ycash6 only: Bonsai wallet keys (beta7 BZ-4)
-shim src/pqkey.cpp 6679bd198f54ed9e7ccfabdbe7dcee4a9cc4dbb2bf2c4fc21d2aa377435c7216 a0e1e51f0da05207ef00923659b18fbeabc6204b9639400c491c91d35b1321b4
+shim src/pqkey.cpp 6679bd198f54ed9e7ccfabdbe7dcee4a9cc4dbb2bf2c4fc21d2aa377435c7216 f0c61c1b4b0f23d549797b7e265c51d98bb66c021f696fd6cf4c867f6c4966d8
 identical src/script/pqshared.h
 identical doc/yellowback-spec.md
 identical src/test/vault_fuzz_harness.h

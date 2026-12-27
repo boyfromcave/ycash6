@@ -84,7 +84,9 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('yellowback tes
 #     `koganyd` and `sidecar-rig`, the wallet-needing scripts of qa/kogany-mixed-shards.txt's
 #     sidecar group with KOGANY_SIDECAR=1 (every node a kogany plus a ycashd -connect'ed to it, the
 #     ycash6 test rig), one job per mixed group, report-only. `sidecar-fanout` dispatches it on
-#     vaults/kogany-compat every night when KOGANY_MIXED is 'true' (from the default branch's copy).
+#     upgrade/pqready every night when KOGANY_MIXED is 'true' (from the default branch's copy),
+#     skipping a tip that already had a green sidecar run, as schedule-fanout does (2026-12-27; it
+#     dispatched on vaults/kogany-compat before).
 on:
   push:
     # The live line only (2026-12-23, compute): it runs once per pull request and once after a merge. A
@@ -206,6 +208,8 @@ env:
   # script then checks the binary's own hash. Fixed: it is the last release without scheme 0x03, it does not move.
   # Without YCASHD_BETA6 the script replays qa/rpc-tests/golden/pq_bonsai_history_beta6.json, a recording of that binary.
   BETA6_YCASHD_TAG: v6.25.0-beta6
+  # pq_shared_cross_line.py: the 10 % connect-time bound is load-dependent; on a shared runner it is printed, not asserted.
+  PQ_SHARED_BOUND_REPORT_ONLY: '1'
   BETA6_YCASHD_SHA256: 9b54f79e932505fefd811dc097c28b5d8be510057bd4f837ceef8c8360378191
   # pq_bonsai_rule.py and pq_bonsai_history.py fail unless the build under test has scheme 0x03 switched off. The
   # commit that sets pq::BonsaiBuilt() to true changed this to 'on' (beta7 BZ-3): from now on a build without the scheme
@@ -320,14 +324,14 @@ env:
   # of the same file; no yed_* shape change).
   YB_WORKSPACE_COMMIT: ${{ inputs.workspace_commit || '69c9f49f4e8de5a36d48f65de0376e8f1a69afb8' }}
   # The mixed tier's pins (workspace docs/plans/kogany/ci-design.md; bump by PR, never a branch tip).
-  # kogany: upgrade/vault at 33a32a911 (the koganyd identity); its koganyd-bin artifact (any
+  # kogany: upgrade/pqready at 2dc4f38ca (the koganyd identity); its koganyd-bin artifact (any
   # kogany workflow) or, when that has expired or does not exist, a build at this commit (dev
   # profile, --features ycash). The binary is `koganyd` from that commit on (no zakurad-bin).
   KOGANY_REPO: boyfromcave/kogany
-  KOGANY_COMMIT: 33a32a9114ede537d7029e8b3c2bdc719ae7ae35
-  # yew: upgrade/vault at 47898988d (yewd); its yewd-bin artifact (ci.yml), else a build here.
+  KOGANY_COMMIT: 2dc4f38ca299b2172de9425e394d5e7332ecce93
+  # yew: upgrade/pqready at 969f69da7 (yewd); its yewd-bin artifact (ci.yml), else a build here.
   YEW_REPO: boyfromcave/yew
-  YEW_COMMIT: 47898988da9cf73fb7417c9d111273ce104ff20a
+  YEW_COMMIT: 969f69da75c220597dbd8b4720d79d5770d7be07
   # The kogany chunks whose pending koganyd.toml rows the harness writes as keys (test_framework/
   # kogany.py KOGANY_LIVE; W5-f is on by default there). Moves with KOGANY_COMMIT.
   KOGANY_LIVE: W1-Y1,W2-b
@@ -369,9 +373,11 @@ jobs:
           if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier $tier; skipped"; exit 0; fi
           gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier="$tier"
 
-  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on vaults/kogany-compat at 03:00 when the
-  # mixed tier is switched on (KOGANY_MIXED). Separate from schedule-fanout, whose branch list is the
-  # lead architect's (upgrade/vault only); like it, it takes effect from the default branch's copy.
+  # The W9-a sidecar nightly's dispatcher: tier `sidecar` on upgrade/pqready (the line being built;
+  # vaults/kogany-compat until 2026-12-27) at 03:00 when the mixed tier is switched on (KOGANY_MIXED).
+  # Separate from schedule-fanout, whose tiers are the lead architect's, but with its skip: a tip whose
+  # commit already has a successful sidecar run is not run again. Like it, it takes effect from the
+  # default branch's copy.
   sidecar-fanout:
     if: github.event_name == 'schedule' && github.event.schedule == '0 3 * * *' && vars.KOGANY_MIXED == 'true'
     runs-on: ubuntu-22.04
@@ -379,12 +385,17 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch tier sidecar on vaults/kogany-compat
+      - name: Dispatch tier sidecar on upgrade/pqready, skipping a tip that already had a green sidecar run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref vaults/kogany-compat -f tier=sidecar \
-            || echo "::warning::could not dispatch the sidecar tier on vaults/kogany-compat (no such branch, or its copy of this workflow has no sidecar tier)"
+          branch=upgrade/pqready
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$branch" -q .sha)
+          done_before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/yellowback-tests.yml/runs?head_sha=$sha&status=success&event=workflow_dispatch&per_page=50" \
+            -q '[.workflow_runs[] | select(.display_title | test("[(]sidecar[)]"))] | length')
+          if [ "${done_before:-0}" -gt 0 ]; then echo "$branch $sha: already green at tier sidecar; skipped"; exit 0; fi
+          gh workflow run yellowback-tests.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" -f tier=sidecar \
+            || echo "::warning::could not dispatch the sidecar tier on $branch (its copy of this workflow has no sidecar tier)"
 
   # The nightly node-bin producer (workspace docs/plans/kogany/ci-design.md, "Artifact contracts"):
   # yew's yewd gates and yolo's regtest take ycashd from a node-bin of a push, schedule or dispatch
@@ -517,6 +528,20 @@ jobs:
           path: ${{ runner.temp }}/node-bin.tgz
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
           if-no-files-found: error
+      # A stripped ycashd alone, xz, for clients that need only the node (yecwallet's live multisig test)
+      - name: Pack ycashd-bin
+        run: |
+          mkdir -p "$RUNNER_TEMP/ycashd-bin"
+          strip -o "$RUNNER_TEMP/ycashd-bin/ycashd" src/ycashd
+          tar cJf "$RUNNER_TEMP/ycashd-bin.txz" -C "$RUNNER_TEMP/ycashd-bin" ycashd
+          ls -l "$RUNNER_TEMP/ycashd-bin.txz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ycashd-bin
+          path: ${{ runner.temp }}/ycashd-bin.txz
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 30 }}
+          if-no-files-found: error
+          compression-level: 0
 
   unit:
     needs: build
@@ -694,8 +719,8 @@ jobs:
                 export PREV_YCASHD="$RUNNER_TEMP/$pkg/ycashd"
                 "$PREV_YCASHD" --version | head -1
                 ;;
-              pq_bonsai_history|wallet_pq_records|wallet_pq_bonsai)
-                # pq_bonsai_history: node 0 is the released beta6 ycashd; the two wallet scripts open their files in it (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
+              pq_bonsai_history|wallet_pq_records|wallet_pq_bonsai|pq_shared_cross_line|pq_multisig_update|pq_bonsai_update|pq_beta7_split)
+                # pq_bonsai_history: node 0 is the released beta6 ycashd; the two wallet scripts open their files in it; the update and split scripts start it beside or before this build (env BETA6_YCASHD_TAG, checked by sha256). A failed fetch
                 # fails the shard: the live run must not turn into the replay without anyone seeing it.
                 pkg="ycashd_${BETA6_YCASHD_TAG}_linux_x86_64"
                 curl -fsSL --retry 3 -o "$RUNNER_TEMP/$pkg.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/$BETA6_YCASHD_TAG/$pkg.tar.gz"
