@@ -1221,7 +1221,10 @@ not show it after that block. After the end of a run nothing it asked for is sen
 payments still queued are taken off the queue with the same answer, and not sent again. The engine's scan
 submits a transfer of an earlier run again when the node no longer knows it (it left the mempool): ycashd knows such a transfer
 by its txid in the `submitted` list the state held before the run, and counts it as no payment of that run. It is never
-the transaction a failed payment is answered with, and it takes no payment off the queue.
+the transaction a failed payment is answered with, and it takes no payment off the queue. The engine records a queued
+payment's transfer before it submits it, and the payment's own record after. If a run stopped in between, the payment would
+still wait and be sent a second time: before each run ycashd gives such a payment its recorded transfer (`queued` is the
+payment's id), so it follows that transfer and is sent again only if the transfer ends unmined.
 
 **One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
 or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each

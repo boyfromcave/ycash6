@@ -61,6 +61,11 @@ const Handover* OwnPayment(const std::vector<Handover>& handed);
 //! After a session with the hosts, which sends the queued payments: the handed-over transfers, other than `resent` ones, that
 //! no queued payment of `state` names. With any, the payments still waiting are marked failed in `state` (they would be sent again).
 std::vector<std::string> FailUnrecorded(UniValue& state, const std::vector<Handover>& handed);
+//! The engine records a queued payment's transfer (`submitted`, with the payment's id as `queued`) before it submits it, and
+//! the payment's own record after. A run that stopped in between left the payment waiting: the engine would send it a second
+//! time, and submit the recorded transfer again as well. Such a payment takes its transfer's state ("submitted" or "mined"),
+//! txid and expiry in `state`, so it follows that transfer. Returns whether `state` changed.
+bool FollowQueued(UniValue& state);
 //! A payment queued for a short address may have been sent although the state says that it failed.
 bool UnrecordedTransfer();
 //! A transfer of the account that can no longer be mined (past its expiry, its nullifiers not on chain): its notes'

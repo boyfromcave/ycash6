@@ -1308,6 +1308,31 @@ std::vector<std::string> FailUnrecorded(UniValue& state, const std::vector<Hando
     return lost;
 }
 
+bool FollowQueued(UniValue& state)
+{
+    const UniValue& sends = find_value(state, "pending_sends");
+    const UniValue& list = find_value(state, "submitted");
+    if (!sends.isArray() || !list.isArray()) return false;
+    bool changed = false;
+    UniValue out(UniValue::VARR);
+    for (UniValue p : sends.getValues()) {
+        if (p.isObject() && p["state"].getValStr() == "waiting" && p["id"].isNum()) {
+            for (const auto& t : list.getValues()) {
+                if (!t.isObject() || !t["queued"].isNum() || t["queued"].getValStr() != p["id"].getValStr() || !t["txid"].isStr()) continue;
+                const std::string ts = t["state"].getValStr();
+                if (ts != "submitted" && ts != "mined") continue;   // "unmined": not paid, it is sent again
+                p.pushKV("state", ts);
+                p.pushKV("txid", t["txid"]);
+                p.pushKV("expiry", t["expiry"]);
+                changed = true;
+            }
+        }
+        out.push_back(p);
+    }
+    if (changed) state.pushKV("pending_sends", out);
+    return changed;
+}
+
 bool UnrecordedTransfer()
 {
     return unrecorded;
@@ -1380,9 +1405,14 @@ static UniValue CallLocked(const std::string& method, const UniValue& params, in
     if (mapArgs.count("-yugenbundlerwait")) argv.push_back(strprintf("-yugenbundlerwait=%d", GetArg("-yugenbundlerwait", 8)));
     // N-A5: the seed lives in wallet.dat only; the engine gets it per call on fd 3, never argv, env or a file.
     CKeyingMaterial seed = AccountSeed();
-    const UniValue before = ReadStore();
+    UniValue before = ReadStore();
     if (!OwnState(before, AccountFp()))
         throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: " + ForeignState());
+    // before the engine can send such a payment a second time
+    if (FollowQueued(before)) {
+        LogPrintf("Yugen account: a queued payment whose transfer was recorded but not its payment (a run that stopped) follows that transfer\n");
+        WritePrivate(StoreFile(), before.write(1), false);
+    }
     if (method != "sync" && method != "syncstatus") RemoveDurably(UnusedFile());   // before it can give an address out
     struct Cap { explicit Cap(int c) { engineTipCap = c; } ~Cap() { engineTipCap = -1; } } cap(PrepareScan(seed, step));
     argv.push_back("-seedfd=3");

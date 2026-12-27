@@ -3517,6 +3517,52 @@ TEST(Yugen, ResubmissionDoesNotFailTheQueue)
     EXPECT_FALSE(handed[0].resent);
 }
 
+// A run stopped after the engine recorded a queued payment's transfer and before it recorded the payment: the payment
+// follows that transfer, it is not sent a second time; the transfer submitted again fails nothing.
+TEST(Yugen, QueuedPaymentFollowsItsRecordedTransfer)
+{
+    const CTransaction tx = TxWithLockTime(4);
+    const std::string txid = tx.GetHash().GetHex();
+    const auto state = [&](const std::string& transferState) {
+        UniValue st;
+        EXPECT_TRUE(st.read(R"({"submitted": [{"txid": "aa", "state": "mined", "expiry": 90, "queued": null}, {"txid": ")" + txid + R"(", "state": ")" + transferState +
+                            R"(", "expiry": 140, "queued": 2}], "pending_sends": [{"id": 1, "state": "waiting", "txid": null}, )"
+                            R"({"id": 2, "state": "waiting", "txid": null, "expiry": null, "amount": 7}, {"id": 3, "state": "failed"}]})"));
+        return st;
+    };
+    for (const std::string ts : {"submitted", "mined"}) {
+        UniValue st = state(ts);
+        ASSERT_TRUE(yugenwallet::FollowQueued(st));
+        const UniValue& ps = st["pending_sends"];
+        ASSERT_EQ(ps.size(), 3u);
+        EXPECT_EQ(ps[0]["state"].get_str(), "waiting");
+        EXPECT_TRUE(ps[0]["txid"].isNull());
+        EXPECT_EQ(ps[1]["state"].get_str(), ts);
+        EXPECT_EQ(ps[1]["txid"].get_str(), txid);
+        EXPECT_EQ(ps[1]["expiry"].get_int(), 140);
+        EXPECT_EQ(ps[1]["amount"].get_int(), 7);
+        EXPECT_EQ(ps[2]["state"].get_str(), "failed");
+        EXPECT_FALSE(yugenwallet::FollowQueued(st));   // nothing waits on a recorded transfer now
+
+        // the next run's scan submits the transfer again: no payment is taken off the queue
+        yugenwallet::OpenSubmits(st);
+        HandOver(tx);
+        const auto handed = yugenwallet::CloseSubmits();
+        ASSERT_EQ(handed.size(), 1u);
+        EXPECT_TRUE(handed[0].resent);
+        EXPECT_TRUE(yugenwallet::FailUnrecorded(st, handed).empty());
+        EXPECT_EQ(st["pending_sends"][0]["state"].get_str(), "waiting");
+    }
+    // not mined by its expiry: it was not paid, the payment stays queued
+    UniValue unmined = state("unmined");
+    const std::string was = unmined.write();
+    EXPECT_FALSE(yugenwallet::FollowQueued(unmined));
+    EXPECT_EQ(unmined.write(), was);
+    // a state without the lists
+    UniValue none(UniValue::VOBJ);
+    EXPECT_FALSE(yugenwallet::FollowQueued(none));
+}
+
 // A send or withdraw run that fails is answered with its own transfer, never with one its scan submitted again.
 TEST(Yugen, FailedPaymentReportsItsOwnTransfer)
 {

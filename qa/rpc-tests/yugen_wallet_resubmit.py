@@ -30,10 +30,10 @@ from test_framework.yugen_util import known_balance
 import yugen_wallet
 from yugen_wallet import WALLET, YugenWalletTest, zat
 
-if os.environ.get('HOST_PORT'):    # hosts of its own, for a run beside yugen_wallet.py
-    yugen_wallet.HOST_PORTS = [int(os.environ['HOST_PORT']) + i for i in (0, 1)]
-    yugen_wallet.ARGS = [x for x in yugen_wallet.ARGS if not x.startswith('-yugenhosts=')] + [
-        '-yugenhosts=' + ','.join('127.0.0.1:%d' % p for p in yugen_wallet.HOST_PORTS)]
+# hosts of its own: it can run beside yugen_wallet.py
+yugen_wallet.HOST_PORTS = [int(os.environ.get('HOST_PORT', 33430)) + i for i in (0, 1)]
+yugen_wallet.ARGS = [x for x in yugen_wallet.ARGS if not x.startswith('-yugenhosts=')] + [
+    '-yugenhosts=' + ','.join('127.0.0.1:%d' % p for p in yugen_wallet.HOST_PORTS)]
 
 # The real engine. A run during which a transfer's "resubmitted" count rose is written to `log` by its method.
 ENGINE = '''#!%s
