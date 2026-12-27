@@ -344,6 +344,7 @@ excluded pq_multisig_update            no-multisig: written (MS-10); a beta6 yca
 excluded pq_bonsai_rule                no-bonsai: koganyd has no scheme 0x03 and no -pqbonsaiheight until package BZ-5, which settles the group
 excluded pq_bonsai_history             no-bonsai: as pq_bonsai_rule; node 0 is the released beta6 ycashd or its recording, which BZ-5 replays
 excluded wallet_pq_bonsai              not-written: an empty script; the package that writes it settles its group
+excluded wallet_pq_bonsai_limit        no-bonsai: as pq_bonsai_rule; a Bonsai key of a ycashd wallet at its signature limit, which BZ-5 settles
 excluded wallet_pq_records             no-bonsai: as pq_bonsai_rule; it writes Bonsai and post-quantum key records into a ycashd wallet file (db_dump/db_load), which BZ-5 settles
 excluded pq_bonsai_cross_line          no-bonsai: written (BZ-6); its kogany leg is OtherLines, used when koganyd reports pqfeatures.bonsai (BZ-5)
 excluded pq_bonsai_uses                no-bonsai: written (BZ-6); koganyd has no scheme 0x03 until BZ-5

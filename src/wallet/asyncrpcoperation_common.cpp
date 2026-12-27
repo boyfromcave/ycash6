@@ -406,9 +406,11 @@ void SignPQBuilderInputs(CMutableTransaction& mtx, const std::vector<PQBuilderIn
     for (const PQBuilderInput& in : ins) {
         if (done[in.nIn]) continue;
         SignatureData sigdata;
-        if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, txdata, in.nIn, in.value, SIGHASH_ALL),
-                              in.scriptPubKey, sigdata, branchId, flags))
-            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to sign a post-quantum input");
+        const TransactionSignatureCreator creator(pwalletMain, &txConst, txdata, in.nIn, in.value, SIGHASH_ALL);
+        if (!ProduceSignature(creator, in.scriptPubKey, sigdata, branchId, flags)) {
+            // The key's own reason when it gave one (a Bonsai key at its limit: "pqbonsai-signature-limit").
+            throw JSONRPCError(RPC_WALLET_ERROR, creator.SignError().empty() ? "Failed to sign a post-quantum input" : creator.SignError());
+        }
         UpdateTransaction(mtx, in.nIn, sigdata);
     }
     CheckPQInputsStillValid(ins, branchId, vaultFlags, share);

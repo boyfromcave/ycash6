@@ -30,6 +30,7 @@
 #include "fs.h"
 #include "keystore.h"
 #include "script/pqsharedsign.h"
+#include "script/sign.h"
 #include "wallet/db.h"
 #include "wallet/pqbonsai.h"
 #include "wallet/wallet.h"
@@ -898,6 +899,25 @@ BOOST_AUTO_TEST_CASE(wallet_limit_fault_and_another_copy)
     BOOST_CHECK_EQUAL(error, "pqbonsai-signature-limit");
     BOOST_CHECK(sig.empty());
     BOOST_CHECK_EQUAL(RawDB(file).Count(id)->nUsed, 3U);
+    // A spend of its coin, as the wallet's senders sign it (CWallet::CreateTransaction, SignPQBuilderInputs): the
+    // signature creator keeps the key's reason, which they report in place of a generic signing failure.
+    {
+        CMutableTransaction m;
+        m.fOverwintered = true;
+        m.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+        m.nVersion = SAPLING_TX_VERSION;
+        m.vin.push_back(CTxIn(COutPoint(uint256S("0x51"), 0)));
+        m.vout.push_back(CTxOut(1000, CScript() << OP_TRUE));
+        const CTxOut coin(5000, GetScriptForDestination(CTxDestination(id)));
+        const CTransaction tx(m);
+        const PrecomputedTransactionData txdata(tx, {coin});
+        const TransactionSignatureCreator creator(w.get(), &tx, txdata, 0, coin.nValue, SIGHASH_ALL);
+        SignatureData sigdata;
+        BOOST_CHECK(!ProduceSignature(creator, coin.scriptPubKey, sigdata, 0x50515231, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_BONSAI));
+        BOOST_CHECK_EQUAL(creator.SignError(), "pqbonsai-signature-limit");
+        BOOST_CHECK(sigdata.scriptSig.empty());
+        BOOST_CHECK_EQUAL(RawDB(file).Count(id)->nUsed, 3U);
+    }
     BOOST_CHECK_EQUAL(limited->Limit(pq::BonsaiMode::CUSTODY), 3U);
     BOOST_CHECK_EQUAL(CPQWalletBonsaiCounter(w.get()).Limit(pq::BonsaiMode::CUSTODY), PQ_BONSAI_LIMIT_CUSTODY);
 

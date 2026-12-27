@@ -6841,9 +6841,9 @@ private:
                 for (size_t i = 0; i < ins.size(); i++) {
                     if (done[i]) continue;
                     SignatureData sigdata;
-                    if (!ProduceSignature(TransactionSignatureCreator(pwalletMain, &txConst, txdata, i, ins[i].out.nValue, SIGHASH_ALL),
-                                          ins[i].out.scriptPubKey, sigdata, branchId, flags))
-                        throw JSONRPCError(RPC_WALLET_ERROR, "Yugen: failed to sign a transparent input");
+                    const TransactionSignatureCreator creator(pwalletMain, &txConst, txdata, i, ins[i].out.nValue, SIGHASH_ALL);
+                    if (!ProduceSignature(creator, ins[i].out.scriptPubKey, sigdata, branchId, flags))
+                        throw JSONRPCError(RPC_WALLET_ERROR, creator.SignError().empty() ? "Yugen: failed to sign a transparent input" : creator.SignError());
                     UpdateTransaction(mtx, i, sigdata);
                 }
             };
