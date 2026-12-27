@@ -475,11 +475,11 @@ disconnected at its next message, a new connection is refused as obsolete. (2703
 270200.
 
 **After a reorganisation to a tip below `H_U - 1`** older peers can connect again. A mempool may still hold new-form transactions.
-They must then be neither mined nor announced: older peers refuse them and may score this node. This build has no such transaction and
-no such rule: the rule comes with the relay hooks, before any feature is built.
+They must then be neither mined nor announced: older peers refuse them and may score this node. This build has the rule: such a
+transaction is neither announced nor put in a template (`PQFeatureRelayRefusal`).
 
-**No public network has a first-use height yet**: the release that ships the features sets it for the fast testnet, and
-`qa/yellowback-release-heights.sh` refuses a release without it (rule R12, doc/yellowback-release.md).
+**The fast testnet's first-use height is 543,210**, set at the 6.25.0-beta7 cut (`src/chainparams.cpp`): its peer minimum
+270400 starts at tip 543,209. `qa/yellowback-release-heights.sh` refuses a release without it (rule R12, doc/yellowback-release.md).
 Mainnet, testnet-yb-slow and testnet-legacy have no PQREADY height, so they have none of the features.
 
     -pqbonsaiheight=<h>              Bonsai's consensus height (default: never)
@@ -491,7 +491,7 @@ PQREADY active at or below it`, `The first-use height of the post-quantum featur
 schedule whose peer minimum is above the version the node itself advertises. None of these heights is recorded in the block database.
 
 What a client reads is `getblockchaininfo.pqfeatures` (doc/yellowback-rpc.md). Test: `qa/rpc-tests/pq_features_peer_minimum.py` and
-`src/test/pq_features_tests.cpp`. Not tested: anything that needs a built feature.
+`src/test/pq_features_tests.cpp`.
 
 ### Shared signatures
 
@@ -595,10 +595,9 @@ stays at its parent and gives its peer a score of 0.
 
 ### Falcon multisig
 
-The rule of `OP_CHECKPQMULTISIG` is in this build. What is not consensus is built and **not switched on**
-(`PQMultisigFormsBuilt()`, `src/script/pqmultisig.h`): the script type `pqmultisig`, the `sqk…`/`tqk…`/`rqk…` address, the
-address index type, the value pool `pq_multisig` and the relay rules below. Until the switch is set the output is an unknown
-script everywhere outside the interpreter, as in 6.25.0-beta6.
+The rule of `OP_CHECKPQMULTISIG` is in this build, and what is not consensus is switched on (`PQMultisigFormsBuilt()`,
+`src/script/pqmultisig.h`): the script type `pqmultisig`, the `sqk…`/`tqk…`/`rqk…` address, the address index type, the value
+pool `pq_multisig` and the relay rules below.
 
 Relay (`src/policy/pqmultisigpolicy.h`; specification 3.6), from the first-use height:
 

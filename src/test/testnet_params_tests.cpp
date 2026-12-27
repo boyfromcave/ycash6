@@ -749,7 +749,7 @@ BOOST_AUTO_TEST_CASE(pq_coinbase_heights_fast_only)
 }
 
 // The peer minimum (MinPeerProtoVersionAt): 270300 from step 1 on the fast testnet, and 270400 from the
-// tip below the first-use height of the features of 6.25.0-beta7 (doc/pqready.md) once a release sets it. No other
+// tip below the first-use height of the features of 6.25.0-beta7 (doc/pqready.md), 543,210 since that release. No other
 // public network has either, and no network asks for more than its own nodes advertise.
 BOOST_AUTO_TEST_CASE(pq_peer_minimum_by_height)
 {
