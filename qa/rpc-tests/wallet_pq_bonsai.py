@@ -216,6 +216,7 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         head, recs = dump_records(tmp, 1)
         load_records(tmp, 1, head, recs + new_recs)   # 1: with them
         self.copy_node(1, 3)                          # 3: with them, for beta6
+        types3 = record_types(dump_records(tmp, 3)[1])   # the hand-written records and beta7's own look-ahead keys
         ref = self.view(2)
         got = self.view(1)
         assert_equal(got, ref)
@@ -242,7 +243,9 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
             got6 = self.view(3, binary=self.beta6)
             assert_equal(got6, ref)
             types = record_types(dump_records(tmp, 3)[1])
-            assert_equal((types.get('pqkey2'), types.get('pqsigcount')), (1, 1))
+            assert_equal((types.get('pqkey2'), types.get('pqsigcount')), (types3.get('pqkey2'), types3.get('pqsigcount')))
+            kept6 = set(k for k, _ in dump_records(tmp, 3)[1])
+            assert all(k in kept6 for k, _ in new_recs), 'beta6 dropped a hand-written record'
             print('    ACCEPTED  6.25.0-beta6 loads it: the same balances and next receive address, both records kept')
         else:
             print('    SKIPPED   the 6.25.0-beta6 leg (set YCASHD_BETA6 to a 6.25.0-beta6 ycashd)')
