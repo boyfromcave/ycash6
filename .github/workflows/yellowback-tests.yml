@@ -210,7 +210,8 @@ env:
   BETA6_YCASHD_TAG: v6.25.0-beta6
   # legacy_upgrade.py: ycashd 4.5.0 (YCASHD_LEGACY) writes a regtest datadir that this build upgrades in place. The shard
   # that runs it fetches the official v4.5.0 linux x86_64 package (ycashfoundation/ycash, the release asset's sha256) and
-  # the three zk parameter files 4.5.0 loads at startup (the hashes ref/ycash's zcutil/fetch-params.sh checks).
+  # the three zk parameter files 4.5.0 loads at startup from ycash-infra's release zcash-params-v1, cached in ~/.zcash-params
+  # (the hashes ref/ycash's zcutil/fetch-params.sh checks).
   LEGACY_YCASHD_URL: https://github.com/ycashfoundation/ycash/releases/download/v4.5.0/ycashd_v4.5.0_linux_x86_64.tar.gz
   LEGACY_YCASHD_SHA256: 6a3331beec47089cd6325adb47fffd142733d5d3597a53c0da8f83b702296049
   SAPLING_SPEND_SHA256: 8e48ffd23abb3a5fd9c5589204f32d9c31285a04b78096ba40a79b75677efc13
@@ -684,6 +685,27 @@ jobs:
             echo "YOLO_BIN=$RUNNER_TEMP/sidecars/yolo" >> "$GITHUB_ENV"
             echo "CHAINVIZ_BIN=$RUNNER_TEMP/sidecars/chain-viz" >> "$GITHUB_ENV"
           fi
+      - name: Does this shard run legacy_upgrade
+        id: legacy
+        env:
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.shard }}
+          OF: ${{ matrix.of }}
+        run: |
+          i=0; run=false
+          if [ "$SUITE" = yellowback ]; then
+            for n in $YELLOWBACK_SCRIPTS; do
+              [ "$n" = legacy_upgrade ] && [ $((i % OF)) -eq $((SHARD - 1)) ] && run=true
+              i=$((i + 1))
+            done
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Cache the zk parameters ycashd 4.5.0 loads (legacy_upgrade)
+        if: steps.legacy.outputs.run == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.zcash-params
+          key: zcash-params-${{ env.SAPLING_SPEND_SHA256 }}-${{ env.SAPLING_OUTPUT_SHA256 }}-${{ env.SPROUT_GROTH16_SHA256 }}
       - name: Functional tests (this shard)
         # TMPDIR keeps every test's mkdtemp() under one directory we own, so the log upload below
         # does not have to glob all of /tmp (root-only /tmp/snap-private-tmp on the GitHub runners
@@ -746,7 +768,8 @@ jobs:
                 export YCASHD_LEGACY="$RUNNER_TEMP/$pkg/ycashd"
                 mkdir -p ~/.zcash-params
                 for f in sapling-spend:"$SAPLING_SPEND_SHA256" sapling-output:"$SAPLING_OUTPUT_SHA256" sprout-groth16:"$SPROUT_GROTH16_SHA256"; do
-                  curl -fsSL --retry 3 -o ~/.zcash-params/"${f%%:*}".params "https://download.z.cash/downloads/${f%%:*}.params"
+                  [ -f ~/.zcash-params/"${f%%:*}".params ] || curl -fsSL --retry 3 -o ~/.zcash-params/"${f%%:*}".params \
+                    "https://github.com/boyfromcave/ycash-infra/releases/download/zcash-params-v1/${f%%:*}.params"
                   echo "${f#*:}  $HOME/.zcash-params/${f%%:*}.params" | sha256sum -c -
                 done
                 "$YCASHD_LEGACY" -version | head -1
