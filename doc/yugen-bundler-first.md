@@ -213,7 +213,7 @@ changes the wallet's order of preference.
 - **Account transfers** (defect found on the beta6 fastnet, 2026-12-04: the engine then pinned, yew
   `ab5007faa`, had no bundler client and submitted every transfer and withdrawal to its node as a leaf, and
   the engine of yew #70 refused the seed ycashd hands it; since 6.25.0-beta7 the pinned engine is yew
-  `a52039a9`, built with `node-seed`): the node routes them. Each engine call gets a
+  `8171fc5c`, built with `node-seed`): the node routes them. Each engine call gets a
   per-call RPC credential (`__yugenengine:<random>`, valid while that engine call runs, in a 0600
   cookie-format file removed after it; it replaces the node's own rpcpassword or cookie the engine was
   given before, `src/httprpc.cpp` `AddYugenEngineCredential`). A `submittransfer` authorised by it, with

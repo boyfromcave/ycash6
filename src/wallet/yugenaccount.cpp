@@ -1492,7 +1492,7 @@ static bool LockEngine(std::unique_lock<std::timed_mutex>& g, int secs, const st
 
 int ReleasePendingSpend(const std::string& txid)
 {
-    // doc/yugen-bundler-first.md "Account transfers": the engine (yew a52039a9) clears a note's pending spend only
+    // doc/yugen-bundler-first.md "Account transfers": the engine (yew 8171fc5c) clears a note's pending spend only
     // when the note's nullifier is mined, and has no call to release one; the node, which knows the transfer can no
     // longer be mined, clears it in the state file, between engine runs (engineMutex), as the engine writes it.
     std::unique_lock<std::timed_mutex> g(engineMutex, std::try_to_lock);
