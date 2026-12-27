@@ -5,19 +5,24 @@
 // Shared signatures, Falcon multisig and Bonsai together: every case of test/data/pq_combined_vectors.json
 // (gen_pq_combined_vectors.py), judged by this node. Per case: the roles, the error of every input, the
 // verdict of the whole transaction, the refusal text of a transaction or policy row, the sigop counts, and
-// the inputs again without PQ_BONSAI where the row has noBonsai. Then one changed byte in each valid case.
+// the inputs again without PQ_BONSAI where the row has noBonsai. Then one changed byte in each valid case, and the
+// fields isStandardTx and saplingNoDeposit on regtest with every part of the vectors usable.
 // If this file and the vectors disagree, the node is wrong until the specification says otherwise.
 
+#include "chainparams.h"
 #include "coins.h"
 #include "consensus/validation.h"
+#include "crypto/pq/scheme.h"
 #include "main.h"
 #include "policy/policy.h"
 #include "primitives/transaction.h"
 #include "script/interpreter.h"
 #include "script/pqshared.h"
 #include "script/sigcache.h"
+#include "script/sign.h"
 #include "streams.h"
 #include "util/strencodings.h"
+#include "util/system.h"
 #include "vault/checker.h"
 #include "vault/state.h"
 #include "version.h"
@@ -226,6 +231,41 @@ CTransaction FlipScriptSig(const CTransaction& tx, size_t i, size_t at)
     return CTransaction(m);
 }
 
+const int NEVER = Consensus::NetworkUpgrade::NO_ACTIVATION_HEIGHT;
+
+/** Regtest with every part of the vectors usable at HEIGHT: Overwinter, Sapling, PQREADY and the vault upgrade from 1,
+ *  Falcon from 0, Bonsai from 1 with no first-use height, and the Sapling no-deposit rule from HEIGHT. */
+struct RegtestFields : public BasicTestingSetup {
+    RegtestFields() : BasicTestingSetup(CBaseChainParams::REGTEST)
+    {
+        mapArgs["-pqfalcon"] = "1";
+        SelectParams(CBaseChainParams::REGTEST);
+        for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT})
+            UpdateNetworkUpgradeParameters(idx, 1);
+        UpdateRegtestPQFeatures(1, 0, 0);
+        UpdateRegtestSaplingNoDepositHeight(HEIGHT);
+    }
+    ~RegtestFields()
+    {
+        for (auto idx : {Consensus::UPGRADE_OVERWINTER, Consensus::UPGRADE_SAPLING, Consensus::UPGRADE_PQREADY, Consensus::UPGRADE_VAULT})
+            UpdateNetworkUpgradeParameters(idx, NEVER);
+        UpdateRegtestPQFeatures(NEVER, 0, 0);
+        UpdateRegtestSaplingNoDepositHeight(NEVER);
+        mapArgs.erase("-pqfalcon");
+        SelectParams(CBaseChainParams::REGTEST);
+    }
+};
+
+bool NotInitialBlockDownload(const Consensus::Params&) { return false; }
+
+/** ContextualCheckTransaction at height h, for the mempool: its reject text, empty if it passes. */
+std::string Contextual(const CTransaction& tx, int h)
+{
+    CValidationState state;
+    if (ContextualCheckTransaction(tx, state, Params(), h, false, NotInitialBlockDownload)) return "";
+    return state.GetRejectReason().empty() ? "refused" : state.GetRejectReason();
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(pq_combined_tests, BasicTestingSetup)
@@ -328,6 +368,85 @@ BOOST_AUTO_TEST_CASE(flipped_byte)
     }
     BOOST_CHECK_EQUAL(cases, 34U);
     BOOST_CHECK_GT(tried, 500U);
+}
+
+/** The input sizes of every shared group in a valid row: a leader is a full post-quantum input of its scheme
+ *  (SLH-DSA 7981, Falcon 1620, Bonsai 7945 bytes: outpoint 36, sequence 4, the scriptSig of the scheme's signature with
+ *  its hashtype byte and public key, and its length), a member an input with an empty scriptSig (41 bytes). */
+BOOST_AUTO_TEST_CASE(group_input_sizes)
+{
+    const std::map<uint8_t, size_t> leaderBytes = {{pq::SCHEME_SLH_DSA_SHA2_128S, 7981}, {pq::SCHEME_FN_DSA_512, 1620}, {pq::SCHEME_BONSAI, 7945}};
+    const size_t memberBytes = 41;
+    BOOST_CHECK_EQUAL(::GetSerializeSize(CTxIn(), SER_NETWORK, PROTOCOL_VERSION), memberBytes);
+    for (const auto& [scheme, bytes] : leaderBytes) {
+        const CScript full = PQScriptSig(valtype(pq::SigSize(scheme) + 1), valtype(pq::PubKeySize(scheme)));
+        BOOST_CHECK_EQUAL(::GetSerializeSize(CTxIn(COutPoint(), full), SER_NETWORK, PROTOCOL_VERSION), bytes);
+        BOOST_CHECK_EQUAL(PQSpendInputSize(scheme), bytes);
+    }
+    std::map<std::pair<std::string, uint8_t>, size_t> seen;
+    for (const UniValue& v : Vectors()["cases"].getValues()) {
+        if (!v["valid"].get_bool() || LOOSE.count(v["name"].get_str())) continue;
+        BOOST_TEST_CONTEXT(v["name"].get_str()) {
+            const auto tx = ParseTx(ParseHex(v["tx"].get_str()));
+            BOOST_REQUIRE(tx);
+            const std::vector<CTxOut> spent = Coins(v);
+            // The roles this node gives (the file's are checked by case_vectors).
+            const PrecomputedTransactionData txdata(*tx, spent);
+            std::vector<std::string> roles(tx->vin.size(), "NONE");
+            if (txdata.pqShared)
+                for (size_t i = 0; i < roles.size(); i++)
+                    roles[i] = txdata.pqShared->roles[i] == PQShareRole::LEADER ? "LEADER" : txdata.pqShared->roles[i] == PQShareRole::MEMBER ? "MEMBER" : "NONE";
+            for (size_t i = 0; i < roles.size(); i++) {
+                if (roles[i] == "NONE") continue;
+                const CScript& spk = spent[i].scriptPubKey;
+                BOOST_REQUIRE_EQUAL(spk.size(), 35U);   // a group is of TX_PQPKH coins: 0x20 <hash> OP_n OP_CHECKPQSIG
+                const uint8_t scheme = (uint8_t)CScript::DecodeOP_N((opcodetype)spk[33]);
+                BOOST_REQUIRE(leaderBytes.count(scheme));
+                const size_t got = ::GetSerializeSize(tx->vin[i], SER_NETWORK, PROTOCOL_VERSION);
+                BOOST_CHECK_EQUAL(got, roles[i] == "LEADER" ? leaderBytes.at(scheme) : memberBytes);
+                seen[{roles[i], scheme}]++;
+            }
+        }
+    }
+    for (const auto& [scheme, bytes] : leaderBytes)
+        for (const std::string role : {"LEADER", "MEMBER"}) BOOST_CHECK_MESSAGE((seen[{role, scheme}] > 0), role + " of scheme " + std::to_string(scheme));
+}
+
+/** isStandardTx: a row with the field is refused by IsStandardTx with its text, a valid row without it is not refused.
+ *  saplingNoDeposit: from the no-deposit height ContextualCheckTransaction gives the field's text (empty: it passes);
+ *  below that height the row's verdict, valid, holds (every such row is valid). */
+BOOST_FIXTURE_TEST_CASE(standard_and_no_deposit_fields, RegtestFields)
+{
+    size_t standardField = 0, standardValid = 0, noDeposit = 0, noDepositRefused = 0;
+    for (const UniValue& v : Vectors()["cases"].getValues()) {
+        BOOST_TEST_CONTEXT(v["name"].get_str()) {
+            const auto tx = ParseTx(ParseHex(v["tx"].get_str()));
+            BOOST_REQUIRE(tx);
+            if (v.exists("isStandardTx") || v["valid"].get_bool()) {
+                std::string reason;
+                const bool standard = IsStandardTx(*tx, reason, Params(), HEIGHT);
+                BOOST_CHECK_EQUAL(standard ? "" : reason, v.exists("isStandardTx") ? v["isStandardTx"].get_str() : "");
+                if (v.exists("isStandardTx")) {
+                    BOOST_CHECK(!v["isStandardTx"].get_str().empty());
+                    standardField++;
+                } else {
+                    standardValid++;
+                }
+            }
+            if (v.exists("saplingNoDeposit")) {
+                const std::string want = v["saplingNoDeposit"].get_str();
+                BOOST_CHECK_EQUAL(Contextual(*tx, HEIGHT), want);
+                BOOST_CHECK(v["valid"].get_bool());
+                BOOST_CHECK_EQUAL(Contextual(*tx, HEIGHT - 1), "");
+                noDeposit++;
+                noDepositRefused += !want.empty();
+            }
+        }
+    }
+    BOOST_CHECK_EQUAL(standardField, 1U);
+    BOOST_CHECK_EQUAL(standardValid, 36U);
+    BOOST_CHECK_EQUAL(noDeposit, 8U);
+    BOOST_CHECK_EQUAL(noDepositRefused, 4U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
