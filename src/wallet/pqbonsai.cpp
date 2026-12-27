@@ -491,7 +491,19 @@ void TopUpPQBonsaiKeys(CWallet& wallet)
         if (!OwnBonsaiMeta(wallet, id, meta)) continue;
         const uint64_t onChain = CountPQBonsaiSignaturesInWallet(wallet, meta.pk);
         auto it = wallet.mapPQSigCount.find(id);
-        if (onChain == 0 || (it != wallet.mapPQSigCount.end() && it->second.nUsed >= onChain)) continue;
+        if (onChain == 0 || (it != wallet.mapPQSigCount.end() && it->second.nUsed >= onChain && it->second.fExact)) continue;
+        if (it != wallet.mapPQSigCount.end() && !it->second.fExact) {
+            // A count that is not exact is the chain's plus the margin, also when the key was counted before its
+            // signatures were scanned.
+            const uint64_t want = onChain > UINT64_MAX - PQ_BONSAI_RESTORE_MARGIN ? UINT64_MAX : onChain + PQ_BONSAI_RESTORE_MARGIN;
+            if (it->second.nUsed >= want) continue;
+            CPQSigCountRecord rec;
+            rec.nUsed = want;
+            rec.fExact = false;
+            if (!wallet.SetPQSigCount(id, rec))
+                LogPrintf("TopUpPQBonsaiKeys: cannot write the signature counter of Bonsai key %s\n", KeyName(id));
+            continue;
+        }
         if (!RestorePQBonsaiCount(wallet, id, 0, onChain))
             LogPrintf("TopUpPQBonsaiKeys: cannot write the signature counter of Bonsai key %s\n", KeyName(id));
     }
