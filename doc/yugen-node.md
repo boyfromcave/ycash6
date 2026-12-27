@@ -1483,8 +1483,10 @@ pinned by kogany like the first. A replay refuses a field it does not know.
   network that has the height (no change where it is unset; rpcversion stays 14, PQ-D16).
 - Mempool log: each transaction removed at the boundary or after a reorg is logged always (not only under
   `-debug=mempool`), with its txid and the number removed with it. It stays unmined: the sender's wallet keeps
-  its inputs marked spent until it expires or is abandoned (`abandontransaction`), and the payment is then sent
-  again to a transparent, post-quantum or Yugen address. Its descendants may belong to other wallets.
+  its inputs marked spent until it expires (its `expiryheight`, 40 blocks after the block it was made for by
+  default, `-txexpirydelta`; this wallet has no `abandontransaction`), and the payment is then sent again to a
+  transparent, post-quantum or Yugen address (pq_payment_matrix.py checks the balance comes back at expiry). Its
+  descendants may belong to other wallets.
 - Wallet: refused by name (`Sapling no-deposit: ... (bad-txns-sapling-no-deposit)`) where the next
   block is at or above `W`, before any proof is made: `z_sendmany` from a transparent, post-quantum or
   `ANY_TADDR` source to a Sapling address (at the call), or to a unified address whose receiver the wallet
