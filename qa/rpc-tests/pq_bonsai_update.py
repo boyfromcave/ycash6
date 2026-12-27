@@ -39,8 +39,8 @@ PQ_H, H_FEATURE = 5, 130
 VALUE = 50000000
 FEE = 100000
 # The 6.25.0-beta6 release's exact version strings: the subversion (as in golden/pq_bonsai_history_beta6.json) and the build
-# string with the commit of tag v6.25.0-beta6. This tree's own build also
-# says 6.25.0-beta6 in its subversion, so the build string is what tells them apart.
+# string with the commit of tag v6.25.0-beta6. A build of this tree says 6.25.0-beta7; a beta6-numbered build
+# of a later commit has the same subversion, so the build string is what tells it from the release.
 BETA6_SUBVERSION = '/YcashCpp:6.25.0-beta6/'
 BETA6_BUILD = 'v6.25.0-beta6-0378051b2'
 
