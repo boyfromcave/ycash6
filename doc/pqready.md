@@ -690,14 +690,15 @@ Blocks of about 2 MB (`PQBlock*`), every input checked on one thread:
 | Block | Transactions | Bytes | Inputs | Verifications | Time |
 |---|---:|---:|---:|---:|---:|
 | beta6 SLH-DSA, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 11.74 s |
-| beta6 Falcon, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.49 s |
+| beta6 Falcon, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.49 s (see below) |
 | Bonsai, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.14 s |
 | Falcon multisig 6-of-6 | 205 | 1,994,240 | 205 | 1,230 | 27.3 ms |
 | Falcon shared, groups of 2 | 1,163 | 1,977,100 | 2,326 | 1,163 | 27.4 ms |
 
 A bare input is 41 bytes with an empty scriptSig; the spent output holds the key and a signature over another message,
 `OP_CHECKPQSIG` returns false and `OP_DROP OP_1` makes the input valid, so each input costs one full verification.
-That is the most verifications a block of the scheme can hold. The multisig and shared blocks are valid spends. The
+That is the most verifications a block of the scheme can hold. The beta6 Falcon block measured 1.49 s here and 1.02 s as `PQCmpBlockFalcon` in the table above: the same
+workload with another key, in the same run, two iterations each; the spread is load, not code. The multisig and shared blocks are valid spends. The
 worst block of a new form (Bonsai, 1.14 s) is checked faster than the worst block beta6 already accepts (SLH-DSA,
 11.74 s).
 
