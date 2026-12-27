@@ -1224,7 +1224,10 @@ by its txid in the `submitted` list the state held before the run, and counts it
 the transaction a failed payment is answered with, and it takes no payment off the queue. The engine records a queued
 payment's transfer before it submits it, and the payment's own record after. If a run stopped in between, the payment would
 still wait and be sent a second time: before each run ycashd gives such a payment its recorded transfer (`queued` is the
-payment's id), so it follows that transfer and is sent again only if the transfer ends unmined.
+payment's id), so it follows that transfer and is not sent a second time. If that transfer ends unmined (not mined by its
+expiry height plus the reorganisation window), the payment ends `unmined`: it was not paid, its notes are spendable again,
+the engine does not send it again, and `z_sendmany` fails with "Yugen: queued payment unmined: …". Pay it again with a new
+`z_sendmany`.
 
 **One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
 or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each

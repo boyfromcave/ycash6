@@ -95,9 +95,13 @@ Who must upgrade
   (`http://host[:port]` or `host:port`) is accepted only to a loopback host (`localhost`, 127.0.0.0/8,
   `::1`); every other host needs `https://`. A 6.25.0-beta6 setting that names a remote host as
   `http://<host>` or as a bare `<host>:port` (6.25.0-beta6 took that form for any host) is
-  refused after the update: ycashd starts, but each Yugen account call fails with `-yugenhosts: <host>:
-  plain HTTP only to a loopback address (127.0.0.0/8, ::1, localhost); use https://<host>` until the
-  setting is changed.
+  refused after the update: ycashd starts, but each Yugen account call fails until the setting is
+  changed. A bare entry gives `-yugenhosts: <host>:<port>: plain HTTP only to a loopback address
+  (127.0.0.0/8, ::1, localhost); use https://<host>`, with the entry as typed; an `http://` entry gives
+  `-yugenhosts: http://<host>: http:// only to a loopback address (127.0.0.0/8, ::1, localhost); use https://`.
+  A remote host needs a certificate from a public CA (the Mozilla root store). Any change to the
+  `-yugenhosts` value makes the account read the hosts again from the start; a change of a host's scheme,
+  name or port also changes the account's short address (letter case and a written-out default port do not).
 
 koganyd v1.9.0-ycash.beta7, released beside this one, carries the same rules.
 
