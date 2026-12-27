@@ -1,4 +1,4 @@
-Ycash 6.25.0-beta6 with PQREADY, Yugen, post-quantum vaults and Ycash Yellowback (YED)
+Ycash 6.25.0-beta7 with PQREADY, Yugen, post-quantum vaults and Ycash Yellowback (YED)
 <img align="right" width="100" height="100" src="doc/imgs/logo.png">
 ===========
 

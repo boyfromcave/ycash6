@@ -194,4 +194,23 @@ BOOST_FIXTURE_TEST_CASE(pq_features_getblockchaininfo_tip, TestingSetup)
     SelectParams(CBaseChainParams::MAIN);
 }
 
+// The fast testnet's first-use height, set at the 6.25.0-beta7 cut (the lead architect, 2026-12-26): above Sapling
+// no-deposit (R12), a valid schedule, and the peer minimum 270400 from the tip below it. No other public network
+// has one (testnet_params_tests pq_peer_minimum_by_height).
+BOOST_AUTO_TEST_CASE(pq_features_fast_testnet_use_height)
+{
+    SelectTestnetProfile(CBaseChainParams::TESTNET_FAST);
+    const Consensus::Params& fast = Params(CBaseChainParams::TESTNET).GetConsensus();
+    BOOST_CHECK_EQUAL(fast.nPQFeaturesUseHeight, 543210);
+    BOOST_CHECK_EQUAL(fast.nPQFeaturesProtocolVersion, 270400);
+    BOOST_CHECK(fast.nPQFeaturesUseHeight > fast.nSaplingNoDepositHeight);
+    BOOST_CHECK(!PQFeatureParamsError(fast));
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(543208, fast), 270300);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(543209, fast), 270400);
+    BOOST_CHECK_EQUAL(MinPeerProtoVersionAt(543210, fast), 270400);
+    BOOST_CHECK(IsPQFeatureUsable(fast, PQFeature::SHARED, 543210, AllBuilt));
+    BOOST_CHECK(!IsPQFeatureUsable(fast, PQFeature::SHARED, 543209, AllBuilt));
+    BOOST_CHECK_EQUAL(Params(CBaseChainParams::MAIN).GetConsensus().nPQFeaturesUseHeight, 0);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

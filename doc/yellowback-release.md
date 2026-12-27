@@ -89,7 +89,7 @@ a tag from the wrong one (it tells them apart by `src/vault/`):
 - **6.25.x** — the PQREADY line, `upgrade/pqready` (`src/yugen/` and `UPGRADE_PQREADY` in
   `src/consensus/params.h`): the PQREADY slot before Vault (`doc/pqready.md`), with Vault and Yugen.
   It packages as the Yugen line. Without a pairing tag, a strict proving run compares with ycash-dd's
-  `upgrade/pqready`, not its `upgrade/vault`. 6.25.0-beta6 is MINOR 25, REVISION 0, BUILD 5.
+  `upgrade/pqready`, not its `upgrade/vault`. 6.25.0-beta6 is MINOR 25, REVISION 0, BUILD 5; 6.25.0-beta7 is BUILD 6.
 
 Both are minor bumps over 6.20.0 because 6.20.x patch numbers belong to the upstream 6.20 line
 (miodragpop/ycash).

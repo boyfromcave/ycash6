@@ -478,8 +478,8 @@ disconnected at its next message, a new connection is refused as obsolete. (2703
 They must then be neither mined nor announced: older peers refuse them and may score this node. This build has no such transaction and
 no such rule: the rule comes with the relay hooks, before any feature is built.
 
-**No public network has a first-use height yet**: the release that ships the features sets it for the fast testnet, and
-`qa/yellowback-release-heights.sh` refuses a release without it (rule R12, doc/yellowback-release.md).
+**The fast testnet's first-use height is 543,210**, set at the 6.25.0-beta7 cut (`src/chainparams.cpp`): its peer minimum
+270400 starts at tip 543,209. `qa/yellowback-release-heights.sh` refuses a release without it (rule R12, doc/yellowback-release.md).
 Mainnet, testnet-yb-slow and testnet-legacy have no PQREADY height, so they have none of the features.
 
     -pqbonsaiheight=<h>              Bonsai's consensus height (default: never)
