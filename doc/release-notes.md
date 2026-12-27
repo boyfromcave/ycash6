@@ -30,7 +30,9 @@ Next release (beta7), changes since 6.25.0-beta6
 - **Yugen: no local HTTPS forwarder is needed any more.** The Yugen account's wallet engine (`yewd-yugen`,
   `-yugenwallet`, by default the `-yugenprover` binary) now reaches the mailbox hosts over HTTPS itself: give
   `-yugenhosts=https://…` directly. A host whose certificate is not valid
-  for its name is refused. Keep a copy of the data directory before the first start of this release.
+  for its name, or not issued by a public CA (the Mozilla root store), is refused. Any change to the
+  `-yugenhosts` value makes the account read the hosts again from the start; a change of a host's scheme,
+  name or port also changes the account's short address (letter case and a written-out default port do not). Keep a copy of the data directory before the first start of this release.
 - **`rpcversion` is 15. Update the clients too**: YecWallet, YEW and lightwalletd of 6.25.0-beta6 accept at most 14 and
   refuse this node's Yellowback.
 - `getblockchaininfo` has a new object `pqfeatures` on a network with a PQREADY height: which of shared signatures, Falcon
