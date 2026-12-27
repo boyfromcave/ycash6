@@ -38,6 +38,7 @@ from pq_shared_cross_line import Y6_ONLY, skip_leg, strip_args
 PQ_H, H_FEATURE = 5, 130
 VALUE = 50000000
 FEE = 100000
+BETA6_SUBVERSION = '/YcashCpp:6.25.0-beta6/'   # the release's exact subversion, as in golden/pq_bonsai_history_beta6.json
 
 
 class KoganyLeg(object):
@@ -124,7 +125,7 @@ class UpdateInPlaceTest(BitcoinTestFramework):
         self.nodes = [old]   # a failed step still stops it: wait_bitcoinds waits for every started node
         info = old.getnetworkinfo()
         print('    node 0: %s' % info['subversion'])
-        assert '6.25.0' in info['subversion'], info['subversion']
+        assert_equal(info['subversion'], BETA6_SUBVERSION, 'YCASHD_BETA6 is not the 6.25.0-beta6 release')
         if kog.active:
             kog.start(self.node_args(new=False), new=False)
         old.generate(101)
