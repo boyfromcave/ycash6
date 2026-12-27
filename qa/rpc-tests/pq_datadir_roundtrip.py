@@ -161,7 +161,8 @@ class DatadirRoundTripTest(BitcoinTestFramework):
 
         print('1. beta6 mines a block with an output of each form')
         self.node = start_node(0, tmp, self.node_args(new=False), binary=self.old_bin)
-        assert '6.25.0' in self.node.getnetworkinfo()['subversion']
+        sub = self.node.getnetworkinfo()['subversion']
+        assert ':6.25.0-beta6' in sub, 'YCASHD_BETA6 is not a 6.25.0-beta6 ycashd: %s' % sub
         for k in kogs:
             k.start(self.node_args(new=False), new=False)
         self.node.generate(101)
