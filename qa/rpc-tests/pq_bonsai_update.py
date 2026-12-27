@@ -38,7 +38,11 @@ from pq_shared_cross_line import Y6_ONLY, skip_leg, strip_args
 PQ_H, H_FEATURE = 5, 130
 VALUE = 50000000
 FEE = 100000
-BETA6_SUBVERSION = '/YcashCpp:6.25.0-beta6/'   # the release's exact subversion, as in golden/pq_bonsai_history_beta6.json
+# The 6.25.0-beta6 release's exact version strings: the subversion (as in golden/pq_bonsai_history_beta6.json) and the build
+# string with the commit of tag v6.25.0-beta6. This tree's own build also
+# says 6.25.0-beta6 in its subversion, so the build string is what tells them apart.
+BETA6_SUBVERSION = '/YcashCpp:6.25.0-beta6/'
+BETA6_BUILD = 'v6.25.0-beta6-0378051b2'
 
 
 class KoganyLeg(object):
@@ -126,6 +130,7 @@ class UpdateInPlaceTest(BitcoinTestFramework):
         info = old.getnetworkinfo()
         print('    node 0: %s' % info['subversion'])
         assert_equal(info['subversion'], BETA6_SUBVERSION, 'YCASHD_BETA6 is not the 6.25.0-beta6 release')
+        assert_equal(old.getinfo()['build'], BETA6_BUILD, 'YCASHD_BETA6 is not the 6.25.0-beta6 release')
         if kog.active:
             kog.start(self.node_args(new=False), new=False)
         old.generate(101)
