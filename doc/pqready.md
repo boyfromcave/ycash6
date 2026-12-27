@@ -651,6 +651,31 @@ Bonsai coins and Yugen (BZ-6 steps 3 and 3b, `qa/rpc-tests/pq_bonsai_yugen.py`, 
 | Leaf deposit of a matured coinbase coin of scheme 1 or 2 from the wallet | refused by the wallet, "Insufficient funds: have 0.00": its Yugen deposit counts no coinbase coin; the coin stays unspent |
 
 
+### Measurements of the beta7 forms
+
+`src/bench/pq_forms.cpp` (`bench_bitcoin`), one run, 2026-12-26, Apple M5, on a loaded machine: the minimum per call.
+`PQFormSizes` asserts the sizes and fees of shared-signatures.md §1 and falcon-multisig.md §3.4.
+
+| Operation | Minimum |
+|---|---:|
+| Sign: SLH-DSA / Falcon / Bonsai | 256.5 ms / 2.01 ms / 45.3 ms |
+| Ordinary spend, Bonsai, 1 / 10 / 50 inputs | 57.7 µs / 545 µs / 2,588 µs |
+| Shared spend, Bonsai, 10 / 50 inputs | 59.2 µs / 61.4 µs |
+| Falcon multisig 2-of-3 / 3-of-5 / 5-of-16, one input | 41.8 µs / 73.4 µs / 112.5 µs |
+
+Full blocks, `CScriptCheck` on one thread, each with one failing input so that no check is skipped:
+
+| Block | Transactions | Bytes | Inputs | Verifications | Time |
+|---|---:|---:|---:|---:|---:|
+| beta6 Falcon, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.98 s |
+| beta6 SLH-DSA, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 21.66 s |
+| Bonsai, bare inputs | 1 | 1,998,996 | 48,755 | 48,755 | 1.34 s |
+| Falcon multisig 6-of-6 | 205 | 1,994,240 | 205 | 1,230 | 27.3 ms |
+| Falcon shared, groups of 2 | 1,163 | 1,977,100 | 2,326 | 1,163 | 27.7 ms |
+
+The bare-input rows are a bound: an input of 41 bytes whose signature check runs. None of the beta7 forms makes a block
+slower to check than a beta6 SLH-DSA block of the same size.
+
 ## Regtest
 
     -pqcoinbaseheight=<h>        step 1 (default: PQREADY's height)
