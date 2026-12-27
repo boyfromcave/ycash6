@@ -89,7 +89,10 @@ bool SignPQSharedGroups(const CKeyStore& keystore, CMutableTransaction& mtx, con
     std::vector<Group> groups;
     for (const auto& [script, inputs] : byScript) {
         if (inputs.size() < 2 || touched.count(script)) continue;
-        const CPQKeyID id(script[33] - OP_1 + 1, uint256(std::vector<unsigned char>(script.begin() + 1, script.begin() + 33)));
+        const uint8_t scheme = script[33] - OP_1 + 1;
+        // A Bonsai group only where Bonsai is in force for the signing height; otherwise its inputs stay as they are.
+        if (!PQKeyMaySignShared(scheme) || (scheme == pq::SCHEME_BONSAI && !(flags & SCRIPT_VERIFY_PQ_BONSAI))) continue;
+        const CPQKeyID id(scheme, uint256(std::vector<unsigned char>(script.begin() + 1, script.begin() + 33)));
         Group g{script, inputs, CPQKey()};
         // A key this keystore does not hold is another signer's: its inputs are left as they are.
         if (!keystore.GetPQKey(id, g.key)) continue;
@@ -128,8 +131,10 @@ bool SignPQSharedGroups(const CKeyStore& keystore, CMutableTransaction& mtx, con
             return false;
         }
         std::vector<unsigned char> sig;
-        if (!g.key.Sign(digest, sig)) {
-            error = "failed to make a shared post-quantum signature";
+        std::string signError;
+        // One signature per group: a Bonsai key counts it once, stored before the signature exists (CPQKey::Sign).
+        if (!g.key.SignShared(digest, sig, signError)) {
+            error = signError.empty() ? "failed to make a shared post-quantum signature" : signError;
             return false;
         }
         sig.push_back(SIGHASH_PQ_SHARED);

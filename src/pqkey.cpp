@@ -130,7 +130,7 @@ bool CPQKey::Sign(const uint256& hash, std::vector<unsigned char>& sigOut) const
 
 bool PQKeyMaySignShared(uint8_t scheme)
 {
-    return scheme == pq::SCHEME_SLH_DSA_SHA2_128S || scheme == pq::SCHEME_FN_DSA_512;
+    return scheme == pq::SCHEME_SLH_DSA_SHA2_128S || scheme == pq::SCHEME_FN_DSA_512 || scheme == pq::SCHEME_BONSAI;
 }
 
 bool CPQKey::SignShared(const uint256& sharedDigest, std::vector<unsigned char>& sigOut, std::string& error) const
@@ -138,7 +138,7 @@ bool CPQKey::SignShared(const uint256& sharedDigest, std::vector<unsigned char>&
     error.clear();
     if (!IsValid()) return false;
     if (!PQKeyMaySignShared(scheme)) {
-        error = scheme == pq::SCHEME_BONSAI ? "pqbonsai-no-shared-signature" : "no shared signature for this scheme";
+        error = "no shared signature for this scheme";
         return false;
     }
     return Sign(sharedDigest, sigOut, error);

@@ -23,8 +23,10 @@ Regtest, PQREADY at 5, Bonsai at 20 (H_B), first use at 30 (H_U). What this chec
 
 Where pqfeatures.bonsai.nextblock is true (a build with Bonsai and the wallet hooks of 00-integration.md IN-8), it
 also checks: getnewaddress "pqbonsai" gives an rqb... address of scheme 3 in regular mode, validateaddress shows
-pqscheme 3, pqschemename "Bonsai" and pqsignatures {used 0, limit 2097152, mode regular, exact true}. That branch
-is reached by a build that switches Bonsai on (BZ-3).
+pqscheme 3, pqschemename "Bonsai" and pqsignatures {used 0, limit 2097152, mode regular, exact true}; and, on node 0
+alone, that the coins of one Bonsai address share one signature: z_mergetoaddress of three coins and signrawtransaction
+"ALL|PQSHARED" of two make one full input (7,945 bytes) and empty 41-byte members, each transaction is mined, and each
+moves the key's count by 1. That branch is reached by a build that switches Bonsai on (BZ-3).
 
     ZCASHD=<ycashd> [YCASHD_BETA6=<6.25.0-beta6 ycashd>] [DB_UTILS=<dir of db_dump, db_load>] \\
         python qa/rpc-tests/wallet_pq_bonsai.py --portseed=<n> --tmpdir=<dir>
@@ -47,6 +49,8 @@ from test_framework.util import (
     nuparams,
     start_node,
     stop_node,
+    wait_and_assert_operationid_status,
+    z_mergetoaddress_call,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from wallet_pq_records import dump_records, load_records, record_types, ser_str
@@ -57,6 +61,8 @@ PQ_H, H_B, H_U = 5, 20, 30
 # The vector key "hd-0" of src/test/data/pq_bonsai_vectors.json: its text form and its regtest address.
 HD0_TEXT = ('3:0:0:e04b63564201d469ccf1e971527e2893d1d49393f27c91f7b2bc1016093a6afb5efa6af6dced0642c4c628b449871dc2'
             'dfb3b6a000d0dd82e1d1c8e0')
+# The input that carries a Bonsai signature (policy PQSpendInputSize(3)); a member input is 41 bytes.
+LEADER_BYTES = 7945
 HD0_RQB = 'rqb2f56XY1WHfWLDaGk7ros6HMDgMWUmpZMziUinmpqkctgh5Sz2X'
 
 
@@ -169,6 +175,71 @@ class WalletPQBonsaiTest(BitcoinTestFramework):
         assert_equal(info['pqsignatures'], {'used': 0, 'limit': 2097152, 'mode': 'regular', 'exact': True})
         assert node.getnewaddress('pq').startswith('rqf')
         self.records_leg()
+        self.shared_leg(addr)
+
+    # ---- one shared signature for the coins of one Bonsai address (node 0 alone: node 1 has no Bonsai height) ----
+
+    def used(self, addr):
+        return self.nodes[0].validateaddress(addr)['pqsignatures']['used']
+
+    def fund(self, addr, count):
+        """`count` coins of 1 YEC at addr, confirmed: their outpoints."""
+        node = self.nodes[0]
+        spk = node.validateaddress(addr)['scriptPubKey']
+        coins = []
+        for _ in range(count):
+            txid = node.sendtoaddress(addr, 1)
+            tx = node.decoderawtransaction(node.gettransaction(txid)['hex'])
+            coins += [{'txid': txid, 'vout': o['n']} for o in tx['vout'] if o['scriptPubKey']['hex'] == spk]
+        node.generate(1)
+        assert_equal(len(coins), count)
+        return coins
+
+    def mined(self, txid):
+        node = self.nodes[0]
+        assert txid in node.getrawmempool()
+        node.generate(1)
+        assert txid in node.getblock(node.getbestblockhash())['tx']
+
+    def check_group(self, hex_, count):
+        tx = self.nodes[0].decoderawtransaction(hex_)
+        assert_equal(len(tx['vin']), count)
+        sigs = [len(i['scriptSig']['hex']) // 2 for i in tx['vin']]
+        assert sigs[0] > 7812 and sigs[1:] == [0] * (count - 1), sigs
+        # leader: outpoint 36 + scriptSig length (3) + scriptSig + sequence 4; each member 41 bytes
+        assert_equal(36 + 3 + sigs[0] + 4, LEADER_BYTES)
+        size = len(hex_) // 2
+        print('    group of %d: transaction %d bytes, leader input %d bytes, members 41 bytes each' % (count, size, LEADER_BYTES))
+        return size
+
+    def shared_leg(self, addr):
+        print('== the coins of one Bonsai address share one signature')
+        node = self.nodes[0]   # records_leg restarted both nodes unconnected: node 0 mines alone
+        node.generate(101)
+        dest = node.getnewaddress('pq')
+
+        self.fund(addr, 3)
+        before = self.used(addr)
+        res = z_mergetoaddress_call(node, [addr], dest, None, 0)
+        assert_equal(res['mergingUTXOs'], 3)
+        txid = wait_and_assert_operationid_status(node, res['opid'], timeout=600)
+        size3 = self.check_group(node.gettransaction(txid)['hex'], 3)
+        assert_equal(self.used(addr), before + 1)
+        self.mined(txid)
+        print('    ACCEPTED  z_mergetoaddress of 3 Bonsai coins: one signature, count %d -> %d, mined' % (before, before + 1))
+
+        coins = self.fund(addr, 2)
+        before = self.used(addr)
+        raw = node.createrawtransaction(coins, {dest: 1.99})
+        signed = node.signrawtransaction(raw, None, None, 'ALL|PQSHARED')
+        assert signed['complete'], signed
+        size2 = self.check_group(signed['hex'], 2)
+        assert_equal(size3, size2 + 41)   # the same shape with one member more
+        assert_equal(self.used(addr), before + 1)
+        txid = node.sendrawtransaction(signed['hex'])
+        self.mined(txid)
+        print('    ACCEPTED  signrawtransaction ALL|PQSHARED of 2 Bonsai coins: one signature, count %d -> %d, mined'
+              % (before, before + 1))
 
     # ---- the records of a Bonsai key in a wallet file ----
 

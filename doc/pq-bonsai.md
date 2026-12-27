@@ -99,14 +99,16 @@ line. A comment's `owner=` and `addr=` must name the key of the line. The index 
 wallet's own seed makes the key at it; otherwise the key is stored as imported (`-1`). The same key read back into
 the wallet that holds it keeps its count when that count already covers the line and the chain.
 
-## No shared signature
+## Shared signature
 
-A Bonsai key never takes part in a shared signature (a group of inputs of one address signed once,
-`"ALL|PQSHARED"`). `PQKeyMaySignShared(3)` is false, and `CPQKey::SignShared` refuses a Bonsai key with
-`pqbonsai-no-shared-signature` before its counter is asked: nothing is counted or signed. The signers that build
-groups (`SignPQSharedGroups`, the wallet's sends) must leave a Bonsai address's inputs out of every group and sign each
-one by one; each Bonsai signature is then one count and one scriptSig on the chain. This is a rule of the wallet,
-not of consensus: the script rule still accepts a valid group of any plain scheme (00-integration.md X-1).
+A Bonsai key takes part in a shared signature as Falcon and SLH-DSA keys do (a group of inputs of one address signed
+once, `"ALL|PQSHARED"`; shared-signatures.md §2). `PQKeyMaySignShared(3)` is true. The wallet's sends
+(`z_sendmany`, `z_mergetoaddress`, `sendtoaddress` and the other `CreateTransaction` callers) and `signrawtransaction`
+with `"ALL|PQSHARED"` sign the coins of one Bonsai address with one signature: the first input carries it (7,945
+bytes), each further input is empty (41 bytes). The group's signature is one count of the key's counter, stored before
+the signature is made, as for a single signature; a key at its limit signs no group (`pqbonsai-signature-limit`).
+`SignPQSharedGroups` forms a Bonsai group only where the signing flags carry the Bonsai rule
+(`SCRIPT_VERIFY_PQ_BONSAI`); on a network without Bonsai nothing changes.
 
 ## RPC
 
@@ -129,10 +131,13 @@ not of consensus: the script rule still accepts a valid group of any plain schem
   index chain for both modes, dump and import (same keys, index kept only for the own seed, counts with the margin,
   refused lines), the count in the file before the signature exists and after a reload, the limit and a signer fault
   with the wallet's counter, another copy's signatures on the chain, restore from the seed, an encrypted wallet,
-  `validateaddress`'s object, no shared signature, and that nothing happens without Bonsai.
+  `validateaddress`'s object, one count per shared signature (a group of three coins, the limit), and that nothing
+  happens without Bonsai.
 - `qa/rpc-tests/wallet_pq_bonsai.py`: the refusals at the RPC, below and above `H_U` and on a node without a Bonsai
   height; `"pq"` is never Bonsai; a wallet with a hand-made Bonsai key and counter loads with the same balances and
   next receive address, keeps the records and warns in its dump, also in 6.25.0-beta6 (`YCASHD_BETA6`).
+  Where Bonsai is usable, `z_mergetoaddress` of three coins of one Bonsai address and `signrawtransaction`
+  `"ALL|PQSHARED"` of two each make one group, are mined, and move the count by 1.
 
 ## Not verified
 

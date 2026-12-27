@@ -5,8 +5,8 @@
 // Bonsai keys of the wallet (beta7 BZ-4; bonsai.md §4.3, §4.4): seeds, modes, the text form, the signature counter
 // and its limit, the signer's fault, restore, and when a new Bonsai address may be made (pq_bonsai_wallet_tests);
 // then the same through a wallet and its file, with IN-8's records: new keys, the look-ahead, dump and import, a
-// counter on disk before the signature, restore from the seed, encryption, validateaddress's object, and that a Bonsai
-// key never takes part in a shared signature (pq_bonsai_wallet_db_tests). This build does not switch Bonsai on: the
+// counter on disk before the signature, restore from the seed, encryption, validateaddress's object, and that a shared
+// signature of Bonsai inputs is one count (pq_bonsai_wallet_db_tests). This build does not switch Bonsai on: the
 // wallet paths are reached with SetPQBonsaiWalletBuiltForTests, and the last case checks that without it they do nothing.
 
 #include "base58.h"
@@ -16,6 +16,7 @@
 #include "crypto/pq/scheme.h"
 #include "key_io.h"
 #include "main.h"
+#include "policy/policy.h"
 #include "pqkey.h"
 #include "primitives/transaction.h"
 #include "script/script.h"
@@ -1033,28 +1034,24 @@ BOOST_AUTO_TEST_CASE(encrypted_wallet)
     Cleanup(file);
 }
 
-BOOST_AUTO_TEST_CASE(never_a_shared_signature)
+BOOST_AUTO_TEST_CASE(one_count_per_shared_signature)
 {
-    // A Bonsai key never takes part in a shared signature (pqkey.h PQKeyMaySignShared): SignShared refuses it before
-    // its counter is asked, so nothing is counted and nothing signed; Falcon and SLH-DSA keys may.
+    // A Bonsai key takes part in a shared signature as Falcon and SLH-DSA keys do (pqkey.h PQKeyMaySignShared): the
+    // group's one signature is one count of its counter, written before the signature exists.
     WalletScope scope;
     Disk disk;
     auto counters = disk.Reload();
     SetPQSignatureCounter(counters);
     const CPQKey key = RowKey("hd-0");
     BOOST_REQUIRE(counters->AddNewKey(key));
-    const int writes = disk.writes;
-    valtype sig(3, 9);
+    valtype sig;
     std::string error;
-    BOOST_CHECK(!PQKeyMaySignShared(pq::SCHEME_BONSAI));
-    BOOST_CHECK(!key.SignShared(uint256S("0x21"), sig, error));
-    BOOST_CHECK_EQUAL(error, "pqbonsai-no-shared-signature");
-    BOOST_CHECK_EQUAL(sig.size(), 3U);   // not given a signature
-    BOOST_CHECK_EQUAL(counters->Get(key.GetID())->nUsed, 0U);
-    BOOST_CHECK_EQUAL(disk.writes, writes);
-    // The same key signs its own input one by one.
-    BOOST_CHECK(key.Sign(uint256S("0x21"), sig, error));
+    BOOST_CHECK(PQKeyMaySignShared(pq::SCHEME_BONSAI));
+    int writes = disk.writes;
+    BOOST_CHECK(key.SignShared(uint256S("0x21"), sig, error) && error.empty());
+    BOOST_CHECK(pq::Verify(pq::SCHEME_BONSAI, key.PubKey(), sig, uint256S("0x21")));
     BOOST_CHECK_EQUAL(counters->Get(key.GetID())->nUsed, 1U);
+    BOOST_CHECK_EQUAL(disk.writes, writes + 1);
 
     const valtype ws = Hex(KeyRow("hd-0"), "walletSeed");
     for (uint8_t scheme : {pq::SCHEME_SLH_DSA_SHA2_128S, pq::SCHEME_FN_DSA_512}) {
@@ -1066,25 +1063,51 @@ BOOST_AUTO_TEST_CASE(never_a_shared_signature)
     }
     BOOST_CHECK(!PQKeyMaySignShared(0) && !PQKeyMaySignShared(4));
 
-    // The group signer never makes a group of Bonsai inputs: two coins of one Bonsai address stay unsigned by it
-    // (they are then signed one by one), and the key's count does not move.
+    // Three coins of one Bonsai address: one group (leader full, members empty, 41 bytes each), one count.
     CBasicKeyStore ks;
-    CMutableTransaction m;
-    std::vector<CTxOut> spent;
+    BOOST_REQUIRE(ks.AddPQKey(key));
     const CScript spk = CScript() << ToByteVector(key.GetID().hash) << OP_3 << OP_CHECKPQSIG;
-    for (int i = 0; i < 2; i++) {
-        CTxIn in;
-        in.prevout = COutPoint(uint256S("0x31"), i);
-        m.vin.push_back(in);
-        spent.push_back(CTxOut(100000, spk));
-    }
-    m.vout.push_back(CTxOut(150000, spk));
-    std::vector<bool> done(2, false);
+    auto spend = [&](size_t n) {
+        CMutableTransaction m;
+        m.fOverwintered = true;
+        m.nVersionGroupId = SAPLING_VERSION_GROUP_ID;
+        m.nVersion = SAPLING_TX_VERSION;
+        for (size_t i = 0; i < n; i++) m.vin.push_back(CTxIn(COutPoint(uint256S("0x31"), i)));
+        m.vout.push_back(CTxOut(150000, spk));
+        return m;
+    };
+    const std::vector<CTxOut> spent(3, CTxOut(100000, spk));
+    const unsigned int flags = STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_BONSAI;
+
+    // Without the Bonsai rule at the signing height nothing changes: no group, no count.
+    CMutableTransaction m = spend(3);
+    std::vector<bool> done(3, false);
     const uint64_t before = counters->Get(key.GetID())->nUsed;
-    SignPQSharedGroups(ks, m, spent, 0x50515231, SCRIPT_VERIFY_PQ | SCRIPT_VERIFY_PQ_BONSAI, done, error);
-    BOOST_CHECK(!done[0] && !done[1]);
-    BOOST_CHECK(m.vin[0].scriptSig.empty() && m.vin[1].scriptSig.empty());
+    BOOST_CHECK(SignPQSharedGroups(ks, m, spent, 0x50515231, flags & ~SCRIPT_VERIFY_PQ_BONSAI, done, error));
+    BOOST_CHECK(!done[0] && !done[1] && !done[2]);
+    BOOST_CHECK(m.vin[0].scriptSig.empty());
     BOOST_CHECK_EQUAL(counters->Get(key.GetID())->nUsed, before);
+
+    writes = disk.writes;
+    BOOST_CHECK(SignPQSharedGroups(ks, m, spent, 0x50515231, flags, done, error));
+    BOOST_CHECK_MESSAGE(error.empty(), error);
+    BOOST_CHECK(done[0] && done[1] && done[2]);
+    BOOST_CHECK(!m.vin[0].scriptSig.empty() && m.vin[1].scriptSig.empty() && m.vin[2].scriptSig.empty());
+    BOOST_CHECK_EQUAL(counters->Get(key.GetID())->nUsed, before + 1);
+    BOOST_CHECK_EQUAL(disk.writes, writes + 1);
+    BOOST_CHECK_EQUAL(::GetSerializeSize(m.vin[0], SER_NETWORK, PROTOCOL_VERSION), 7945U);
+    BOOST_CHECK_EQUAL(::GetSerializeSize(m.vin[1], SER_NETWORK, PROTOCOL_VERSION), 41U);
+    BOOST_CHECK_EQUAL(PQGroupInputBytes({spk, spk, spk}), 7945U + 82U);
+
+    // At the limit the group is not signed and nothing is released.
+    auto full = disk.Reload(2);
+    SetPQSignatureCounter(full);
+    m = spend(3);
+    done.assign(3, false);
+    BOOST_CHECK(!SignPQSharedGroups(ks, m, spent, 0x50515231, flags, done, error));
+    BOOST_CHECK_EQUAL(error, "pqbonsai-signature-limit");
+    BOOST_CHECK(m.vin[0].scriptSig.empty() && !done[0]);
+    SetPQSignatureCounter(counters);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
