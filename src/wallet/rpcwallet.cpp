@@ -284,7 +284,7 @@ UniValue getnewaddress(const UniValue& params, bool fHelp)
         // A first string that is neither "" nor a type name, a type name in another case ("PQ") too.
         const UniValue& dummy_value = params[0];
         if (!dummy_value.isNull() && dummy_value.get_str() != "")
-            throw JSONRPCError(RPC_WALLET_ACCOUNTS_UNSUPPORTED, "Accounts are unsupported; the first argument is the address type, \"p2pkh\", \"pq\" or \"pqslh\" (lower case), or \"\" followed by the type");
+            throw JSONRPCError(RPC_WALLET_ACCOUNTS_UNSUPPORTED, "Accounts are unsupported; the first argument is the address type, \"p2pkh\", \"pq\", \"pqslh\" or \"pqbonsai\" (lower case), or \"\" followed by the type");
         if (params.size() > 1 && !params[1].isNull())
             type = params[1].get_str();
     }
