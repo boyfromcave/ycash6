@@ -139,11 +139,13 @@ walk (section 6) and the post-quantum regimes (section 8).
   restores a new wallet from its recovery phrase alone.
 - **librustzcash:** `Cargo.toml`'s `[patch.crates-io]` points every `zcash_*` crate at
   [boyfromcave/librustzcash6](https://github.com/boyfromcave/librustzcash6), which adds
-  `NetworkUpgrade::Vault` / `BranchId::Vault = 0x6d5b7a31` so the Rust side knows the new epoch.
+  `NetworkUpgrade::Vault` / `BranchId::Vault = 0x6d5b7a31` and `NetworkUpgrade::PqReady` /
+  `BranchId::PqReady = 0x50515231` so the Rust side knows the new epochs.
   The post-quantum layer needs no change there.
 - **Releases** of this line are tagged by `.github/workflows/yellowback-release.yml`
-  ([doc/yellowback-release.md](doc/yellowback-release.md)): 6.22.x for the vault upgrade,
-  6.21.x for the `harden/yellowback` fallback.
+  ([doc/yellowback-release.md](doc/yellowback-release.md)): 6.25.x for PQREADY (`upgrade/pqready`,
+  this release), 6.23.x/6.24.x for Yugen, 6.22.x for the vault upgrade, 6.21.x for the
+  `harden/yellowback` fallback.
 - **Regtest by hand:** `-nuparams=6d5b7a31:<height>` activates the upgrade, `-pqfalcon=1` (or
   `-pqfalconheight=<h>`) activates Falcon, and YED also needs `-yellowbackattestorset=<setid>`,
   the txid of its signer set's `SET_CREATE`. They go on top of the `-nuparams` for Ycash's earlier

@@ -22,7 +22,7 @@ Next release (beta7), changes since 6.25.0-beta6
   the regtest option is `-saplingnodepositheight` in place of `-saplingwithdrawonlyheight`. The old names are not kept:
   a program that reads the field or the reason must know the new one, and the old option does nothing, so a
   regtest that still passes it runs WITHOUT the rule: check that `getblockchaininfo` has `saplingNoDeposit`. Log lines say
-  "Sapling no-deposit"; the wallet's refusal texts begin "Sapling no longer accepts new funds:" and give the amount in YEC. A data directory of 6.25.0-beta6 opens without `-reindex`, and
+  "Sapling no-deposit"; the wallet's refusal texts begin "Sapling no longer accepts new funds:"; a send's refusal also gives the amount in YEC. A data directory of 6.25.0-beta6 opens without `-reindex`, and
   6.25.0-beta6 opens it again afterwards. A data directory (or a snapshot) that this release first made, or
   rebuilt with `-reindex`, is refused by 6.25.0-beta6 once its chain has reached the height. A directory whose two
   records (this release's and 6.25.0-beta6's) hold different heights is refused until `-reindex`. On regtest this
@@ -30,7 +30,9 @@ Next release (beta7), changes since 6.25.0-beta6
 - **Yugen: no local HTTPS forwarder is needed any more.** The Yugen account's wallet engine (`yewd-yugen`,
   `-yugenwallet`, by default the `-yugenprover` binary) now reaches the mailbox hosts over HTTPS itself: give
   `-yugenhosts=https://…` directly. A host whose certificate is not valid
-  for its name is refused. Keep a copy of the data directory before the first start of this release.
+  for its name, or not issued by a public CA (the Mozilla root store), is refused. Any change to the
+  `-yugenhosts` value makes the account read the hosts again from the start; a change of a host's scheme,
+  name or port also changes the account's short address (letter case and a written-out default port do not). Keep a copy of the data directory before the first start of this release.
 - **`rpcversion` is 15. Update the clients too**: YecWallet, YEW and lightwalletd of 6.25.0-beta6 accept at most 14 and
   refuse this node's Yellowback.
 - `getblockchaininfo` has a new object `pqfeatures` on a network with a PQREADY height: which of shared signatures, Falcon
@@ -42,7 +44,9 @@ Next release (beta7), changes since 6.25.0-beta6
   next start. A node that goes back to an older release and then forward again is not checked a second time: use
   `-reindex` then.
 - **`-insightexplorer` is refused when the insight indexes lack blocks**, for example after a run without the option that
-  changed the chain: `-reindex` or `-reindex-chainstate` builds new ones, and the node still starts without the option.
+  changed the chain: `-reindex` or `-reindex-chainstate` builds new ones, and the node still starts without the option, except that a
+  data directory built with `-insightexplorer` or `-lightwalletd` and started without the option and with
+  `-reindex-chainstate` is refused ("You need to rebuild the database using -reindex").
   Every start with the option looks for the blocks, about two seconds for 3.1 million blocks, longer on a slow disk. Refused although
   the indexes are right: after this release without the option and then 6.25.0-beta6 with it, and after
   `-reindex-chainstate` without the option. Not found: blocks that an earlier release without the option only disconnected,

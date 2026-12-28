@@ -7154,7 +7154,8 @@ static void YugenDepositStep()
 // notes stay pending until the nullifiers are mined); the record (kind "transfer", yugen_depositstatus) follows it:
 // a transport failure is submitted again with a back-off, an acceptance not mined within -yugenbundlerwait blocks (or
 // dropped by the bundler) falls back to the leaf once. A capacity refusal (ruling 2: temporary; the node refuses the
-// leaf for the same reason) or a verdict is the engine's error: nothing was sent, its notes stay spendable.
+// leaf for the same reason) or a verdict is the engine's error: nothing was sent; the engine holds the notes and
+// submits the same transfer again at its later scans, until its own record of it ends.
 // nullopt: not routed (no -yugenbundler or -yugenbuilder, or not a leaf transfer); the caller broadcasts the leaf.
 std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex)
 {
@@ -7219,7 +7220,7 @@ std::optional<UniValue> YugenEngineSubmitTransfer(const std::string& txHex)
         YugenDepositApplySubmit(d, r, h, true);
     }
     d.updated = GetTime();
-    if (d.state == "failed") d.released = true;   // the engine is answered an error: it holds no note pending for it
+    if (d.state == "failed") d.released = true;   // the engine is answered an error: the notes are its own to release (its record)
     YugenDepositAdd(d);
     if (d.state == "failed") {
         LogPrintf("Yugen: transfer %s: failed (%s)\n", d.nf1, d.why);
