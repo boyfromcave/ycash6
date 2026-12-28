@@ -29,7 +29,7 @@ from test_framework.util import (
     assert_equal, connect_nodes_bi, rpc_auth_pair, rpc_port, start_node, start_nodes, stop_node,
     sync_blocks, sync_mempools,
 )
-from yugen_bundle import ARGS, WALLET
+from yugen_bundle import ARGS, WALLET, deposit_source, engine_address, leaf_deposit
 from yugen_bundle_supersede import YugenBundleSupersedeTest, leaf_transfer
 
 WNODE = 1   # the wallet engine's node
@@ -85,15 +85,15 @@ class YugenLeafPoolCapTest(YugenBundleSupersedeTest):
         self.wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         n0.generate(140)
         sync_blocks(self.nodes)
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund1 = n0.sendtoaddress(dep, 5)
-        fund2 = n0.sendtoaddress(dep, 5)
+        # the deposits are built and sent by the wallet engine's node (WNODE), from coins node 0 pays it
+        dep = engine_address(self.wallet)
+        src1, _ = deposit_source(n1, 5, n0.sendtoaddress)
+        src2, _ = deposit_source(n1, 5, n0.sendtoaddress)
         n0.generate(1)
         sync_blocks(self.nodes)
 
         # A cap below one leaf: node 0 takes no leaf (a bundles-only node), and does not penalise the peer.
-        d1 = self.txid(self.wallet('shield', json.dumps([fund1])))
+        d1 = leaf_deposit(self.nodes[WNODE], src1, dep, 5)
         self.settle(d1)
         self.refused_full(n0, d1)
         self.peer_ok(n0)
@@ -119,7 +119,7 @@ class YugenLeafPoolCapTest(YugenBundleSupersedeTest):
         assert leaf in n0.getrawmempool()
 
         # The next leaf (a deposit) is over the cap at node 0 while the first is pooled.
-        d2 = self.txid(self.wallet('shield', json.dumps([fund2])))
+        d2 = leaf_deposit(self.nodes[WNODE], src2, dep, 5)
         self.settle(d2)
         self.refused_full(n0, d2)
         self.peer_ok(n0)

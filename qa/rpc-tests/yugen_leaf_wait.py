@@ -23,7 +23,7 @@ import tempfile
 import time
 
 from test_framework.util import assert_equal, connect_nodes_bi, start_nodes, sync_blocks, sync_mempools
-from yugen_bundle import ARGS
+from yugen_bundle import ARGS, deposit_source, engine_address, leaf_deposit
 from yugen_bundle_supersede import YugenBundleSupersedeTest, leaf_transfer
 
 WAIT = 45
@@ -50,13 +50,12 @@ class YugenLeafWaitTest(YugenBundleSupersedeTest):
         self.wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         n0.generate(140)
         sync_blocks(self.nodes)
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, 5)
+        dep = engine_address(self.wallet)
+        src, _ = deposit_source(n0, 5)
         n0.generate(1)
 
         # A leaf deposit never waits.
-        self.wallet('shield', json.dumps([fund]))
+        leaf_deposit(n0, src, dep, 5)
         deposits = n0.getrawmempool()
         assert_equal(len(deposits), 1)
         blk = n0.getblock(n0.generate(1)[0])

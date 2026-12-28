@@ -13,7 +13,7 @@ refuses it by the cheap checks (`bad-yugen-nullifier-spent`, no helper run). Cou
 started the peer's back-off, and the peer's next real Yugen transaction waited for the next AskFor
 retry, two minutes later (spend_matrix: `Mempool sync failed` on the yewd backend).
 
-The leaves are real deposits made by the Yugen wallet engine (YEWD_YUGEN) with both wallet proofs.
+The leaves are real deposits (node 0's z_sendmany to a Yugen wallet engine, YEWD_YUGEN) with both wallet proofs.
 Node 0 builds the chain and the leaves; node 1 is fed blocks by hand and two P2P peers (probes A
 and B):
 
@@ -40,7 +40,7 @@ from test_framework.mininode import NetworkThread, NodeConn
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, p2p_port, rpc_auth_pair, rpc_port, start_nodes
 from tx_expiry_helper import TestNode
-from yugen_bundle import ARGS, HELPER, WALLET
+from yugen_bundle import ARGS, HELPER, WALLET, deposit_source, engine_address, leaf_deposit
 from yugen_strip import PROTO, compact, compact_read, msg_rawtx, strip_leaf_proofs
 
 
@@ -106,12 +106,11 @@ class YugenStaleRelayTest(BitcoinTestFramework):
     def leaves(self, dep, n):
         """n deposit leaves with both wallet proofs, built at one tip, in node 0's pool."""
         n0 = self.nodes[0]
-        funds = [n0.sendtoaddress(dep, 2) for _ in range(n)]
+        srcs = [deposit_source(n0, 2)[0] for _ in range(n)]
         n0.generate(1)
         out = []
-        for fund in funds:
-            r = self.wallet('shield', json.dumps([fund]))
-            txid = r if isinstance(r, str) else r['txid']
+        for src in srcs:
+            txid = leaf_deposit(n0, src, dep, 2)
             out.append((txid, n0.getrawtransaction(txid)))
         return out
 
@@ -120,8 +119,7 @@ class YugenStaleRelayTest(BitcoinTestFramework):
         self.wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         n0.generate(140)
         assert self.wait(lambda: n0.getbalance() > 10)        # the wallet learns of blocks asynchronously
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
+        dep = engine_address(self.wallet)
 
         # A leaf confirmed on both nodes: its nullifiers are spent, and it left no coin.
         [(stale, stale_hex)] = self.leaves(dep, 1)
@@ -216,11 +214,10 @@ class YugenStaleRelayTest(BitcoinTestFramework):
         while (n0.getblockcount() + 1) % 16 == 0:            # the leaf's anchor must be one node 1 has
             n0.generate(1)
         self.feed()
-        fund = n0.sendtoaddress(dep, 2)
+        src, fund = deposit_source(n0, 2)
         fund_hex = n0.gettransaction(fund)['hex']
         n0.generate(1)
-        r = self.wallet('shield', json.dumps([fund]))
-        orphan = r if isinstance(r, str) else r['txid']
+        orphan = leaf_deposit(n0, src, dep, 2)
         orphan_hex = n0.getrawtransaction(orphan)
         assert fund in [i['txid'] for i in n0.decoderawtransaction(orphan_hex)['vin']]
         other.send_message(msg_rawtx(bytes.fromhex(shrink_leaf_proofs(orphan_hex, 1000))))

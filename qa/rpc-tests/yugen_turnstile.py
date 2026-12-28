@@ -7,7 +7,7 @@
 The Yugen turnstile and the persistent pool state on regtest (spec 0.5.2 §7.9 rule 4, §13.3.2;
 review H-3, M-3).
 
-A deposit and a withdrawal made by the Yugen wallet engine (yewd-yugen, YEWD_YUGEN). After each
+A deposit to the Yugen wallet engine (yewd-yugen, YEWD_YUGEN; node 0's z_sendmany) and its withdrawal. After each
 block the pool balance B (yugen_getinfo, getblockchaininfo and getblock valuePools "yugen") is
 checked on both nodes against the transfers: a deposit of v adds v - fee, a withdrawal of v takes
 v + fee, so with one wallet B equals the wallet's Yugen balance. Then:
@@ -39,13 +39,14 @@ from test_framework.util import (
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
+from yugen_bundle import DEPOSIT_ARGS, deposit_source, engine_address, leaf_deposit
 
 YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERIFIER = '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 ARGS = list(YCASH_UPGRADE_ARGS) + ['-regtestenablezip209', nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32), VERIFIER,
-                                   '-debug=yugen']
+                                   '-debug=yugen'] + DEPOSIT_ARGS
 YUGEN_FEE = 100000 + 155600          # BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2)
 ANCHOR_GRID, ANCHOR_MIN_DEPTH = 16, 3
 
@@ -198,9 +199,8 @@ class YugenTurnstileTest(BitcoinTestFramework):
         self.check(0, 0)
 
         # Deposit.
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, 5)
+        dep = engine_address(self.wallet)
+        src, fund = deposit_source(n0, 5)
         self.mine(1)
         self.check(0, 0)
         # Node 1 offline while the wallet sends the deposit, so its copies meet rule 1c there, not a conflict.
@@ -208,8 +208,7 @@ class YugenTurnstileTest(BitcoinTestFramework):
             n1.disconnectnode(p['addr'])
         while n0.getpeerinfo() or n1.getpeerinfo():
             time.sleep(0.2)
-        sh = self.wallet('shield', json.dumps([fund]))
-        sh = sh if isinstance(sh, str) else sh['txid']
+        sh = leaf_deposit(n0, src, dep, 5)
         shex = n0.getrawtransaction(sh)
         coin = [u for u in n0.listunspent() if u['txid'] != fund][0]
         self.rule_1c(n1, shex, (coin['txid'], coin['vout']))

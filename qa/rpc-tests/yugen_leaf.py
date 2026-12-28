@@ -6,8 +6,8 @@
 """
 A Yugen leaf transfer end to end on regtest (doc/yugen-node.md N-D3; spec 0.5.1 §7.9).
 
-The transfer is a deposit made by the Yugen wallet engine (yewd-yugen, yew yugen/wallet;
-YEWD_YUGEN), with both wallet proofs, against this chain's anchor. Node 0 and node 1 run Yugen at
+The transfer is a deposit to a Yugen wallet engine's address (yewd-yugen, yew yugen/wallet; YEWD_YUGEN),
+built by node 0's z_sendmany with both wallet proofs, against this chain's anchor. Node 0 and node 1 run Yugen at
 32; node 2 has Vault but no Yugen height.
 
 - accepted by node 0 (both proofs verified by the helper), relayed to node 1, mined, applied:
@@ -30,6 +30,7 @@ from test_framework.util import (
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
+from yugen_bundle import DEPOSIT_ARGS, deposit_source, engine_address, leaf_deposit
 
 YUGEN_BRANCH_ID = 0x59474E30
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -45,7 +46,7 @@ class YugenLeafTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def setup_network(self, split=False):
-        yugen = BASE + [nuparams(YUGEN_BRANCH_ID, 32)]
+        yugen = BASE + [nuparams(YUGEN_BRANCH_ID, 32)] + DEPOSIT_ARGS
         # Node 3 has Yugen and no peers: the tampered proof is checked where the nullifier is fresh.
         self.nodes = start_nodes(4, self.options.tmpdir, [yugen, yugen, BASE, yugen])
         connect_nodes_bi(self.nodes, 0, 1)
@@ -82,9 +83,8 @@ class YugenLeafTest(BitcoinTestFramework):
         n2.generate(140)
         sync_blocks([n0, n1])
 
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, 5)
+        dep = engine_address(self.wallet)
+        src, _ = deposit_source(n0, 5)
         n0.generate(1)
         sync_blocks([n0, n1])
         # Node 3 (no peers) gets node 0's chain, funding included: the proofs are checked after the
@@ -93,8 +93,7 @@ class YugenLeafTest(BitcoinTestFramework):
             n3.submitblock(n0.getblock(n0.getblockhash(hh), 0))
         assert_equal(n3.getbestblockhash(), n0.getbestblockhash())
 
-        shielded = self.wallet('shield', json.dumps([fund]))
-        txid = shielded if isinstance(shielded, str) else shielded['txid']
+        txid = leaf_deposit(n0, src, dep, 5)
         sync_mempools([n0, n1])
         assert txid in n1.getrawmempool()
         txhex = n0.getrawtransaction(txid)
@@ -128,7 +127,7 @@ class YugenLeafTest(BitcoinTestFramework):
     def stop_nodes_and_restart_0(self):
         from test_framework.util import stop_node, start_node
         stop_node(self.nodes[0], 0)
-        self.nodes[0] = start_node(0, self.options.tmpdir, BASE + [nuparams(YUGEN_BRANCH_ID, 32)])
+        self.nodes[0] = start_node(0, self.options.tmpdir, BASE + [nuparams(YUGEN_BRANCH_ID, 32)] + DEPOSIT_ARGS)
 
 
 if __name__ == '__main__':

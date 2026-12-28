@@ -28,7 +28,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal, connect_nodes_bi, rpc_auth_pair, rpc_port, start_nodes, sync_blocks, sync_mempools,
 )
-from yugen_bundle import ARGS, HELPER, WALLET, YUGEN_BRANCH_ID, ACT, bundle_tx
+from yugen_bundle import ARGS, HELPER, WALLET, YUGEN_BRANCH_ID, ACT, bundle_tx, deposit_source, engine_address, leaf_deposit
 
 
 def read_compact(b, o):
@@ -106,11 +106,10 @@ class YugenBundleSupersedeTest(BitcoinTestFramework):
         n0.generate(140)
         # the wallet learns of blocks on its notification thread: wait for it before spending
         sync_blocks([n0, n1])
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, 5)
+        dep = engine_address(self.wallet)
+        src, _ = deposit_source(n0, 5)
         n0.generate(1)
-        self.wallet('shield', json.dumps([fund]))
+        leaf_deposit(n0, src, dep, 5)
         n0.generate(20)
         sync_blocks([n0, n1])
         to = self.wallet('newaddress')

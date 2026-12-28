@@ -44,6 +44,7 @@ from test_framework.util import (
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
+from yugen_bundle import deposit_source, engine_address, leaf_deposit
 
 YUGEN_BRANCH_ID = 0x59474E30
 VAULT_H, FALCON_H, YUGEN_H = 16, 20, 32
@@ -215,25 +216,6 @@ class SpendMatrixTest(BitcoinTestFramework):
                 assert_equal(m.rstrip(b'\0').decode(), memo)
         return 'fee %d zat' % fee
 
-    def deposit_two_step(self, s, amount):
-        """Step 1: z_sendmany to the recipient wallet's deposit address; step 2: the recipient shields it (§7.9 rule 4)."""
-        n0 = self.nodes[0]
-        before_s, before_y = self.total(n0), self.ybalance('B', 1)
-        fund = self.zsend(s, self.ydeposit['B'], amount)
-        fee1 = self.fee_of(n0, fund)
-        assert_equal(fee1, self.expected_fee(s, ECC))
-        self.mine(1)
-        assert_equal(before_s - self.total(n0), amount + coins(fee1))
-        sh = self.ywallet('B', 1, 'shield', json.dumps([fund]))
-        assert_equal(zat(sh['fee']), YUGEN_FEE)
-        sync_mempools(self.nodes)
-        assert sh['txid'] in self.nodes[2].getrawmempool(), 'shield not relayed'
-        h = self.mine(1)[0]
-        assert sh['txid'] in self.nodes[2].getblock(h)['tx']
-        self.mine_to_anchor(self.nodes[2].getblockcount())
-        assert_equal(self.ybalance('B', 1) - before_y, amount - coins(YUGEN_FEE))
-        return 'two-step: z_sendmany to the deposit taddr (fee %d) + shield (fee %d)' % (fee1, YUGEN_FEE)
-
     def yugen_to_request(self, memo, amount):
         """Leaf send to B's one-time Yugen address (static + request). Without a memo the request is paid; with a
         memo the wallet pays the static part with the memo (UX-1 P-3), and B shows the memo."""
@@ -280,28 +262,6 @@ class SpendMatrixTest(BitcoinTestFramework):
         assert_equal(ba - self.ybalance('A', 0), amount + coins(YUGEN_FEE))
         self.check_static_memo(r['txid'], memo)
         return 'leaf send to static address, package %s, fee %d zat' % ('2184 B (memo)' if memo else '1672 B', YUGEN_FEE)
-
-    def deposit_to_static(self, s, memo, amount):
-        """Step 1: z_sendmany to the sender's Yugen deposit address (wallet A); step 2: A's deposit transfer
-        pays B's static address directly, with the memo in the package (§7.9 rule 4, §10)."""
-        n0 = self.nodes[0]
-        before_s, before_y = self.total(n0), self.ybalance('B', 1)
-        fund = self.zsend(s, self.ydeposit['A'], amount)
-        fee1 = self.fee_of(n0, fund)
-        assert_equal(fee1, self.expected_fee(s, ECC))
-        self.mine(1)
-        sh = self.ywallet('A', 0, 'shield', json.dumps([fund, self.ystatic['B']] + ([memo] if memo is not None else [])))
-        assert_equal(zat(sh['fee']), YUGEN_FEE)
-        sync_mempools(self.nodes)
-        assert sh['txid'] in self.nodes[2].getrawmempool(), 'shield not relayed'
-        h = self.mine(1)[0]
-        assert sh['txid'] in self.nodes[2].getblock(h)['tx']
-        self.mine_to_anchor(self.nodes[2].getblockcount())
-        assert_equal(before_s - self.total(n0), amount + coins(fee1))
-        assert_equal(self.ybalance('B', 1) - before_y, amount - coins(YUGEN_FEE))
-        self.check_static_memo(sh['txid'], memo)
-        return 'two-step: z_sendmany to the deposit taddr (fee %d) + deposit to the static address (fee %d)%s' % (
-            fee1, YUGEN_FEE, ', memo shown' if memo else '')
 
     def zsend_yugen(self, s, d, memo, amount):
         """ONE z_sendmany to a Yugen address (decision Y-9b): from a transparent coin one deposit-shape Yugen
@@ -565,8 +525,6 @@ class SpendMatrixTest(BitcoinTestFramework):
             assert_equal(n0.validateaddress(self.src[k])['pqscheme'], {SLH: 1, FN: 2}[k])
         # the reusable Yugen address (static part only; full form, no hosts here)
         self.ystatic = {k: self.ywallet(k, i, 'getaddress') for k, i in (('A', 0), ('B', 1))}
-        self.ydeposit = {k: (lambda a: a if isinstance(a, str) else a['address'])(
-            self.ywallet(k, i, 'depositaddress')) for k, i in (('A', 0), ('B', 1))}
 
         print('fund node 0: twelve 2-YEC coins at ECC, four at each PQ address, four 2-YEC Sapling notes; Yugen wallet A')
         fund = n0.getnewaddress()
@@ -576,16 +534,16 @@ class SpendMatrixTest(BitcoinTestFramework):
                 n0.sendtoaddress(self.src[k], 2)
         for _ in range(8):          # ECC change goes to a fresh key, so each ECC send takes a whole coin
             n0.sendtoaddress(self.src[ECC], 2)
-        ya = n0.sendtoaddress(self.ydeposit['A'], 10)
+        ya, _ = deposit_source(n0, 10)
         self.mine(1)
         for _ in range(4):
             wait_and_assert_operationid_status(n0, n0.z_sendmany(fund, [{'address': self.src[SAP], 'amount': 2}], 1, None, 'AllowFullyTransparent'))
-        sh = self.ywallet('A', 0, 'shield', json.dumps([ya]))
+        sh = leaf_deposit(n0, ya, engine_address(lambda *a: self.ywallet('A', 0, *a)), 10)
         h = n2.getblockcount() + 1
         self.mine(1)
         self.mine_to_anchor(h)
         assert_equal(self.ybalance('A', 0), Decimal(10) - coins(YUGEN_FEE))
-        print('  Yugen wallet A shielded %s (%s)' % (sh['amount'], sh['txid']))
+        print('  Yugen wallet A funded by a leaf deposit (%s)' % sh)
 
         # the ycashd wallet's own Yugen accounts (N-A1): node 0 sends from its account, node 1 receives in its own
         self.yc_src = n0.z_getnewaddress('yugen')

@@ -132,7 +132,7 @@ class BonsaiYugenTest(YugenBundleTest):
         self.slh_miner = n0.getnewaddress('pqslh')
         n0 = self.restart0(['-mineraddress=' + self.slh_miner])
         self.mine(120)
-        self.fund_engine_pool(n0, n1, 5)
+        self.fund_pool(n0, n1, 5, pay=self.pay)   # the coin from the post-quantum mining address
         assert n0.yugen_getinfo()['pool_balance_zat'] > 0
         assert n0.getblockcount() >= H_U
 
@@ -203,37 +203,6 @@ class BonsaiYugenTest(YugenBundleTest):
             assert n0.gettxout(cbtx['txid'], 0) is not None
             self.results.append((scheme, st['error']['message']))
         assert_equal(n0.getbestblockhash(), n1.getbestblockhash())
-
-    def fund_engine_pool(self, n0, n1, amount):
-        """yugen_bundle.py's fund_pool, the deposit address funded from the post-quantum mining address."""
-        import json
-        import os
-        import subprocess
-        import tempfile
-        from test_framework.util import rpc_auth_pair, rpc_port
-        wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
-        u, p = rpc_auth_pair(0)
-
-        def wallet(*args):
-            r, w = os.pipe()
-            os.write(w, ('33' * 32 + '\n').encode())
-            os.close(w)
-            try:
-                out = subprocess.run([yugen_helper('YEWD_YUGEN', 'yewd-yugen'), '-network=regtest',
-                                      '-node=127.0.0.1:%d' % rpc_port(0), '-rpcuser=' + u, '-rpcpassword=' + p,
-                                      '-datadir=' + wdir, '-seedfd=3'] + list(args),
-                                     capture_output=True, text=True, timeout=1800, pass_fds=(3,),
-                                     preexec_fn=lambda: os.dup2(r, 3))
-            finally:
-                os.close(r)
-            assert out.returncode == 0, (args[:1], out.stdout, out.stderr[-2000:])
-            return json.loads(out.stdout)
-        dep = wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = self.pay(dep, amount)
-        self.mine(1)
-        wallet('shield', json.dumps([fund]))
-        self.mine(1)
 
     def helper_bundle(self, node, records, seed):
         """A bundle of `records` (deposits) from the helper, TEST-ONLY proofs, for node's next block."""
