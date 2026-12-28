@@ -1222,12 +1222,22 @@ payments still queued are taken off the queue with the same answer, and not sent
 submits a transfer of an earlier run again when the node no longer knows it (it left the mempool): ycashd knows such a transfer
 by its txid in the `submitted` list the state held before the run, and counts it as no payment of that run. It is never
 the transaction a failed payment is answered with, and it takes no payment off the queue. The engine records a queued
-payment's transfer before it submits it, and the payment's own record after. If a run stopped in between, the payment would
-still wait and be sent a second time: before each run ycashd gives such a payment its recorded transfer (`queued` is the
-payment's id), so it follows that transfer and is not sent a second time. If that transfer ends unmined (not mined by its
-expiry height plus the reorganisation window), the payment ends `unmined`: it was not paid, its notes are spendable again,
-the engine does not send it again, and `z_sendmany` fails with "Yugen: queued payment unmined: …". Pay it again with a new
-`z_sendmany`.
+payment and its transfer in one write, before it hands the transfer over. A state of an earlier engine can hold the transfer
+without the payment's own record (a run that stopped in between): before each run ycashd gives such a payment its recorded
+transfer (`queued` is the payment's id), so it follows that transfer and is not sent a second time.
+
+A transfer that was handed over stays the payment until it can no longer be mined, whatever the answer was. If the node or
+a bundler refuses it, `z_sendmany` fails with the refusal and "the transfer <txid> is followed": its notes stay pending and
+the engine's later scans submit the same transaction again. The transfer ends `unmined` only when it can no longer be
+mined: its expiry height and 100 more blocks are scanned without it (10 blocks for a transfer the node handed to a bundler,
+`doc/yugen-bundler-first.md`, "Account transfers"); then its notes are spendable again. After a failed payment that names
+a transaction, pay again only if `listtransactions` does not show it after that block.
+
+`z_sendmany` of a queued payment ends when the payment's transfer is submitted, and answers its txid: it does not wait for
+the block. If that transfer ends `unmined`, the payment's record ends `unmined` too: it was not paid, and the engine does
+not send it again. The finished `z_sendmany` operation does not report this, so check `listtransactions` after the
+transfer's expiry height plus 100 blocks, and pay again with a new `z_sendmany`. Only a payment that still waits while its recorded transfer is `unmined` (a state of
+an earlier engine) stays queued and is sent again, as a new transfer.
 
 **One-time addresses.** A state lists only the one-time addresses its own wallet gave out, not those given out before a restore
 or by another wallet with the same phrase. Before each run ycashd therefore looks itself for payments to the numbers of each
