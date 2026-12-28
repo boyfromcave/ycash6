@@ -2503,6 +2503,31 @@ bool AppInit2(boost::thread_group& threadGroup, CScheduler& scheduler)
                 if (!mapBlockIndex.empty() && mapBlockIndex.count(chainparams.GetConsensus().hashGenesisBlock) == 0)
                     return InitError(_("Incorrect or no genesis block found. Wrong datadir for network?"));
 
+                // A database built with -insightexplorer or -lightwalletd turns the address index on (LoadBlockIndexDB),
+                // which lives in the insight database, open only with either option. Refuse here: under
+                // -reindex-chainstate InitBlockIndex connects the genesis block before the option checks below.
+                if (fAddressIndex && !pinsightExplorerDB) {
+                    strLoadError = fTimestampIndex
+                        ? _("You need to rebuild the database using -reindex to change -insightexplorer")
+                        : _("You need to rebuild the database using -reindex to change -lightwalletd");
+                    break;
+                }
+
+                // Index rows of blocks connected or disconnected after the last chainstate flush (a kill) are
+                // undone to match the loaded chainstate, before any block connects.
+                if (pinsightExplorerDB) {
+                    LOCK(cs_main);
+                    size_t nUndone = 0;
+                    if (!pinsightExplorerDB->ReconcileIndexJournal([](const uint256& hash) {
+                            auto mi = mapBlockIndex.find(hash);
+                            return mi != mapBlockIndex.end() && mi->second && chainActive.Contains(mi->second);
+                        }, nUndone)) {
+                        strLoadError = _("Error loading block database");
+                        break;
+                    }
+                    if (nUndone > 0) LogPrintf("Undid %u index journal entries the chainstate does not match\n", nUndone);
+                }
+
                 // Initialize the block index (no-op if non-empty database was already loaded)
                 if (!InitBlockIndex(chainparams)) {
                     strLoadError = _("Error initializing block database");

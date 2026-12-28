@@ -787,13 +787,11 @@ static CKeyingMaterial AccountSeed()
     if (pwalletMain->HaveYugenSeed()) {
         auto s = pwalletMain->GetYugenSeed();
         if (!s.has_value()) ThrowUnlockNeeded();
-        if (!fs::exists(StoreFile())) {
-            // no account state yet: a seed stored by a node without -yugenprover, or a new account whose
-            // durability check failed; it is used only once the record is confirmed on disk
-            if (!pwalletMain->YugenSeedDurable())
-                throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the Yugen seed could not be confirmed on disk in wallet.dat");
-            WriteNewStore(s.value());
-        }
+        // no account state yet: a seed stored by a node without -yugenprover, or a new account whose
+        // durability check failed; it is used only once the record is confirmed on disk
+        if ((!fs::exists(StoreFile()) || pwalletMain->fYugenSeedUnconfirmed) && !pwalletMain->YugenSeedDurable())
+            throw JSONRPCError(RPC_WALLET_ERROR, "Yugen account: the Yugen seed could not be confirmed on disk in wallet.dat");
+        if (!fs::exists(StoreFile())) WriteNewStore(s.value());
         return s.value();
     }
     if (fs::exists(StoreFile()))
@@ -1721,7 +1719,11 @@ static Restored StoreSeedOnly(const CKeyingMaterial& given, bool unused, std::st
     if (WalletLocked()) { err = "the wallet is locked"; return Restored::FAILED; }
     if (pwalletMain->HaveYugenSeed()) {
         auto held = pwalletMain->GetYugenSeed();
-        if (held.has_value() && SeedEqual(held.value(), given)) return Restored::OK;
+        if (held.has_value() && SeedEqual(held.value(), given)) {
+            if (!pwalletMain->fYugenSeedUnconfirmed || pwalletMain->YugenSeedDurable()) return Restored::OK;
+            err = "the Yugen seed could not be confirmed on disk in wallet.dat";
+            return Restored::FAILED;
+        }
         err = OTHER_SEED;
         return Restored::OTHER;
     }
@@ -1746,6 +1748,7 @@ Restored RestoreSeed(const SecureString& seedHex, bool unused, std::string& err)
     if (pwalletMain->HaveYugenSeed()) {
         auto held = pwalletMain->GetYugenSeed();
         if (held.has_value() && SeedEqual(held.value(), given)) {
+            if (pwalletMain->fYugenSeedUnconfirmed && !pwalletMain->YugenSeedDurable()) { err = "the Yugen seed could not be confirmed on disk in wallet.dat"; return Restored::FAILED; }
             RemoveDurably(UnusedFile());   // another copy of this account exists
             if (!file) WriteNewStore(given);
             Wake();

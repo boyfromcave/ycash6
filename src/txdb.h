@@ -198,6 +198,14 @@ public:
     bool ReadAddressFirstLastHeight(uint160 addressHash, int type, int &firstHeight, int &lastHeight);
     bool ReadSpentIndex(CSpentIndexKey &key, CSpentIndexValue &value) const;
     bool UpdateSpentIndex(const std::vector<CSpentIndexDbEntry> &vect);
+    //! One block's address, address unspent and spent rows (ConnectBlock: fConnect true; DisconnectBlock: false), in
+    //! one batch with a journal entry of what they replace. ClearIndexJournal (after the chainstate flush) erases
+    //! the journal; ReconcileIndexJournal (start, before the first connect) undoes, newest first, each block's
+    //! newest entry that disagrees with `isActive`, and erases the journal. The caller holds cs_main.
+    bool WriteBlockIndexRows(const uint256 &hash, bool fConnect, const std::vector<CAddressIndexDbEntry> &addressIndex,
+            const std::vector<CAddressUnspentDbEntry> &addressUnspentIndex, const std::vector<CSpentIndexDbEntry> &spentIndex);
+    bool ClearIndexJournal();
+    bool ReconcileIndexJournal(const std::function<bool(const uint256&)> &isActive, size_t &nUndone);
     bool WriteTimestampIndex(const CTimestampIndexKey &timestampIndex);
     bool ReadTimestampIndex(unsigned int high, unsigned int low,
             const bool fActiveOnly, std::vector<std::pair<uint256, unsigned int> > &vect);
@@ -210,6 +218,8 @@ public:
 
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue) const;
+private:
+    uint64_t nJournalFirst = 0, nJournalNext = 0;
 };
 
 #endif // BITCOIN_TXDB_H

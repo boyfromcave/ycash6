@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -1582,6 +1583,18 @@ protected:
             const Consensus::Params& consensus,
             const CBlockIndex* pindex
             );
+    /** No cached note witness is above this height. Known after the first block that is connected. */
+    int nWitnessTop = std::numeric_limits<int>::max();
+    /**
+     * Drop the cached witnesses above pindex, and all of a note whose witness
+     * at pindex is not that of the active chain. A cache that starts above
+     * pindex stays if its note is mined at or below pindex. Returns the first
+     * block up to pindex that holds an unspent note without a witness, or
+     * nullptr.
+     */
+    CBlockIndex* CheckNoteWitnesses(const CBlockIndex* pindex);
+    /** Whether a scan at start can read every block from pindexFirst to the tip. */
+    bool CanScanFrom(const CBlockIndex* pindexFirst) const;
 
     template <typename WalletDB>
     void SetBestChainINTERNAL(WalletDB& walletdb, const CBlockLocator& loc) {
@@ -1842,12 +1855,18 @@ public:
      */
     std::map<COutPoint, CMutableTransaction> mapVaultBuilds;
     std::map<uint256, CScript> mapVaultRecipients;
+    //! Records the recipient script of an intent: in the file first, then in memory. False: the write failed.
+    bool SetVaultRecipient(const uint256& recipientHash, const CScript& dest);
     //! Remember a loaded vault build and lock its fee inputs (every input but the template input).
     void LoadVaultBuild(const COutPoint& templ, const CMutableTransaction& mtx);
     //! Imported keys not yet a vault set member when imported ("vaultpendingkey", S3).
     std::set<CKeyID> setVaultPendingKeys;
     //! S3: a SET_JOIN of a pending imported key in a connected block sets the restore marker (07/F-5).
     void VaultCheckJoins(const CTransaction& tx, const CBlock* pblock);
+    //! A pending key is a set member: the restore marker is written, then the key is no longer pending. False: it stays pending.
+    bool VaultKeyJoined(const CKeyID& id);
+    //! Before a set signature: the restore marker is set, or due for one of the set's members.
+    bool VaultSignHistoryMissing(const std::set<CKeyID>& members);
 
     //! beta2 item 32: this wallet has held YED or issued a YED holder key ("yedheld", write-once). Start-up refuses
     //! such a wallet where Yellowback is not live unless -yellowback=0 acknowledges it (src/init.cpp).
@@ -2015,6 +2034,10 @@ public:
 
     /**
      * keystore implementation
+     * Every key, viewing key, seed, script and address below is written to the wallet file first and enters the
+     * keystore only when that succeeded: what the wallet holds, and so can hand out, is in the file (or, for the
+     * keys of the transparent lookahead, derived again from the stored seed). A failed write is an error to the
+     * caller and leaves the keystore and the counters as they were; the call can be repeated.
      * Generate a new key
      */
     CPubKey GenerateNewKey(bool external);
@@ -2069,7 +2092,8 @@ public:
     //! True when key was derived from this wallet's seed at its stored index (DerivePQSeed; quantum review F-1).
     bool IsOwnPQKey(const CPQKey& key) const;
     //! Writes the "pqissued" record a wallet without one starts from: one past its highest own-seed index.
-    void SeedPQIssued(uint8_t scheme);
+    //! False when there is no record afterwards (locked, or the write failed).
+    bool SeedPQIssued(uint8_t scheme);
     /**
      * Beta2 (seed-only restore of ECC coins): the legacy transparent HD lookahead, the counterpart of the PQ one.
      * Beside the keys it has issued (GenerateNewKey: getnewaddress, the keypool, Yellowback's fresh keys), the
@@ -2291,6 +2315,10 @@ public:
     bool AddSaplingPaymentAddress(
         const libzcash::SaplingIncomingViewingKey &ivk,
         const libzcash::SaplingPaymentAddress &addr);
+    //! The address is held, and with this viewing key.
+    bool HoldsSaplingAddress(
+        const libzcash::SaplingIncomingViewingKey &ivk,
+        const libzcash::SaplingPaymentAddress &addr) const;
     bool AddCryptedSaplingSpendingKey(
         const libzcash::SaplingExtendedFullViewingKey &extfvk,
         const std::vector<unsigned char> &vchCryptedSecret);
@@ -2766,6 +2794,8 @@ public:
     bool YugenSeedDurable();
     //! Erases the Yugen seed record. Only for a never-used account that the recovery phrase gives back.
     bool DropYugenSeed();
+    //! A seed was set in this run and YugenSeedDurable has not confirmed it yet: do not use it.
+    bool fYugenSeedUnconfirmed = false;
     bool SetCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& vchCryptedSecret);
     bool LoadYugenSeed(const CKeyingMaterial& seed);
     bool LoadCryptedYugenSeed(const uint256& seedFp, const std::vector<unsigned char>& seed);

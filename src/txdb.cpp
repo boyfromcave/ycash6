@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <functional>
+#include <map>
 #include <stdint.h>
 
 #include <boost/thread.hpp>
@@ -803,8 +805,9 @@ bool CInsightExplorerDB::ReadTimestampIndex(unsigned int high, unsigned int low,
             break;
         }
         if (fActiveOnly) {
-            CBlockIndex* pblockindex = mapBlockIndex[key.second.blockHash];
-            if (chainActive.Contains(pblockindex)) {
+            // A row can name a block the block tree does not know (rewound or lost in a kill): it is not active.
+            BlockMap::const_iterator mi = mapBlockIndex.find(key.second.blockHash);
+            if (mi != mapBlockIndex.end() && mi->second && chainActive.Contains(mi->second)) {
                 hashes.push_back(std::make_pair(key.second.blockHash, key.second.timestamp));
             }
         } else {
@@ -856,6 +859,127 @@ bool CInsightExplorerDB::ReadFlag(const std::string &name, bool &fValue) const {
     fValue = ch == '1';
     return true;
 }
+// The address, address unspent and spent rows of a block are written when it connects or disconnects,
+// the chainstate only at the next flush. Each block's rows go in one batch with a journal entry holding what they
+// replaced; the chainstate flush erases the journal, and a start after a kill undoes the entries the flushed
+// chainstate does not match (ReconcileIndexJournal).
+static const char DB_INDEXJOURNAL = 'J';
+
+namespace {
+struct CIndexJournalEntry {
+    uint256 hash;
+    bool fConnect = false;
+    std::vector<CAddressIndexDbEntry> addressRows;     //!< written (connect) or erased (disconnect), with their values
+    std::vector<CAddressUnspentDbEntry> unspentBefore; //!< each key's row before the batch; null: none
+    std::vector<CSpentIndexDbEntry> spentBefore;       //!< each key's row before the batch; null: none
+
+    ADD_SERIALIZE_METHODS;
+
+    template <typename Stream, typename Operation>
+    inline void SerializationOp(Stream& s, Operation ser_action) {
+        READWRITE(hash);
+        READWRITE(fConnect);
+        READWRITE(addressRows);
+        READWRITE(unspentBefore);
+        READWRITE(spentBefore);
+    }
+};
+}
+
+bool CInsightExplorerDB::WriteBlockIndexRows(const uint256 &hash, bool fConnect,
+        const std::vector<CAddressIndexDbEntry> &addressIndex,
+        const std::vector<CAddressUnspentDbEntry> &addressUnspentIndex,
+        const std::vector<CSpentIndexDbEntry> &spentIndex)
+{
+    CIndexJournalEntry entry;
+    entry.hash = hash;
+    entry.fConnect = fConnect;
+    entry.addressRows = addressIndex;
+    CDBBatch batch(*this);
+    for (const auto& e : addressIndex) {
+        if (fConnect) batch.Write(make_pair(DB_ADDRESSINDEX, e.first), e.second);
+        else batch.Erase(make_pair(DB_ADDRESSINDEX, e.first));
+    }
+    // A written key had no row (a new output, or a row the opposite batch erased); an erased key's row is read.
+    for (const auto& e : addressUnspentIndex) {
+        CAddressUnspentValue before;
+        if (e.second.IsNull()) {
+            Read(make_pair(DB_ADDRESSUNSPENTINDEX, e.first), before);
+            batch.Erase(make_pair(DB_ADDRESSUNSPENTINDEX, e.first));
+        } else {
+            batch.Write(make_pair(DB_ADDRESSUNSPENTINDEX, e.first), e.second);
+        }
+        entry.unspentBefore.push_back(make_pair(e.first, before));
+    }
+    for (const auto& e : spentIndex) {
+        CSpentIndexValue before;
+        if (e.second.IsNull()) {
+            Read(make_pair(DB_SPENTINDEX, e.first), before);
+            batch.Erase(make_pair(DB_SPENTINDEX, e.first));
+        } else {
+            batch.Write(make_pair(DB_SPENTINDEX, e.first), e.second);
+        }
+        entry.spentBefore.push_back(make_pair(e.first, before));
+    }
+    batch.Write(make_pair(DB_INDEXJOURNAL, nJournalNext), entry);
+    if (!WriteBatch(batch)) return false;
+    ++nJournalNext;
+    return true;
+}
+
+bool CInsightExplorerDB::ClearIndexJournal()
+{
+    if (nJournalFirst == nJournalNext) return true;
+    CDBBatch batch(*this);
+    for (uint64_t n = nJournalFirst; n < nJournalNext; ++n)
+        batch.Erase(make_pair(DB_INDEXJOURNAL, n));
+    if (!WriteBatch(batch, true)) return false;
+    nJournalFirst = nJournalNext;
+    return true;
+}
+
+bool CInsightExplorerDB::ReconcileIndexJournal(const std::function<bool(const uint256&)> &isActive, size_t &nUndone)
+{
+    nUndone = 0;
+    std::map<uint64_t, CIndexJournalEntry> entries;
+    boost::scoped_ptr<CDBIterator> pcursor(NewIterator());
+    pcursor->Seek(DB_INDEXJOURNAL);
+    std::pair<char, uint64_t> key;
+    while (pcursor->Valid() && pcursor->GetKey(key) && key.first == DB_INDEXJOURNAL) {
+        CIndexJournalEntry entry;
+        if (!pcursor->GetValue(entry))
+            return error("%s: cannot read journal entry %d", __func__, key.second);
+        entries[key.second] = entry;
+        pcursor->Next();
+    }
+    // A block's rows follow its newest entry: undo that entry if it disagrees with the active chain.
+    std::map<uint256, uint64_t> newest;
+    for (const auto& it : entries) newest[it.second.hash] = it.first;
+    CDBBatch batch(*this);
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        const CIndexJournalEntry& e = it->second;
+        if (newest[e.hash] != it->first || e.fConnect == isActive(e.hash)) continue;
+        for (const auto& r : e.addressRows) {
+            if (e.fConnect) batch.Erase(make_pair(DB_ADDRESSINDEX, r.first));
+            else batch.Write(make_pair(DB_ADDRESSINDEX, r.first), r.second);
+        }
+        for (const auto& r : e.unspentBefore) {
+            if (r.second.IsNull()) batch.Erase(make_pair(DB_ADDRESSUNSPENTINDEX, r.first));
+            else batch.Write(make_pair(DB_ADDRESSUNSPENTINDEX, r.first), r.second);
+        }
+        for (const auto& r : e.spentBefore) {
+            if (r.second.IsNull()) batch.Erase(make_pair(DB_SPENTINDEX, r.first));
+            else batch.Write(make_pair(DB_SPENTINDEX, r.first), r.second);
+        }
+        ++nUndone;
+    }
+    for (const auto& it : entries)
+        batch.Erase(make_pair(DB_INDEXJOURNAL, it.first));
+    if (!entries.empty() && !WriteBatch(batch, true)) return false;
+    nJournalFirst = nJournalNext = entries.empty() ? 0 : entries.rbegin()->first + 1;
+    return true;
+}
+
 // END insightexplorer
 
 bool CBlockTreeDB::WriteFlag(const std::string &name, bool fValue) {

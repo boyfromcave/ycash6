@@ -202,19 +202,20 @@ UniValue importprivkey(const UniValue& params, bool fHelp)
 
         pwalletMain->mapKeyMetadata[vchAddress].nCreateTime = 1;
 
-        if (!pwalletMain->AddKeyPubKey(key, pubkey))
-            throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
         // 07/F-5: an imported vault set member key brings no sign-once history; set_signunlock/set_signcancel refuse
-        // until it is imported (set_importsigned) or the call acknowledges the restore.
+        // until it is imported (set_importsigned) or the call acknowledges the restore. Before the key: a second call
+        // for a key that is there writes no marker.
         if (!MarkVaultKeyImported(*pwalletMain, pubkey))
             throw JSONRPCError(RPC_WALLET_ERROR, "cannot write the vault sign-once restore marker");
+        // Imported key is not derived from the mnemonic seed; mark the wallet
+        // so getwalletinfo reports a partial-backup warning. Before the key, as above.
+        pwalletMain->SetHasExternalImports();
+        if (!pwalletMain->AddKeyPubKey(key, pubkey))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Error adding key to wallet");
 
         // whenever a key is imported, we need to scan the whole chain
         pwalletMain->nTimeFirstKey = 1; // 0 would be considered 'no value'
 
-        // Imported key is not derived from the mnemonic seed; mark the wallet
-        // so getwalletinfo reports a partial-backup warning.
-        pwalletMain->SetHasExternalImports();
         MaybeAutoExportAfterImport("importprivkey");
 
         if (fRescan) {
@@ -570,10 +571,10 @@ UniValue z_importpqkey(const UniValue& params, bool fHelp)
     std::vector<unsigned char> pk;
     uint32_t storedIndex = CPQKey::PQ_INDEX_NONE;
     pwalletMain->GetPQKeyInfo(id, pk, storedIndex);
-    if (r == PQImport::ADDED && storedIndex == CPQKey::PQ_INDEX_NONE) {
+    if (storedIndex == CPQKey::PQ_INDEX_NONE) {
         // 6.20.0: a key not derived from the mnemonic seed; getwalletinfo reports a partial-backup warning.
-        pwalletMain->SetHasExternalImports();
-        MaybeAutoExportAfterImport("z_importpqkey");
+        pwalletMain->SetHasExternalImports();   // also for a key that is there: an earlier write may have failed
+        if (r == PQImport::ADDED) MaybeAutoExportAfterImport("z_importpqkey");
     }
 
     if (r == PQImport::ADDED && fRescan) {
@@ -867,11 +868,14 @@ UniValue importwallet_impl(const UniValue& params, bool fImportZKeys)
             }
         }
         LogPrintf("Importing %s...\n", keyIO.EncodeDestination(keyid));
+        if (!MarkVaultKeyImported(*pwalletMain, pubkey)) {   // before the key, as importprivkey
+            fVaultMarkFailed = true;
+            continue;
+        }
         if (!pwalletMain->AddKeyPubKey(key, pubkey)) {
             fGood = false;
             continue;
         }
-        if (!MarkVaultKeyImported(*pwalletMain, pubkey)) fVaultMarkFailed = true;
         pwalletMain->mapKeyMetadata[keyid].nCreateTime = nTime;
         if (fLabel)
             pwalletMain->SetAddressBook(keyid, strLabel, "receive");
@@ -1749,15 +1753,10 @@ UniValue z_importivk(const UniValue& params, bool fHelp)
                            "z_importivk requires a Sapling address.");
     }
 
-    // Confirm the supplied ivk actually corresponds to the supplied zaddr.
-    // SaplingIncomingViewingKey::address(diversifier) returns the zaddr for a
-    // given diversifier, but here we have the address and want to verify the
-    // ivk produces it. Cheapest correct check: round-trip via the keystore's
-    // own derivation -- if the wallet successfully stores the (ivk, addr)
-    // pair, addresses-by-ivk lookup will find it. For an unverified pair we
-    // accept on faith: an ivk + addr mismatch makes the key useless but isn't
-    // a security risk (no spend authority involved).
     libzcash::SaplingIncomingViewingKey ivk = ivkOpt.value();
+    if (!(*saplingAddr == ivk.address(saplingAddr->d))) {
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Zaddr and viewing key are not consistent.");
+    }
 
     bool keyAlreadyPresent = pwalletMain->HaveSaplingIncomingViewingKey(*saplingAddr);
     if (keyAlreadyPresent && fIgnoreExistingKey) {
