@@ -213,7 +213,7 @@ changes the wallet's order of preference.
 - **Account transfers** (defect found on the beta6 fastnet, 2026-12-04: the engine then pinned, yew
   `ab5007faa`, had no bundler client and submitted every transfer and withdrawal to its node as a leaf, and
   the engine of yew #70 refused the seed ycashd hands it; since 6.25.0-beta7 the pinned engine is yew
-  `8171fc5c`, built with `node-seed`): the node routes them. Each engine call gets a
+  `43b8245b`, built with `node-seed`): the node routes them. Each engine call gets a
   per-call RPC credential (`__yugenengine:<random>`, valid while that engine call runs, in a 0600
   cookie-format file removed after it; it replaces the node's own rpcpassword or cookie the engine was
   given before, `src/httprpc.cpp` `AddYugenEngineCredential`). A `submittransfer` authorised by it, with
@@ -227,12 +227,17 @@ changes the wallet's order of preference.
     first nullifier (the engine rebuilt it after an error, a kill or a restart) is refused (-26) while
     the held one is open, naming the held txid: a reply never names a transaction the node does not hold.
   - A capacity refusal or a stated verdict at the first submission is the engine's error (-26: nothing
-    sent, its notes stay spendable). No answer (the helper's time limit, 140 s per bundler + 30 s, a
-    crash, no output) is not a verdict: `retry`, `may_be_held`, for deposits and transfers alike.
-  - The pinned engine clears a pending note only when its nullifier is mined and has no call to release
-    one, so a transfer record that ends `failed` (past expiry + 10, not on chain; or never taken) clears
-    the notes' `pending` in the engine's `wallet.json` itself (`yugenwallet::ReleasePendingSpend`,
-    between engine runs; `released` in the record).
+    sent, and the node's record ends `failed`). The pinned engine keeps the refused transfer on its own
+    record: its notes stay pending and its later scans submit the same bytes again, until it is mined or
+    its expiry height and 100 more blocks are scanned; only then are the notes spendable again. The
+    error names the transfer: check before paying again. No answer (the helper's time limit, 140 s per
+    bundler + 30 s, a crash, no output) is not a verdict: `retry`, `may_be_held`, for deposits and
+    transfers alike.
+  - The pinned engine clears a pending note only when its nullifier is mined or its own record of the
+    transfer ends (expiry and 100 more blocks scanned), and has no call to release one, so a transfer
+    record that ends `failed` (past expiry + 10, not on chain; or never taken) clears the notes'
+    `pending` in the engine's `wallet.json` itself (`yugenwallet::ReleasePendingSpend`, between engine
+    runs; `released` in the record).
   - Yugen -> Sapling (a withdrawal to the wallet's own transparent hop, then a Sapling send) waits for
     the bundle (or the fallback leaf) to reach the wallet, at most `-yugenbundlerwait` + 2 blocks, and
     stops on shutdown or cancellation; past that it fails naming the hop address the coins will reach
