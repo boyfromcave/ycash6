@@ -61,9 +61,33 @@ HELPER = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 SENDBUILD = yugen_helper('YUGEN_SENDBUILD', 'yugen-sendbuild')
 LEAF_FEE = Decimal('0.002556')   # BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2)
+# A node that builds leaf deposits with z_sendmany (leaf_deposit below).
+DEPOSIT_ARGS = ['-yugenbuilder=' + SENDBUILD, '-yugenprover=' + WALLET]
 ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, ACT),
-                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen', '-regtestenablezip209',
-                                   '-yugenbuilder=' + SENDBUILD, '-yugenprover=' + WALLET]
+                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen', '-regtestenablezip209'] + DEPOSIT_ARGS
+
+
+def engine_address(wallet):
+    """A one-time address of a yewd-yugen engine (`wallet` runs its CLI): where a leaf deposit pays the engine."""
+    a = wallet('newaddress')
+    return a if isinstance(a, str) else a['address']
+
+
+def deposit_source(owner, amount, pay=None):
+    """A fresh transparent address of `owner`'s wallet and the txid of one unmined coin of `amount` paid to it by
+    `pay(address, amount)` (default: owner.sendtoaddress): the coin leaf_deposit spends."""
+    src = owner.getnewaddress()
+    return src, (pay or owner.sendtoaddress)(src, amount)
+
+
+def leaf_deposit(node, src, to, amount):
+    """One leaf deposit by node's z_sendmany (DEPOSIT_ARGS) of the mined coin of `amount` at `src` to the Yugen
+    address `to`: the leaf fee from the coin, no change, so the pool gains amount - fee. Returns the txid."""
+    wait = time.time() + 60   # the wallet reads a block on its notifier thread
+    while node.getreceivedbyaddress(src, 1) < Decimal(amount) and time.time() < wait:
+        time.sleep(0.2)
+    opid = node.z_sendmany(src, [{'address': to, 'amount': Decimal(amount) - LEAF_FEE}], 1)
+    return wait_and_assert_operationid_status(node, opid, timeout=1800)
 
 
 def compact(n):
@@ -152,10 +176,10 @@ class YugenBundleTest(BitcoinTestFramework):
         assert later['tip_height'] == tip['tip_height'] + 1 and later['tip_hash'] != tip['tip_hash'], later
         node.invalidateblock(node.getbestblockhash())
 
-    def fund_pool(self, n0, n1, amount, check_modes=False):
+    def fund_pool(self, n0, n1, amount, check_modes=False, pay=None):
         """One leaf deposit to a one-time address of a Yugen wallet engine, built by node 0's z_sendmany (-yugenbuilder,
-        -yugenprover) from a transparent coin of `amount`, mined: B = amount - fee. With `check_modes`, node 1 checks it
-        with yugen_checktransfer in every mode first (check_modes)."""
+        -yugenprover) from a transparent coin of `amount` (paid by `pay`, as deposit_source), mined: B = amount - fee.
+        With `check_modes`, node 1 checks it with yugen_checktransfer in every mode first (check_modes)."""
         wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         u, p = rpc_auth_pair(0)
 
@@ -173,10 +197,8 @@ class YugenBundleTest(BitcoinTestFramework):
                 os.close(r)
             assert out.returncode == 0, (args[:1], out.stdout, out.stderr[-2000:])
             return json.loads(out.stdout)
-        dep = wallet('newaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        src = n0.getnewaddress()
-        n0.sendtoaddress(src, amount)
+        dep = engine_address(wallet)
+        src, _ = deposit_source(n0, amount, pay)
         n0.generate(1)
         sync_blocks([n0, n1])
         if check_modes:
@@ -187,8 +209,7 @@ class YugenBundleTest(BitcoinTestFramework):
             while (n0.getpeerinfo() or n1.getpeerinfo()) and time.time() < wait:
                 time.sleep(0.2)
             assert not n0.getpeerinfo() and not n1.getpeerinfo()
-        opid = n0.z_sendmany(src, [{'address': dep, 'amount': Decimal(amount) - LEAF_FEE}], 1)
-        wait_and_assert_operationid_status(n0, opid, timeout=1800)
+        leaf_deposit(n0, src, dep, amount)
         if check_modes:
             pooled = n0.getrawmempool()
             assert_equal(len(pooled), 1)

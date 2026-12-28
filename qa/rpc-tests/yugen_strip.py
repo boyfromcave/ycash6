@@ -12,7 +12,7 @@ hash, so a relay can change them. Each case below gives a victim node the altere
 honest one second; the honest one must be taken.
 
 TEST-ONLY PROOFS for the bundle (-yugenteststubproofs, as yugen_bundle.py); the leaf is a real
-deposit made by the Yugen wallet engine (YEWD_YUGEN) with both wallet proofs.
+deposit to a Yugen wallet engine (YEWD_YUGEN), built by node 0's z_sendmany with both wallet proofs.
 
 - sidecar before activation: bytes appended to a pre-Yugen block are ignored, as upstream ignores
   trailing bytes: the block is taken and re-served without them;
@@ -44,7 +44,7 @@ from test_framework.mininode import CInv, NetworkThread, NodeConn, msg_inv, mini
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, p2p_port, rpc_auth_pair, rpc_port, start_nodes
 from tx_expiry_helper import TestNode
-from yugen_bundle import ARGS, WALLET, YugenBundleTest, bundle_tx
+from yugen_bundle import ARGS, WALLET, YugenBundleTest, bundle_tx, deposit_source, engine_address, leaf_deposit
 
 PROTO = 270200
 
@@ -214,12 +214,10 @@ class YugenStripTest(BitcoinTestFramework):
         n0.generate(120)
         # the wallet learns of blocks asynchronously (no peer sync here to wait on)
         assert self.wait(lambda: n0.getbalance() > 5, timeout=60)
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, 5)
+        dep = engine_address(self.wallet)
+        src, fund = deposit_source(n0, 5)
         n0.generate(1)
-        r = self.wallet('shield', json.dumps([fund]))
-        leaf = r if isinstance(r, str) else r['txid']
+        leaf = leaf_deposit(n0, src, dep, 5)
         leafhex = n0.getrawtransaction(leaf)
         stripped = strip_leaf_proofs(leafhex)
         top = n0.getblockcount()

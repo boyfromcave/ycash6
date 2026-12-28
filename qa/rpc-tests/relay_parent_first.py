@@ -39,6 +39,7 @@ from test_framework.util import (
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
+from yugen_bundle import DEPOSIT_ARGS, deposit_source, engine_address, leaf_deposit
 
 ROUNDS = 2
 HOP_FEE = Decimal('0.00001')   # yewd's SAPLING_HOP_FEE
@@ -47,7 +48,7 @@ VERIFIER = '-yugenverifier=' + yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverif
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
 ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, 32), VERIFIER,
                                    '-allowdeprecated=getnewaddress', '-allowdeprecated=z_getnewaddress',
-                                   '-allowdeprecated=z_getbalance', '-debug=mempool', '-debug=net', '-debug=yugen']
+                                   '-allowdeprecated=z_getbalance', '-debug=mempool', '-debug=net', '-debug=yugen'] + DEPOSIT_ARGS
 ANCHOR_GRID, ANCHOR_MIN_DEPTH = 16, 3
 
 
@@ -104,12 +105,10 @@ class RelayParentFirstTest(BitcoinTestFramework):
         zaddr = n1.z_getnewaddress('sapling')
 
         # One deposit into the pool; each round withdraws from the anchored change.
-        dep = self.wallet('depositaddress')
-        dep = dep if isinstance(dep, str) else dep['address']
-        fund = n2.sendtoaddress(dep, 10)
+        dep = engine_address(self.wallet)
+        src, _ = deposit_source(n2, 10)
         self.mine(1)
-        sh = self.wallet('shield', json.dumps([fund]))
-        sh = sh if isinstance(sh, str) else sh['txid']
+        sh = leaf_deposit(n2, src, dep, 10)
         assert sh in n2.getblock(self.mine(1)[0])['tx']
         self.anchor_past(n2.getblockcount())
 
