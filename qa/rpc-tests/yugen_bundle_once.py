@@ -131,6 +131,10 @@ class YugenBundleOnceTest(YugenBundleVbModuleTest):
         hdr.rehash()
         return mutated.hex(), valid.hex(), hdr.hash
 
+    def lock(self, node, coins):
+        """Keep the wallet from spending `coins` (lockunspent)."""
+        assert node.lockunspent(False, [{'txid': c[0], 'vout': c[1]} for c in coins])
+
     def status(self, node, block_hash):
         st = [t['status'] for t in node.getchaintips() if t['hash'] == block_hash]
         return st[0] if st else 'none'
@@ -154,12 +158,16 @@ class YugenBundleOnceTest(YugenBundleVbModuleTest):
             if n0.getbalance() >= 20:
                 break
             time.sleep(0.5)
+        # The deposits spend c1 and c2 outside the wallet: lock them so that no wallet send (c2's funding, the
+        # ordinary transactions of swap_block) spends them first. Locks are in memory: set again after the restart.
         c1 = self.coin(n0, 3)
+        self.lock(n0, [c1])
         c2 = self.coin(n0, 3)
         hx = n0.getblockcount() + 1
         stop_node(n0, 0)
         cap = ['-yugentestvaluecap=%d,%d:%d' % (4 * COIN, hx + 1, 8 * COIN)]
         self.nodes[0] = n0 = start_node(0, self.options.tmpdir, list(ARGS) + cap)
+        self.lock(n0, [c1, c2])
 
         # ---- across blocks ----
         T, pa, pb = self.two_deposits(n0, [c1, c2], 91)
