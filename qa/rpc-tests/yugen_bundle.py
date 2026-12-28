@@ -13,7 +13,7 @@ transaction commits to (B5). The real verifiers (System A in the helper, System 
 b2verify) are not exercised here. The transfers are random bytes that decode (§7.1), built by the
 helper's test-only `testbundle` against this chain's anchor.
 
-- the pool is funded first by one real deposit (yewd-yugen, YEWD_YUGEN): the stub transfers spend
+- the pool is funded first by one real deposit (z_sendmany to a yewd-yugen address): the stub transfers spend
   no deposited note, so without it the turnstile (spec §13.3.2, B >= 0) refuses their fees
   (bad-yugen-turnstile, checked);
 - a bundle of 5 transfers (two sub-bundles under one merge) is accepted by submitbundle;
@@ -49,7 +49,7 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     VAULT_BRANCH_ID, assert_equal, connect_nodes_bi, nuparams, rpc_auth_pair, rpc_port, start_nodes,
-    sync_blocks, sync_mempools,
+    sync_blocks, sync_mempools, wait_and_assert_operationid_status,
 )
 from test_framework.yellowback_util import YCASH_UPGRADE_ARGS
 from test_framework.yugen_util import yugen_helper
@@ -59,8 +59,11 @@ ACT = 32
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = yugen_helper('YUGEN_LEAFVERIFY', 'yugen-leafverify')
 WALLET = yugen_helper('YEWD_YUGEN', 'yewd-yugen')
+SENDBUILD = yugen_helper('YUGEN_SENDBUILD', 'yugen-sendbuild')
+LEAF_FEE = Decimal('0.002556')   # BASE_FEE + LEAF_PROOF_FEE (spec 0.5.2 §2)
 ARGS = list(YCASH_UPGRADE_ARGS) + [nuparams(VAULT_BRANCH_ID, 16), nuparams(YUGEN_BRANCH_ID, ACT),
-                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen', '-regtestenablezip209']
+                                   '-yugenverifier=' + HELPER, '-yugenteststubproofs', '-debug=yugen', '-regtestenablezip209',
+                                   '-yugenbuilder=' + SENDBUILD, '-yugenprover=' + WALLET]
 
 
 def compact(n):
@@ -150,7 +153,8 @@ class YugenBundleTest(BitcoinTestFramework):
         node.invalidateblock(node.getbestblockhash())
 
     def fund_pool(self, n0, n1, amount, check_modes=False):
-        """One deposit by the Yugen wallet engine, mined: B = amount - fee. With `check_modes`, node 1 checks it
+        """One leaf deposit to a one-time address of a Yugen wallet engine, built by node 0's z_sendmany (-yugenbuilder,
+        -yugenprover) from a transparent coin of `amount`, mined: B = amount - fee. With `check_modes`, node 1 checks it
         with yugen_checktransfer in every mode first (check_modes)."""
         wdir = tempfile.mkdtemp(prefix='yewd-yugen-', dir=self.options.tmpdir)
         u, p = rpc_auth_pair(0)
@@ -169,9 +173,10 @@ class YugenBundleTest(BitcoinTestFramework):
                 os.close(r)
             assert out.returncode == 0, (args[:1], out.stdout, out.stderr[-2000:])
             return json.loads(out.stdout)
-        dep = wallet('depositaddress')
+        dep = wallet('newaddress')
         dep = dep if isinstance(dep, str) else dep['address']
-        fund = n0.sendtoaddress(dep, amount)
+        src = n0.getnewaddress()
+        n0.sendtoaddress(src, amount)
         n0.generate(1)
         sync_blocks([n0, n1])
         if check_modes:
@@ -182,7 +187,8 @@ class YugenBundleTest(BitcoinTestFramework):
             while (n0.getpeerinfo() or n1.getpeerinfo()) and time.time() < wait:
                 time.sleep(0.2)
             assert not n0.getpeerinfo() and not n1.getpeerinfo()
-        wallet('shield', json.dumps([fund]))
+        opid = n0.z_sendmany(src, [{'address': dep, 'amount': Decimal(amount) - LEAF_FEE}], 1)
+        wait_and_assert_operationid_status(n0, opid, timeout=1800)
         if check_modes:
             pooled = n0.getrawmempool()
             assert_equal(len(pooled), 1)
