@@ -42,7 +42,9 @@ Next release (beta7), changes since 6.25.0-beta6
   next start. A node that goes back to an older release and then forward again is not checked a second time: use
   `-reindex` then.
 - **`-insightexplorer` is refused when the insight indexes lack blocks**, for example after a run without the option that
-  changed the chain: `-reindex` or `-reindex-chainstate` builds new ones, and the node still starts without the option.
+  changed the chain: `-reindex` or `-reindex-chainstate` builds new ones, and the node still starts without the option, except that a
+  data directory built with `-insightexplorer` or `-lightwalletd` and started without the option and with
+  `-reindex-chainstate` is refused ("You need to rebuild the database using -reindex").
   Every start with the option looks for the blocks, about two seconds for 3.1 million blocks, longer on a slow disk. Refused although
   the indexes are right: after this release without the option and then 6.25.0-beta6 with it, and after
   `-reindex-chainstate` without the option. Not found: blocks that an earlier release without the option only disconnected,

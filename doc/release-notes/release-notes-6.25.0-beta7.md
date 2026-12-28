@@ -34,7 +34,8 @@ What beta7 carries
   the wallet counts them on disk), so keep one seed in one wallet; after a restore the count starts at
   the chain's signatures plus 1,024 (#289). Details: `doc/pq-bonsai.md`.
 - **Sapling no-deposit** (ycash6 #251): the new name of the rule called Sapling withdraw-only up to
-  6.25.0-beta6, in RPC fields, options and reject reasons. The rule itself is unchanged.
+  6.25.0-beta6, in RPC fields, options and reject reasons. The wallet's refusal texts begin "Sapling
+  no longer accepts new funds:" and give the amount in YEC (#300). The rule itself is unchanged.
 - **Upgrading from ycashd 4.5.0** (#283, #290): this release opens a 4.5.0 data directory only with
   `-reindex`, once; `wallet.dat` keeps its keys, transactions and balances. The step is one-way: back
   up `wallet.dat` first. Steps in `doc/release-notes.md`.
@@ -45,10 +46,27 @@ What beta7 carries
   `doc/release-notes.md` (Sapling no-deposit).
 - **Wallet**: a send right after a block, and while the wallet locks (ycash6 #261); the Yugen
   account is made and scanned without a call, and an unfinished scan is reported (#268); a send
-  reports the key's own signing error, such as `pqbonsai-signature-limit` (#286).
+  reports the key's own signing error, such as `pqbonsai-signature-limit` (#286). Keys, viewing keys,
+  seeds, scripts, addresses and counters are written to `wallet.dat` before the wallet uses them; a
+  write that does not succeed is an error to the caller and leaves the wallet as it was, so the call
+  can be repeated (#308). `z_importivk` refuses an address that is not of the given key (#308). The
+  wallet's note witnesses follow the active chain and are repaired by a scan from the right block
+  when they differ (#308).
+- **Yugen payments** (#305, yew #119): a queued payment is sent once. The engine records the payment
+  with its transfer before it hands it over, and after a restart sends the same transfer again; a
+  transfer submitted again is no new payment. A payment counts as sent once the engine reports its
+  transfer `submitted` or `mined`, and as not paid (`unmined`) only after the transfer's expiry
+  height and 100 more blocks are scanned. One engine run at a time per directory.
 - **Insight index**: refuses indexes that lack blocks (#262); `getaddressutxos` no longer lists coins
   created and spent in one block (#260). A node updated in place from an older release walks its
-  coin set once at the first start, to index and count coins of the new forms (#271).
+  coin set once at the first start, to index and count coins of the new forms (#271). A block's
+  address, unspent and spent rows are written together, and at start they are brought in line with
+  the loaded chain before any block connects (#308). `getblockhashes` with `noOrphans` lists only
+  blocks of the active chain (#308). A data directory built with `-insightexplorer` or
+  `-lightwalletd` and started without the option and with `-reindex-chainstate` is refused with
+  "You need to rebuild the database using -reindex" (#308).
+- **Mailbox host** (`yugen-hostd`, lightwalletd #38): it handles request parameters more robustly;
+  valid answers are the same bytes as before.
 - `getinfo`/`getnetworkinfo` and refusal message fixes (#249).
 
 Fast testnet (testnet-yb-fast)
@@ -114,7 +132,8 @@ the trust anchor.
 Reviews
 -------
 
-Every change in this release was reviewed before merge. Two independent reviews performed.
+Every change in this release was reviewed before merge by at least one independent reviewer;
+consensus, script, key, signing and fund-moving changes by two.
 
 Known limits
 ------------
