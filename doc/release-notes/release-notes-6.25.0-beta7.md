@@ -35,7 +35,7 @@ What beta7 carries
   the chain's signatures plus 1,024 (#289). Details: `doc/pq-bonsai.md`.
 - **Sapling no-deposit** (ycash6 #251): the new name of the rule called Sapling withdraw-only up to
   6.25.0-beta6, in RPC fields, options and reject reasons. The wallet's refusal texts begin "Sapling
-  no longer accepts new funds:" and give the amount in YEC (#300). The rule itself is unchanged.
+  no longer accepts new funds:"; a send's refusal also gives the amount in YEC (#300). The rule itself is unchanged.
 - **Upgrading from ycashd 4.5.0** (#283, #290): this release opens a 4.5.0 data directory only with
   `-reindex`, once; `wallet.dat` keeps its keys, transactions and balances. The step is one-way: back
   up `wallet.dat` first. Steps in `doc/release-notes.md`.

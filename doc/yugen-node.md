@@ -1227,7 +1227,8 @@ without the payment's own record (a run that stopped in between): before each ru
 transfer (`queued` is the payment's id), so it follows that transfer and is not sent a second time.
 
 A transfer that was handed over stays the payment until it can no longer be mined, whatever the answer was. If the node or
-a bundler refuses it, `z_sendmany` fails with the refusal and "the transfer <txid> is followed": its notes stay pending and
+a bundler refuses it, `z_sendmany` of a direct payment fails with the refusal and "the transfer <txid> is followed" (a queued
+payment answers its txid, below): its notes stay pending and
 the engine's later scans submit the same transaction again. The transfer ends `unmined` only when it can no longer be
 mined: its expiry height and 100 more blocks are scanned without it (10 blocks for a transfer the node handed to a bundler,
 `doc/yugen-bundler-first.md`, "Account transfers"); then its notes are spendable again. After a failed payment that names
