@@ -1,207 +1,184 @@
-Ycash 6.25.0-beta7 with PQREADY, Yugen, post-quantum vaults and Ycash Yellowback (YED)
+Ycash 6.25 (ycashd): post-quantum ready
 <img align="right" width="100" height="100" src="doc/imgs/logo.png">
 ===========
 
-This is the Ycash node on the Zcash 6.20.0 code base, plus a proposed network upgrade: a
-**post-quantum vault system** for Ycash, with the applications built on it. Everything above
-[What is Ycash?](#what-is-ycash) is about that upgrade; the rest is the Ycash README.
+`ycashd` is the Ycash full node, on the Zcash 6.20.0 code base. The 6.25.x releases add a set of
+proposed network upgrades that prepare Ycash for quantum computers:
 
-> **Status: in development.** Everything runs on regtest, on a one-laptop devnet and on the public
-> fast test network (`-testnet -testnetprofile=fast`), where the upgrade is active. No activation
-> height is set on mainnet, and the upgrade has not been adopted by the Ycash Foundation.
+| Upgrade or rule | What it adds |
+|---|---|
+| **PQREADY** | Post-quantum signatures and addresses for plain YEC, shared signatures, Falcon multisig, and the move of mining rewards to post-quantum addresses |
+| **Bonsai** | A third post-quantum signature scheme (fast testnet only) |
+| **Vault** | A lock/unlock primitive checked by every node, with Ycash Yellowback (YED) as its first application |
+| **Yugen** | A new private pool |
+| **Sapling no-deposit** | Value may leave the Sapling pool but not enter it |
 
-## Which repository is which
+They activate in this order: PQREADY, then Vault, then Yugen.
 
-The upgrade is built on two node lines that carry the same rules and must stay in step:
+> **Status: beta.** These upgrades are proposed, not adopted by the Ycash Foundation. **Mainnet has
+> no height for any of them**, so a mainnet node follows today's Ycash rules, and Sapling works as
+> before. They run on regtest and on the public fast test network.
 
-| Repository | Node | Role |
-|---|---|---|
-| **ycash6** (this one) | `ycashd` 6.20.0 (Zcash 6.x code base) | the **release line**: tagged releases are built here |
-| [ycash-dd](https://github.com/boyfromcave/ycash-dd) | `ycashd` 4.5.0 | where changes land first |
-
-The project workspace, with the plans, the specs and every other component (wallets,
-lightwalletd, the bridge attestor, the pool), is
+koganyd, the Ycash node in Rust ([boyfromcave/kogany](https://github.com/boyfromcave/kogany)), carries the
+same rules. The plans and specifications are in the project workspace,
 [boyfromcave/yellowback](https://github.com/boyfromcave/yellowback).
 
-## What the upgrade adds
+## PQREADY: post-quantum signatures
 
-```text
-  Yellowback          wYEC bridge         nYEC bridge
-  (YED, a dollar)    (to Ethereum)       (to NEAR)
-        │                  │                   │
-  ┌─────┴──────────────────┴───────────────────┴─────┐
-  │  Post-quantum vault system                       │
-  │  lock / unlock, signer sets, owner recovery      │
-  │  a network upgrade, checked by every node        │
-  └──────────────────────────────────────────────────┘
-```
+PQREADY is a network upgrade (branch ID `0x50515231`). It adds the opcode `OP_CHECKPQSIG` (`0xc2`),
+which checks a post-quantum signature against a key hash in the output.
 
-### The vault system
+| Scheme | Byte | Mainnet address | Testnet | Regtest |
+|---|---|---|---|---|
+| Falcon-512 (FN-DSA-512) | `0x02` | `sqf…` | `tqf…` | `rqf…` |
+| SLH-DSA-SHA2-128s | `0x01` | `sqs…` | `tqs…` | `rqs…` |
+| Bonsai (ZPQ-B2SB-160) | `0x03` | `sqb…` | `tqb…` | `rqb…` |
+| Falcon multisig (Falcon-512 keys) | — | `sqk…` | `tqk…` | `rqk…` |
 
-- **Vaults** lock YEC under rules that every node enforces, not just miners. Taking YEC out is a
-  **release**: a signer set approves it, it waits as a **pending release** for a fixed delay, and
-  it can be cancelled during that delay.
-- **Signer sets** are groups of members who post a YEC bond. A member who cheats loses the bond;
-  a member who leaves stays slashable through an exit window of at least 14 days on mainnet.
-- **Owner recovery:** a vault's owner can always reclaim the YEC if its signer set goes silent.
-- **Post-quantum signatures:** one new opcode, `OP_CHECKPQSIG`, checks hash-committed
-  post-quantum keys. Every vault owner signs with **SLH-DSA** (FIPS 205); YED holders and
-  transfers use **Falcon-512** from the first block of the upgrade. Plain YEC can use
-  post-quantum addresses too (`sq…` on mainnet). The shielded (Sapling) pool is unchanged.
+SLH-DSA is the FIPS 205 standard. The third letter of the address names the scheme. A post-quantum address holds plain YEC.
+`getnewaddress "pq"` makes a Falcon address (SLH-DSA before Falcon is active), `"pqslh"` an
+SLH-DSA address and `"pqbonsai"` a Bonsai address. Keys come from the wallet's seed.
 
-The vault system is general-purpose: it knows nothing about dollars or other chains.
+**Shared signatures.** One post-quantum signature covers all coins of one address in a
+transaction. Ten SLH-DSA coins take 8,423 bytes instead of about 79.9 KB. The wallet does this by
+itself; `signrawtransaction` takes the hash type `"ALL|PQSHARED"`.
 
-### Applications
+**Falcon multisig.** A `k`-of-`n` address for plain YEC (`OP_CHECKPQMULTISIG`): from 2 to 16
+Falcon keys, and a spend relayed with up to 5 signers. Each person makes a key in their own wallet;
+only public keys and signatures are shared. The `pqmultisig_*` calls are described in
+[doc/pq-multisig.md](doc/pq-multisig.md).
 
-- **Ycash Yellowback (YED)**, a dollar backed by YEC locked in vaults (`1 YED = $1`). Lock YEC
-  to mint YED; burn the YED to get the YEC back, which the owner can always do, even if the
-  attestors go silent. A vault whose YEC falls below 125 % of the YED it backs can be claimed by
-  others, through a pending release that Yellowback's signer set can cancel if it is wrong. The
-  YEC/USD price comes from mining pools and from **attestors**, bonded members of an open signer
-  set of up to 15 members whose 9 highest-ranked hold the price seats (bond 10,000–20,000 YEC,
-  scaling with the collateral locked in YED vaults; a larger bond can take a seat). YED is the one
-  registered rule module on the vault system; mainnet YED addresses start with `yb…`.
-- **wYEC**, wrapped YEC on Ethereum, backed 1:1 by YEC in vaults. Ycash never reads Ethereum;
-  this repository holds only the Ycash side, which needs nothing beyond the vault system.
-- **nYEC**, wrapped YEC on NEAR with the same design; the bridge attestor (hawkeye) supports both
-  bridges. Neither bridge's contracts are deployed yet.
+**Mining rewards move to post-quantum addresses, in two steps.** Each step is a height of its own
+on each network, not an upgrade:
 
-**Naming:** Yellowback is the system, YED is the unit: "250 YED", "Yellowback is a dollar on
-Ycash".
-
-### Status
-
-| | |
+| From | Rule |
 |---|---|
-| Vault upgrade | Built on both node lines, running on regtest, the devnet and the fast testnet |
-| Post-quantum layer | Part of `upgrade/vault`, in every 6.22 release |
-| Mainnet / testnet | **No activation height on mainnet** (nor on the slow testnet yet; the fast testnet activates it at 510,400). The vault upgrade is a **hard fork**: once a height is set, every node must upgrade before it |
-| Reviews | Internal security and consensus audits (in the workspace's `docs/audits/`). No external audit yet |
+| Step 1 | A post-quantum coinbase coin may be spent to any output once mature, without shielding. Other coinbase coins keep the shielding rule |
+| Step 2 | Every coinbase output of value pays a post-quantum address. No Sapling output in a coinbase |
 
-Attestor and bridge signer keys are still secp256k1; a post-quantum design for them is being
-studied.
+`getblocktemplate` and `getcoinbasetemplatefor` report the step to pools (`pqcoinbase`). Guides:
+[doc/pool-operators-pq-payouts.md](doc/pool-operators-pq-payouts.md) and
+[doc/mining-software-pq-addresses.md](doc/mining-software-pq-addresses.md).
 
-## Try it
+The full rules: [doc/pqready.md](doc/pqready.md).
 
-This brings up a local test network of eight regtest nodes on one machine (upgrade active,
-Falcon active as on mainnet), mints YED, and makes a wYEC bridge round trip with a mock
-Ethereum. You need `src/ycashd` and `src/ycash-cli` built (see
-[Build and test](#build-and-test)), the attestor agent built (`cargo build --release` in
-`contrib/yellowback/attest`), and the project workspace's Python venv (the scripts need
-`simplejson`). From the repository root inside the workspace:
+## Bonsai
+
+Bonsai (spec name ZPQ-B2SB-160) is a hash-based post-quantum signature, scheme `0x03` of
+`OP_CHECKPQSIG`, for plain YEC. Its public key is 40 bytes and a signature 7,812 bytes; signing is
+deterministic.
+
+- **Test networks only.** The fast testnet allows it from height 510,400. Mainnet and the slow
+  testnet set no Bonsai height. Regtest sets one with `-pqbonsaiheight=<h>`.
+- **Signature budget.** A Bonsai key makes a limited number of signatures: 2,097,152 (2^21) in the
+  default mode, 268,435,456 (2^28) in custody mode, for pools. The wallet writes the count to disk
+  before each signature and refuses to sign at the limit (`pqbonsai-signature-limit`).
+  `validateaddress` shows the count.
+- **Keep one seed in one wallet.** Two copies of one seed count separately. After a restore the
+  count starts at the signatures found on the chain plus 1,024.
+
+Details: [doc/pq-bonsai.md](doc/pq-bonsai.md).
+
+## Yugen and Sapling no-deposit
+
+**Yugen** is a new private pool (branch ID `0x59474e30`), built to keep payments private against
+future quantum computers. A wallet hands a payment to a bundler; provers make proofs for the whole
+bundle; a miner puts the bundle in a block. `z_sendmany` pays a Yugen address, and the wallet's
+Yugen account is made and scanned on its own. The node's Yugen rules and its `yugen_*` calls are in
+[doc/yugen-node.md](doc/yugen-node.md); paying a Yugen address is in
+[doc/yugen-sendmany.md](doc/yugen-sendmany.md).
+
+**Sapling no-deposit** is a rule at a height of its own, never below step 2: from it, value may leave
+the Sapling pool but may not enter it. A send from Sapling keeps its Sapling change, and
+Sapling-to-Sapling payments continue. Up to 6.25.0-beta6 the rule was called Sapling withdraw-only.
+
+## Vaults and Ycash Yellowback (YED)
+
+The **Vault** upgrade (branch ID `0x6d5b7a31`) adds a general lock/unlock primitive: a **vault**
+locks YEC under rules every node checks. A **signer set** of bonded members approves a release,
+which waits for a fixed delay and can be cancelled during it. A vault's owner, who signs with
+SLH-DSA, can always reclaim the YEC if its signer set goes silent.
+
+Two applications use it:
+
+- **Ycash Yellowback (YED)**, a dollar backed by YEC locked in vaults (`1 YED = $1`). YED addresses
+  start with `ybf…` / `ybs…` on mainnet.
+- **wYEC**, wrapped YEC on Ethereum; Ycash never reads Ethereum.
+
+Calls: `vault_*` and `set_*` ([doc/vault-rpc.md](doc/vault-rpc.md)), `yed_*`
+([doc/yellowback-rpc.md](doc/yellowback-rpc.md)). Using YED: [doc/yellowback.md](doc/yellowback.md).
+
+## Build and test
 
 ```bash
-source ../.venv/bin/activate
-export PATH="$PWD/contrib/yellowback/devnet:$PATH"
-
-yellowback-devnet up                                     # ~6 min: 8 nodes, upgrade active, prices flowing
-yellowback-devnet cli -- yed_mint 10000 48 "" "" false   # mint 100 YED (amounts in cents), YEC locked 48 blocks
-yellowback-devnet mine 30                                # confirms the mint; matures coins the bridge needs
-yellowback-devnet cli -- yed_getbalance                  # "confirmedCents": 10000
-
-yellowback-devnet bridge up --shape relayer              # a bridge signer set and its daemon
-yellowback-devnet bridge lock 20                         # lock 20 YEC in a bridge vault
-yellowback-devnet mine 20                                # a new set releases nothing in its first 20 blocks
-yellowback-devnet bridge burn 3 $(yellowback-devnet cli -- getnewaddress)   # a mock wYEC burn of 3
-yellowback-devnet mine 1                                 # the signers post the pending release
-yellowback-devnet mine 7                                 # the 6-block delay passes; the YEC is paid out
-yellowback-devnet bridge status                          # the burn, its pending release, the release txid
-
-yellowback-devnet bridge down && yellowback-devnet down --wipe
-```
-
-The mint's owner is a fresh SLH-DSA key and its YED goes to a Falcon holder address, both
-chosen by the wallet. `yellowback-devnet --help` lists every command;
-[contrib/yellowback/devnet/README.md](contrib/yellowback/devnet/README.md) covers the end-to-end
-walk (section 6) and the post-quantum regimes (section 8).
-
-## For developers
-
-- **The upgrade:** `Consensus::UPGRADE_VAULT`, consensus branch ID `0x6d5b7a31` ("Vault"), in
-  `src/consensus/upgrades.cpp`; `src/chainparams.cpp` gives it no height on mainnet or testnet.
-  The post-quantum layer rides the same upgrade: no new branch ID.
-- **Script:** BIP68 relative lock-times with `OP_CHECKSEQUENCEVERIFY` (`0xb2`), and three new
-  opcodes: `OP_CHECKSETSIG` (`0xc0`), `OP_CHECKSETDORMANT` (`0xc1`) and `OP_CHECKPQSIG` (`0xc2`;
-  scheme `0x01` SLH-DSA-SHA2-128s, `0x02` Falcon-512). A vault is the output template **V**, a
-  pending release the template **I** (an *intent* in the code). Signer-set acts (`SET_CREATE`,
-  `SET_JOIN`, …) travel in a `YV` `OP_RETURN`; set state lives in `<datadir>/vaults/`.
-- **Post-quantum crypto:** verification only in consensus, from vendored C libraries under
-  `src/crypto/pq/` (its `README.md` records sources, commits and licences).
-- **YED** is the rule module tagged `YED\0`. Its ledger is an index under
-  `<datadir>/yellowback/`; because its rules are consensus, a node whose index is unhealthy stops.
-- **Fees:** the YED protocol fee is priced in dollars and tiered by debt; wallets price network
-  fees in dollars per KB at the attested price, with `-pqfeerate` as the fallback when no price
-  exists.
-- **RPCs:** 27 `set_*` / `vault_*` calls ([doc/vault-rpc.md](doc/vault-rpc.md), machine-readable
-  in `doc/vault-rpc-contract.json`) and the `yed_*` calls at `rpcversion` 15
-  ([doc/yellowback-rpc.md](doc/yellowback-rpc.md)).
-- **Wallet keys:** post-quantum keys derive from the wallet's seed; `-mnemonicfile=<file>`
-  restores a new wallet from its recovery phrase alone.
-- **librustzcash:** `Cargo.toml`'s `[patch.crates-io]` points every `zcash_*` crate at
-  [boyfromcave/librustzcash6](https://github.com/boyfromcave/librustzcash6), which adds
-  `NetworkUpgrade::Vault` / `BranchId::Vault = 0x6d5b7a31` and `NetworkUpgrade::PqReady` /
-  `BranchId::PqReady = 0x50515231` so the Rust side knows the new epochs.
-  The post-quantum layer needs no change there.
-- **Releases** of this line are tagged by `.github/workflows/yellowback-release.yml`
-  ([doc/yellowback-release.md](doc/yellowback-release.md)): 6.25.x for PQREADY (`upgrade/pqready`,
-  this release), 6.23.x/6.24.x for Yugen, 6.22.x for the vault upgrade, 6.21.x for the
-  `harden/yellowback` fallback.
-- **Regtest by hand:** `-nuparams=6d5b7a31:<height>` activates the upgrade, `-pqfalcon=1` (or
-  `-pqfalconheight=<h>`) activates Falcon, and YED also needs `-yellowbackattestorset=<setid>`,
-  the txid of its signer set's `SET_CREATE`. They go on top of the `-nuparams` for Ycash's earlier
-  upgrades (`yellowback_node_args` in `qa/rpc-tests/test_framework/yellowback_util.py`).
-- **PQREADY:** on `upgrade/pqready` the post-quantum signatures are an upgrade slot of their own,
-  directly before Vault (`-nuparams=50515231:<height>`; a Vault height alone implies it at the same
-  height on regtest). See [doc/pqready.md](doc/pqready.md).
-- **The fork delta:** `git diff ycash6-legacy...upgrade/vault` (`ycash6-legacy` is
-  ycashd 6.20.0 as published).
-
-| Path | Contents |
-|---|---|
-| `src/vault/` | The primitive: acts, set-signature checker, set state and its database, V / I templates, module table, block and mempool glue |
-| `src/crypto/pq/` | SLH-DSA and Falcon-512 (vendored), the scheme table, wallet-side signing |
-| `src/script/`, `src/primitives/transaction.h` | The opcodes, the V, I and post-quantum standard templates, BIP68 sequence locks |
-| `src/main.cpp`, `src/txmempool.cpp`, `src/miner.cpp`, `src/rpc/mining.cpp` | Block connect / disconnect, mempool acceptance, block templates (built against a running copy of the set state, `vault::TemplateRun`) |
-| `src/yellowback/` | YED: parameters, payload, prices and attestation, index, the rule module, wallet glue |
-| `src/rpc/vault.cpp`, `src/rpc/yellowback.cpp`, `src/rpc/yellowbackwallet.cpp` | The RPCs |
-| `contrib/yellowback/` | The pool quote agent, the attestor agent (`attest/`), the devnet (`devnet/`) |
-
-### Build and test
-
-The full recipe, including the macOS host conditions, is in [doc/yellowback.md](doc/yellowback.md),
-*Build and test baseline (ycashd 6.20.0)*, and what the 6.20.0 pin needed is in
-[doc/yellowback-baseline.md](doc/yellowback-baseline.md). In short:
-
-```bash
-./zcutil/build.sh -j8                                       # cold: ~35 min (depends builds clang and Rust)
+./zcutil/build.sh -j8                                       # cold build; depends builds clang and Rust
 make -C src -j8 ycashd ycash-cli test/test_bitcoin          # incremental
 
-src/test/test_bitcoin --run_test='vault_*,pq_*,yellowback_*'
-qa/pull-tester/rpc-tests.py -j4 --nozmq vault_upgrade vault_primitive vault_pq vault_bridge \
-    yellowback_upgrade yellowback_lifecycle yellowback_claim yellowback_pq yellowback_fees
+src/test/test_bitcoin --run_test='pq_*,vault_*,yellowback_*'
+qa/pull-tester/rpc-tests.py -j4 --nozmq pqready_coinbase pq_shared_relay pq_multisig_wallet pq_bonsai_rule
 ```
 
-Use the workspace venv's Python for the functional tests and the devnet; a single functional
-script reads the node binary from `ZCASHD` (not `BITCOIND` as on the 4.5 line).
+The build produces `src/ycashd` and `src/ycash-cli`. The prerequisites are those of `zcashd`; see
+the [zcashd install instructions](https://zcash.readthedocs.io/en/latest/rtd_pages/zcashd.html#install).
+The full recipe, including macOS, is in [doc/yellowback.md](doc/yellowback.md). Functional tests
+read the node binary from `ZCASHD`.
+
+## Run
+
+| Network | Start with | Upgrade heights |
+|---|---|---|
+| Mainnet | `ycashd` | none set yet |
+| Fast testnet | `ycashd -testnet -testnetprofile=fast` | below |
+| Regtest | `ycashd -regtest` | set by flags: `-nuparams=50515231:<h>` (PQREADY), `-nuparams=6d5b7a31:<h>` (Vault), `-nuparams=59474e30:<h>` (Yugen) |
+
+`-testnet` needs a profile: `fast`, `slow` or `legacy`. The fast testnet runs every upgrade:
+
+| Fast testnet | Height |
+|---|---:|
+| PQREADY and Vault | 510,400 |
+| Bonsai, shared signatures, Falcon multisig (in blocks) | 510,400 |
+| Yugen | 513,488 |
+| Coinbase step 1 | 527,008 |
+| Coinbase step 2 | 535,072 |
+| Sapling no-deposit | 536,224 |
+| First use of the beta7 features by relay and wallets | 543,210 |
+
+A client reads what the next block allows from `getblockchaininfo.pqfeatures`.
+
+**Upgrading from ycashd 4.5.0:** back up `wallet.dat`, then start this release once with
+`-reindex`. The wallet keeps its keys, transactions and balances. The step is one-way; see
+[doc/release-notes.md](doc/release-notes.md).
+
+## Releases
+
+Releases are tagged on this repository: [releases](https://github.com/boyfromcave/ycash6/releases).
+The 6.25.x line is the PQREADY line; the latest is 6.25.0-beta7, `rpcversion` 15. Packages are built
+for Linux (x86_64, aarch64) and macOS (aarch64, x86_64). The macOS binaries are not signed by Apple.
+
+Every package and `SHA256SUMS` carry GitHub build provenance and a Sigstore signature.
+`SHA256SUMS` is also signed with minisign (key `02C923A6C593AF18`):
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+minisign -Vm SHA256SUMS -P RWQYr5PFpiPJAigk86vf89bPYrJCXj5tskgRAPRYFsEXyciZo8dveOGQ
+```
+
+How releases are built and checked: [doc/yellowback-release.md](doc/yellowback-release.md).
 
 ## Documentation
 
 | Document | What it covers |
 |---|---|
-| [doc/yellowback.md](doc/yellowback.md) | Using YED from `ycash-cli`, configuration, backups, the build |
-| [doc/vault-rpc.md](doc/vault-rpc.md) | The vault and signer-set RPCs |
-| [doc/yellowback-rpc.md](doc/yellowback-rpc.md) | The `yed_*` RPCs |
-| [doc/yellowback-attestor.md](doc/yellowback-attestor.md), [doc/yellowback-mining.md](doc/yellowback-mining.md) | Running an attestor; mining pools |
-| [doc/yellowback-spec.md](doc/yellowback-spec.md) | The YED protocol and its trust statement |
-| [doc/yellowback-review.md](doc/yellowback-review.md) | A review guide to the fork's changes |
-| [doc/yellowback-release.md](doc/yellowback-release.md) | How releases are built and tagged, and what their notes must say |
-| [doc/pqready.md](doc/pqready.md) | The PQREADY upgrade and its two-step post-quantum coinbase rule |
-| [doc/pool-operators-pq-payouts.md](doc/pool-operators-pq-payouts.md), [doc/mining-software-pq-addresses.md](doc/mining-software-pq-addresses.md) | Post-quantum payouts: a guide for pool operators and one for mining software developers |
-| [contrib/yellowback/devnet/README.md](contrib/yellowback/devnet/README.md) | The local test network in full |
-
-The design documents (the upgrade plan, the quantum plan and spec, the fees spec) are in the
-[project workspace](https://github.com/boyfromcave/yellowback). The `harden/yellowback` branch
-keeps an earlier version of Yellowback that needs no network upgrade, as a fallback.
+| [doc/pqready.md](doc/pqready.md) | PQREADY, the coinbase rule, the beta7 features |
+| [doc/pq-bonsai.md](doc/pq-bonsai.md) | Bonsai keys and the signature count |
+| [doc/pq-multisig.md](doc/pq-multisig.md) | Falcon multisig, step by step |
+| [doc/pool-operators-pq-payouts.md](doc/pool-operators-pq-payouts.md), [doc/mining-software-pq-addresses.md](doc/mining-software-pq-addresses.md) | Post-quantum payouts for pools and mining software |
+| [doc/yugen-node.md](doc/yugen-node.md), [doc/yugen-sendmany.md](doc/yugen-sendmany.md) | Yugen in the node; paying a Yugen address |
+| [doc/yellowback-rpc.md](doc/yellowback-rpc.md) | `yed_*` and the post-quantum fields of stock calls (`pqfeatures`, `pqcoinbase`) |
+| [doc/vault-rpc.md](doc/vault-rpc.md) | The vault and signer-set calls |
+| [doc/yellowback.md](doc/yellowback.md) | Using YED, configuration, the full build |
+| [doc/yellowback-release.md](doc/yellowback-release.md) | Release builds, versions and signatures |
+| [contrib/yellowback/devnet/README.md](contrib/yellowback/devnet/README.md) | A local test network on one machine |
 
 What is Ycash?
 --------------
